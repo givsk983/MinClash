@@ -29,15 +29,18 @@ record DiagnosticReport(String text) {
         Controller.OutletProbe outlet = null;
         if (status != null && status.installed()) {
             try { facts = parseFacts(Module.diagnosticFacts()); }
+            catch (InterruptedException cancelled) { throw cancelled; }
             catch (Exception ignored) { }
             if (status.state.equals("running") && status.control) {
                 try { mode = Controller.mode(); }
+                catch (InterruptedException cancelled) { throw cancelled; }
                 catch (Exception ignored) { }
             }
         }
         NetworkResults checked = checkNetwork(networkWorker);
         if (mode != null) {
             try { outlet = Controller.testPrimaryOutlet(mode); }
+            catch (InterruptedException cancelled) { throw cancelled; }
             catch (Exception ignored) { }
         }
         return format(appVersion, appCode, androidApi, status, facts, mode, outlet, checked.network(),
@@ -145,8 +148,9 @@ record DiagnosticReport(String text) {
         return facts;
     }
 
-    private static Module.Status readStatus() {
+    private static Module.Status readStatus() throws InterruptedException {
         try { return Module.status(); }
+        catch (InterruptedException cancelled) { throw cancelled; }
         catch (Exception error) { return null; }
     }
 

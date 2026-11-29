@@ -58,7 +58,9 @@ public final class LiveRoutingCheck {
             && Arrays.equals(Arrays.copyOfRange(packet, end + merged.length, packet.length), live), "packet frames UTF-8 YAML exactly");
         Files.createDirectories(Path.of("build/checks-0.2.3"));
         Files.writeString(Path.of("build/checks-0.2.3/live-script.sh"), LiveProfile.SCRIPT);
+        Files.writeString(Path.of("build/checks-0.2.3/live-dispatch.sh"), LiveProfile.NATIVE_DISPATCH + LiveProfile.SCRIPT);
         Files.writeString(Path.of("build/checks-0.2.3/live-recovery.sh"), LiveProfile.RECOVERY_SCRIPT);
+        Files.writeString(Path.of("build/checks-0.2.3/tun-stage.sh"), LiveProfile.STAGE_SCRIPT);
 
         Fake success = new Fake(""); RoutingStore.applyLive(success);
         require(success.steps.equals(List.of("reload", "verify", "selections", "commit")), "successful hot reload preserves existing connections");
@@ -78,6 +80,8 @@ public final class LiveRoutingCheck {
         }
         require(LiveProfile.preflightFailure("MINCLASH_LIVE_UNCHANGED_BUSY").getMessage().contains("无需关闭 TUN"),
             "contention does not ask user to stop TUN");
+        require(LiveProfile.preflightFailure("MINCLASH_LIVE_UNCHANGED_REJECTED").getMessage().contains("Mihomo 拒绝"),
+            "a rejected Rust reload is reported as an unchanged configuration");
         require(LiveProfile.preflightFailure("MINCLASH_LIVE_UNCERTAIN") == null
             && LiveProfile.preflightFailure(null) == null, "ambiguous apply still requires rollback");
         Fake selection = new Fake("selections");

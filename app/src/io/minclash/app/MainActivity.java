@@ -96,6 +96,7 @@ public final class MainActivity extends ThemedActivity {
     private ModuleReleaseNotes moduleReleaseNotes = ModuleReleaseNotes.EMPTY;
     private boolean busy;
     private boolean polling;
+    private boolean statusRefreshRequested;
     private long fastStatusUntil;
     private boolean visible;
     private NetworkObserver networkObserver;
@@ -119,7 +120,6 @@ public final class MainActivity extends ThemedActivity {
     private Button cancelSubscriptionButton;
     private Button checkAppUpdateButton;
     private Button repairDnsButton;
-    private Button proxyDnsButton;
     private Switch autoUpdateSwitch;
     private Switch privateNodesSwitch;
     private Button editPrivateNodesButton;
@@ -159,6 +159,9 @@ public final class MainActivity extends ThemedActivity {
     private record ProfileAppRouting(ProfileRulesTarget target, RoutingStore.SavedProfile profile, AppRouting.Screen screen) {}
     private record ProxyDnsScreen(RoutingStore.State state, List<String> targets, boolean eligible) {}
     private record ProxyDnsSaved(RoutingStore.ApplyMethod method, Module.Status status) {}
+    private record DnsSettingsScreen(RoutingStore.State state, boolean strictDns, boolean running) {}
+    private record TunSettingsScreen(TunSettings configured, TunSettings active, boolean running) {}
+    private record TunSettingsSaved(RoutingStore.ApplyMethod method, Module.Status status) {}
     private record AppRoutingSaved(RoutingStore.ApplyMethod method, boolean active, List<AppRouting.Entry> apps, java.time.Instant cutoff) {}
     private record DisconnectApps(List<LiveConnections.DisconnectApp> apps, java.time.Instant cutoff) {}
     private record AppConnectionsClosed(int count) {}
@@ -196,6 +199,7 @@ public final class MainActivity extends ThemedActivity {
     private Button foregroundAppButton;
     private Button backupExportButton;
     private Button backupImportButton;
+    private LinearLayout aboutPage;
     private ImageView aboutLogo;
     private Button installButton;
     private Button moduleNotesButton;
@@ -344,9 +348,6 @@ public final class MainActivity extends ThemedActivity {
         add(settings, cancelSubscriptionButton, 10);
         add(settings, label("订阅请求总时限 60 秒；下载期间可在此取消。", 12, MUTED, false), 8);
         add(settings, label("切换或更新订阅时会先预览变化；运行中应用会短暂重连。", 12, MUTED, false), 10);
-        proxyDnsButton = button("DNS 查询出口  ›", false);
-        proxyDnsButton.setOnClickListener(view -> openProxyDns());
-        add(settings, proxyDnsButton, 12);
 
         LinearLayout routing = card(profiles, 14);
         add(routing, label("分流规则", 17, TEXT, true), 0);
@@ -415,11 +416,16 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout connectionSettings = settingsNavigation.group("连接");
         settingsNavigation.action(connectionSettings, "protection", "应用防泄漏保护 · 开发中", "指定应用使用代理，断线时暂停联网", () -> startActivity(new Intent(this, ProtectionActivity.class)));
         LinearLayout servicePage = settingsNavigation.page(connectionSettings, "connection", "连接与启动", "开机自启与热点共享");
+        settingsNavigation.action(connectionSettings, "tun-settings", "TUN 高级设置", "调整协议栈和 MTU，排查连接兼容性", this::openTunSettings);
         LinearLayout webRtcPage = settingsNavigation.page(connectionSettings, "webrtc", "WebRTC 管理", "按应用限制点对点连接");
         LinearLayout keepAlivePage = settingsNavigation.page(connectionSettings, "keepalive", "后台连接保活", "改善后台长连接恢复");
-        LinearLayout backgroundGuidePage = settingsNavigation.page(connectionSettings, "background-guide", "后台连接恢复指南", "返回后连接中、消息刷新慢");
-        new BackgroundConnectionGuide(this, backgroundGuidePage, this::showMessage,
-            () -> settingsNavigation.show("keepalive"), () -> { selectPage(3); runDiagnostics(null); });
+        settingsNavigation.page(connectionSettings, "background-guide", "后台连接恢复指南", "返回后连接中、消息刷新慢",
+            page -> new BackgroundConnectionGuide(this, page, this::showMessage,
+                () -> settingsNavigation.show("keepalive"), () -> runDiagnostics(null)));
+        LinearLayout networkSettings = settingsNavigation.group("DNS 与规则集");
+        settingsNavigation.action(networkSettings, "proxy-dns", "DNS 查询出口", "为当前配置选择 DNS 查询使用的出口", this::openProxyDns);
+        settingsNavigation.action(networkSettings, "dns-settings", "DNS 高级设置", "解析器、域名解析策略与 hosts", this::openDnsSettings);
+        settingsNavigation.action(networkSettings, "providers", "规则集与节点提供者", "查看和更新当前配置的提供者", this::openProviders);
         LinearLayout managementSettings = settingsNavigation.group("管理");
         LinearLayout experimentalPage = settingsNavigation.page(managementSettings, "experimental", "开发中功能", "默认关闭 · 开启后尝鲜");
         experimentalSwitch = new Switch(this);
@@ -446,7 +452,7 @@ public final class MainActivity extends ThemedActivity {
         add(experimentalPage, experimentalSwitch, 0);
         add(experimentalPage, label("开启后可设置「应用防泄漏保护」和「绕过 TUN」。", 13, MUTED, false), 12);
         add(experimentalPage, label("关闭会清除应用防泄漏保护、域名查询保护和绕过 TUN 设置。应用恢复按普通分流联网，TUN 可能短暂重连。", 13, MUTED, false), 12);
-        LinearLayout backupPage = settingsNavigation.page(managementSettings, "backup", "备份与恢复", "配置、订阅与分流规则");
+        settingsNavigation.page(managementSettings, "backup", "备份与恢复", "配置、订阅与分流规则", this::buildBackupSettings);
         LinearLayout service = card(servicePage, 0);
 
         bootSwitch = new Switch(this);
@@ -581,19 +587,6 @@ public final class MainActivity extends ThemedActivity {
                 mutate("保活设置已应用。", true, TcpKeepAlive::reconnect)).show());
         add(keepAlive, keepAliveApplyButton, 10);
 
-        LinearLayout backups = card(backupPage, 0);
-        add(backups, label("备份与恢复", 17, TEXT, true), 0);
-        add(backups, label("备份配置、订阅、应用分流、自定义分流、分类、节点收藏及偏好。支持密码加密，恢复前可预览。", 13, MUTED, false), 8);
-        backupExportButton = button("导出备份", false);
-        backupExportButton.setOnClickListener(view -> showBackupExport());
-        backupImportButton = button("从备份恢复", false);
-        backupImportButton.setOnClickListener(view -> {
-            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-            startActivityForResult(picker, IMPORT_BACKUP);
-        });
-        buttonRow(backups, backupExportButton, backupImportButton, 14);
-        add(backups, label("恢复会替换备份范围内的数据，请先停止 TUN。系统授权、通知、图标、开机与热点设置保留本机选择。", 12, MUTED, false), 10);
-
         LinearLayout moduleCard = card(modulePage, 0);
         add(moduleCard, label("内置模块", 17, TEXT, true), 0);
         moduleSummary = label("", 13, MUTED, false);
@@ -608,7 +601,51 @@ public final class MainActivity extends ThemedActivity {
         exportButton.setOnClickListener(view -> exportModule());
         add(moduleCard, exportButton, 10);
 
-        LinearLayout information = page(content, 3);
+        aboutPage = page(content, 3);
+        updateLauncherIcon();
+        messageText = label("", 12, AMBER, false);
+        messageText.setPadding(dp(18), dp(12), dp(18), dp(12));
+        messageText.setBackgroundColor(AppUi.tone(0xff302b22, 0xfffff0d6));
+        messageText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        messageText.setOnClickListener(view -> { main.removeCallbacks(dismissMessage); dismissMessage.run(); });
+        root.addView(messageText);
+        addNavigation(root);
+        try { bundledModule = BundledModule.info(this); }
+        catch (IOException error) { showMessage("无法读取内置模块信息，现有模块仍可继续运行。"); }
+        moduleReleaseNotes = ModuleReleaseNotes.load(this);
+        if (savedInstanceState != null) {
+            pendingUpdate = (AppUpdate.Release) savedInstanceState.getSerializable("pendingUpdate");
+            pendingLocalReplacement = savedInstanceState.getString("pendingLocalReplacement");
+            pendingAppRoutingTarget = (ProfileRulesTarget) savedInstanceState.getSerializable("pendingAppRoutingTarget");
+        }
+        if (autoUpdateSwitch.isChecked() && !SubscriptionUpdateJob.schedule(this, true)) {
+            appPreferences().edit().putBoolean(SubscriptionUpdateJob.ENABLED, false).apply();
+            autoUpdateSwitch.setChecked(false);
+            showMessage("Android 无法安排订阅自动更新，请重新开启。");
+        }
+        if (savedInstanceState != null) settingsNavigation.restore(savedInstanceState);
+        selectPage(savedInstanceState == null ? 0 : savedInstanceState.getInt("page", 0));
+        render();
+        worker.execute(this::refreshSubscriptionCatalog);
+    }
+
+    private void buildBackupSettings(LinearLayout backupPage) {
+        LinearLayout backups = card(backupPage, 0);
+        add(backups, label("备份与恢复", 17, TEXT, true), 0);
+        add(backups, label("备份配置、订阅、应用分流、自定义分流、分类、节点收藏及偏好。支持密码加密，恢复前可预览。", 13, MUTED, false), 8);
+        backupExportButton = button("导出备份", false);
+        backupExportButton.setOnClickListener(view -> showBackupExport());
+        backupImportButton = button("从备份恢复", false);
+        backupImportButton.setOnClickListener(view -> {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(picker, IMPORT_BACKUP);
+        });
+        buttonRow(backups, backupExportButton, backupImportButton, 14);
+        add(backups, label("恢复会替换备份范围内的数据，请先停止 TUN。系统授权、通知、图标、开机与热点设置保留本机选择。", 12, MUTED, false), 10);
+        renderBackupButtons();
+    }
+
+    private void buildAbout(LinearLayout information) {
         header(information, "关于", "软件信息与项目动态");
         LinearLayout identity = card(information, 22);
         LinearLayout identityRow = new LinearLayout(this);
@@ -679,7 +716,11 @@ public final class MainActivity extends ThemedActivity {
         logsButton.setOnClickListener(view -> execute("", () -> Module.run(Module.Command.LOGS, null)));
         buttonRow(diagnostics, refreshButton, logsButton, 14);
         diagnosticsButton = button("生成诊断报告", false);
-        diagnosticsButton.setOnClickListener(view -> runDiagnostics(null));
+        diagnosticsButton.setOnClickListener(view -> {
+            if (background.diagnostics.running()) {
+                if (background.diagnostics.cancel()) showMessage("已取消诊断。");
+            } else runDiagnostics(null);
+        });
         add(diagnostics, diagnosticsButton, 14);
         repairDnsButton = button("修复本机 DNS 配置", false);
         repairDnsButton.setOnClickListener(view -> new AlertDialog.Builder(this)
@@ -691,31 +732,7 @@ public final class MainActivity extends ThemedActivity {
                     return Module.status();
                 })).show());
         add(diagnostics, repairDnsButton, 10);
-
-        messageText = label("", 12, AMBER, false);
-        messageText.setPadding(dp(18), dp(12), dp(18), dp(12));
-        messageText.setBackgroundColor(AppUi.tone(0xff302b22, 0xfffff0d6));
-        messageText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        messageText.setOnClickListener(view -> { main.removeCallbacks(dismissMessage); dismissMessage.run(); });
-        root.addView(messageText);
-        addNavigation(root);
-        try { bundledModule = BundledModule.info(this); }
-        catch (IOException error) { showMessage("无法读取内置模块信息，现有模块仍可继续运行。"); }
-        moduleReleaseNotes = ModuleReleaseNotes.load(this);
-        if (savedInstanceState != null) {
-            pendingUpdate = (AppUpdate.Release) savedInstanceState.getSerializable("pendingUpdate");
-            pendingLocalReplacement = savedInstanceState.getString("pendingLocalReplacement");
-            pendingAppRoutingTarget = (ProfileRulesTarget) savedInstanceState.getSerializable("pendingAppRoutingTarget");
-        }
-        if (autoUpdateSwitch.isChecked() && !SubscriptionUpdateJob.schedule(this, true)) {
-            appPreferences().edit().putBoolean(SubscriptionUpdateJob.ENABLED, false).apply();
-            autoUpdateSwitch.setChecked(false);
-            showMessage("Android 无法安排订阅自动更新，请重新开启。");
-        }
-        if (savedInstanceState != null) settingsNavigation.restore(savedInstanceState);
-        selectPage(savedInstanceState == null ? 0 : savedInstanceState.getInt("page", 0));
-        render();
-        worker.execute(this::refreshSubscriptionCatalog);
+        renderAbout();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -740,11 +757,10 @@ public final class MainActivity extends ThemedActivity {
             ProxyNotificationService.connectionChanged(this);
             resetNetworkChecks();
             scheduleLatency(1000);
-            main.removeCallbacks(poll);
-            main.post(poll);
+            requestStatusRefresh();
         });
         confirmNextLatency = true;
-        if (appPreferences().getBoolean("connected", false)) main.post(poll);
+        if (appPreferences().getBoolean("connected", false)) requestStatusRefresh();
         else if (status == null && appPreferences().contains(ExperimentalFeatures.KEY)
             && !ExperimentalFeatures.enabled(this)) refresh();
         scheduleLatency(0);
@@ -917,6 +933,7 @@ public final class MainActivity extends ThemedActivity {
         }
         if (networkObserver != null) { networkObserver.close(); networkObserver = null; }
         visible = false;
+        statusRefreshRequested = false;
         main.removeCallbacks(poll);
         main.removeCallbacks(pollLatency);
         main.removeCallbacks(dismissMessage);
@@ -935,7 +952,7 @@ public final class MainActivity extends ThemedActivity {
         }
         background.observe(main::post, this::deliverBackgroundResults);
         UpdateInstallReceiver.listen(this::onUpdateInstallResult);
-        if (appPreferences().getBoolean("connected", false)) main.post(poll);
+        if (appPreferences().getBoolean("connected", false)) requestStatusRefresh();
         render();
         Intent intent = getIntent();
         if (ProxyNotificationService.ACTION_OVERLAY_HELP.equals(intent.getAction())) {
@@ -967,6 +984,7 @@ public final class MainActivity extends ThemedActivity {
         if (policyDialog != null) policyDialog.dismiss();
         if (backupPasswordDialog != null) backupPasswordDialog.dismiss();
         if (backgroundDialog != null) backgroundDialog.dismiss();
+        if (!isChangingConfigurations()) background.diagnostics.cancel();
         background.stopObserving();
         main.removeCallbacks(poll);
         main.removeCallbacks(pollLatency);
@@ -1176,7 +1194,7 @@ public final class MainActivity extends ThemedActivity {
             } else {
                 networkWarning.setVisibility(View.GONE);
             }
-            scheduleLatency(foreignUnavailable ? 15000 : 5000);
+            scheduleLatency(foreignUnavailable ? 30_000 : 60_000);
         }
     }
 
@@ -1227,6 +1245,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void pollStatus() {
         if (!visible || busy || polling) return;
+        statusRefreshRequested = false;
         if (status == null) {
             refresh();
             return;
@@ -1234,16 +1253,17 @@ public final class MainActivity extends ThemedActivity {
         // A background status check must not change the controls' enabled state.
         polling = true;
         boolean fastRefresh = SystemClock.elapsedRealtime() < fastStatusUntil;
+        boolean overview = selectedPage == 0;
         worker.execute(() -> {
             try {
                 Module.Status updated = fastRefresh ? Module.status() : RuntimeStatusCache.read(this);
-                Controller.Overview summary = readProxySummary(updated);
+                Controller.Overview summary = overview ? readProxySummary(updated) : null;
                 main.post(() -> {
                     if (isDestroyed()) return;
                     polling = false;
                     if (!busy) checkNetworkAfterStatus(updated, summary, false);
                     status = updated;
-                    proxySummary = summary;
+                    if (overview || !hasProxyControl(updated)) proxySummary = summary;
                     render();
                     schedulePoll();
                     deliverBackgroundResults();
@@ -1260,12 +1280,29 @@ public final class MainActivity extends ThemedActivity {
         });
     }
 
+    private void requestStatusRefresh() {
+        if (!visible) return;
+        statusRefreshRequested = true;
+        schedulePoll();
+    }
+
     private void schedulePoll() {
         main.removeCallbacks(poll);
-        // Root's boot service, a tile, or a repair can start TUN while this screen says stopped.
-        if (visible && !busy && status != null && status.installed()) {
-            main.postDelayed(poll, SystemClock.elapsedRealtime() < fastStatusUntil ? 1000 : 4000);
+        if (!visible || busy || polling) return;
+        if (statusRefreshRequested) {
+            main.post(poll);
+            return;
         }
+        // Root's boot service, a tile, or a repair can start TUN while this screen says stopped.
+        if (status != null && status.installed()) main.postDelayed(poll, statusPollDelay());
+    }
+
+    private long statusPollDelay() {
+        if (SystemClock.elapsedRealtime() < fastStatusUntil) return 1000;
+        return switch (status.phase()) {
+            case STARTING, RETRYING, DEGRADED -> 4000;
+            default -> selectedPage == 0 ? 8000 : 20_000;
+        };
     }
 
     private static boolean hasProxyControl(Module.Status status) {
@@ -1448,6 +1485,7 @@ public final class MainActivity extends ThemedActivity {
             showProfilePreview(background.preview.outcome().value());
         }
         else if (background.updateCheck.outcome() != null) showAppUpdate(background.updateCheck.outcome().value());
+        else if (selectedPage == 3) showReadyDiagnostic();
         render();
     }
 
@@ -2613,7 +2651,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void updateLauncherIcon() {
         LauncherIcon icon = LauncherIcon.current(this);
-        aboutLogo.setImageResource(icon.drawable);
+        if (aboutLogo != null) aboutLogo.setImageResource(icon.drawable);
         settingsNavigation.summary("appearance", AppUi.ColorMode.current(this).label + " · " + icon.label);
     }
 
@@ -3856,7 +3894,7 @@ public final class MainActivity extends ThemedActivity {
         execute("", () -> RoutingMutations.run(this, () -> {
             RoutingMutations.recoverPending(this);
             RoutingStore.State current = new RoutingStore(this).load();
-            boolean eligible = Profile.canUseProxyDns(current.source());
+            boolean eligible = !current.dnsSettings().hasResolverOverrides() && Profile.canUseProxyDns(current.source());
             return new ProxyDnsScreen(current, eligible ? Profile.proxyDnsTargets(current.source()) : List.of(), eligible);
         }));
     }
@@ -3877,8 +3915,10 @@ public final class MainActivity extends ThemedActivity {
             : current.isEmpty() ? "当前设置 · 跟随原配置" : "当前设置 · " + current;
         add(heading, label(summary, 13, selected[0] == -1 ? AMBER : MUTED, false), 8);
         if (screen.targets().isEmpty()) {
-            add(heading, label(screen.eligible() ? "当前配置没有可用的代理出口。"
-                : "当前配置自带 DNS 设置。此功能适用于未指定 DNS 上游的配置。", 13, MUTED, false), 8);
+            String detail = screen.eligible() ? "当前配置没有可用的代理出口。"
+                : screen.state().dnsSettings().hasResolverOverrides() ? "当前配置已在 DNS 高级设置中指定解析器。"
+                : "当前配置自带 DNS 设置。此功能适用于未指定 DNS 上游的配置。";
+            add(heading, label(detail, 13, MUTED, false), 8);
         } else {
             add(heading, label("常规 DNS 查询通过所选代理。节点域名可通过直连加密 DNS 解析。开启严格 DNS 时以严格 DNS 为准。",
                 13, MUTED, false), 8);
@@ -3902,6 +3942,29 @@ public final class MainActivity extends ThemedActivity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
         trackManagement(dialog);
         new AppUi(this).styleList(dialog);
+    }
+
+    private void openDnsSettings() {
+        if (!canPreviewProfile() || !status.profile) return;
+        execute("", () -> RoutingMutations.run(this, () -> {
+            RoutingMutations.recoverPending(this);
+            RoutingStore store = new RoutingStore(this);
+            Module.Status current = Module.status();
+            return new DnsSettingsScreen(store.load(), store.strictDnsEnabled(current), current.running());
+        }));
+    }
+
+    private void showDnsSettings(DnsSettingsScreen screen) {
+        trackManagement(new DnsSettingsDialog(this).show(screen.state(), screen.strictDns(), screen.running(), (selected, complete) -> {
+            if (!canApplyProfile()) { complete.accept(new IOException("TUN 正在切换状态，请稍后再应用。")); return; }
+            mutate("", screen.running(), () -> {
+                RoutingStore.ApplyMethod method = new RoutingStore(this).setDnsSettings(screen.state(), selected);
+                return new ProxyDnsSaved(method, Module.status());
+            }, error -> {
+                complete.accept(error);
+                if (error instanceof RoutingStore.SelectionRestoreFailure) showMessage(error.getMessage());
+            });
+        }));
     }
 
     private RulesScreen readPersonalRules() throws Exception {
@@ -4290,26 +4353,39 @@ public final class MainActivity extends ThemedActivity {
             String connections = row.oldConnections() < 0 ? "旧连接未知" : row.oldConnections() + " 条旧连接";
             return row.app().label() + "\n" + process + " · " + connections;
         }).toArray(String[]::new);
-        Set<String> selected = new LinkedHashSet<>();
         AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(heading)
-            .setMultiChoiceItems(rows, null, (picker, index, checked) -> {
-                String name = screen.apps().get(index).app().packageName();
-                if (checked) selected.add(name); else selected.remove(name);
-                Button action = ((AlertDialog) picker).getButton(AlertDialog.BUTTON_POSITIVE);
-                action.setEnabled(!selected.isEmpty());
-                action.setText(selected.isEmpty() ? "断开所选" : "断开所选（" + selected.size() + "）");
-            }).setNegativeButton("取消", null).setPositiveButton("断开所选", null).show();
+            .setMultiChoiceItems(rows, null, null).setNeutralButton("全选", null)
+            .setNegativeButton("取消", null).setPositiveButton("断开所选", null).show();
         trackManagement(dialog);
+        ListView list = dialog.getListView();
+        Button selectAll = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         Button action = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Button cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        action.setEnabled(false);
+        Runnable updateSelection = () -> {
+            int count = list.getCheckedItemCount();
+            selectAll.setEnabled(rows.length > 0);
+            selectAll.setText(rows.length > 0 && count == rows.length ? "取消全选" : "全选");
+            action.setEnabled(count > 0);
+            action.setText(count == 0 ? "断开所选" : "断开所选（" + count + "）");
+        };
+        list.setOnItemClickListener((parent, view, position, id) -> updateSelection.run());
+        selectAll.setOnClickListener(view -> {
+            boolean checked = list.getCheckedItemCount() < rows.length;
+            for (int i = 0; i < rows.length; i++) list.setItemChecked(i, checked);
+            updateSelection.run();
+        });
+        updateSelection.run();
         action.setOnClickListener(view -> {
-            if (selected.isEmpty() || busy) return;
-            List<String> targets = List.copyOf(selected);
+            if (list.getCheckedItemCount() == 0 || busy) return;
+            List<String> targets = new ArrayList<>();
+            for (int i = 0; i < rows.length; i++) {
+                if (list.isItemChecked(i)) targets.add(screen.apps().get(i).app().packageName());
+            }
             notice.setText("正在断开所选应用的旧连接…");
             notice.setTextColor(MUTED);
             dialog.setCancelable(false);
-            dialog.getListView().setEnabled(false);
+            list.setEnabled(false);
+            selectAll.setEnabled(false);
             action.setEnabled(false);
             cancel.setEnabled(false);
             mutate("", false, () -> {
@@ -4324,8 +4400,8 @@ public final class MainActivity extends ThemedActivity {
                 notice.setText(error.getMessage() == null ? "暂时无法断开旧连接，请重试。" : error.getMessage());
                 notice.setTextColor(AMBER);
                 dialog.setCancelable(true);
-                dialog.getListView().setEnabled(true);
-                action.setEnabled(true);
+                list.setEnabled(true);
+                updateSelection.run();
                 cancel.setEnabled(true);
             });
         });
@@ -4394,10 +4470,73 @@ public final class MainActivity extends ThemedActivity {
         read.run();
     }
 
-    private void runDiagnostics(Subscription.NetworkFailure subscriptionFailure) {
+    private void openTunSettings() {
+        execute("", () -> {
+            RoutingStore store = new RoutingStore(this);
+            Module.Status current = Module.status();
+            if (!current.enabled || !current.profile) throw new IOException("请先启用模块并导入配置。");
+            if (current.active() && !current.running()) throw new IOException("请等待 TUN 就绪，或停止后再打开设置。");
+            TunSettings active = null;
+            if (current.running()) {
+                try { active = Controller.tunSettings(); }
+                catch (Exception unavailable) { /* The dialog can show the saved values while the API recovers. */ }
+            }
+            return new TunSettingsScreen(store.tunSettings(), active, current.running());
+        });
+    }
+
+    private void showTunSettings(TunSettingsScreen screen) {
+        trackManagement(TunSettingsDialog.show(this, screen.configured(), screen.active(), screen.running(), (selected, nextStart, complete) -> {
+            if (busy) { complete.accept(new IOException("另一项操作正在进行，请稍后重试。")); return; }
+            mutate("", screen.running() && !nextStart, () -> {
+                RoutingStore.ApplyMethod method = new RoutingStore(this).setTunSettings(screen.configured(), selected, screen.running(), nextStart);
+                return new TunSettingsSaved(method, Module.status());
+            }, error -> {
+                complete.accept(error);
+                if (error instanceof RoutingStore.SelectionRestoreFailure) showMessage(error.getMessage());
+            });
+        }));
+    }
+
+    private void openProviders() {
+        if (status == null) {
+            showMessage(busy || polling || statusRefreshRequested ? "正在读取 Root 模块状态，请稍后再打开。"
+                : "无法读取 Root 模块状态，请在「关于」检测环境。");
+            return;
+        }
         if (busy) return;
+        if (!hasProxyControl(status)) {
+            showMessage(!status.installed() ? "请先安装内置模块。"
+                : !status.enabled ? "请在 Root 管理器启用 MinClash 模块。"
+                : status.running() ? "当前模块缺少控制接口，请更新内置模块。"
+                : status.active() ? "TUN 正在切换或恢复，请稍后再打开。" : "启动 TUN 后可查看规则集与节点提供者。");
+            return;
+        }
+        trackManagement(new ProviderDialog(this, worker).dialog());
+    }
+
+    private void runDiagnostics(Subscription.NetworkFailure subscriptionFailure) {
+        if (subscriptionFailure != null && !background.diagnostics.running()) background.diagnostics.clearResult();
+        if (selectedPage != 3) selectPage(3);
+        if (background.diagnostics.outcome() != null) { showReadyDiagnostic(); return; }
+        if (busy || background.diagnostics.running()) return;
+        String version = appVersion();
+        long versionCode = appVersionCode();
+        if (!background.diagnostics.startInterruptible(BackgroundWork.DIAGNOSTICS, () -> {
+            ExecutorService probes = Executors.newFixedThreadPool(NetworkCheck.values().length + 2);
+            try { return DiagnosticReport.collect(version, versionCode, Build.VERSION.SDK_INT, subscriptionFailure, probes); }
+            finally { probes.shutdownNow(); }
+        })) return;
         showMessage("正在检查模块、网络与节点 DNS…");
-        execute("", () -> DiagnosticReport.collect(appVersion(), appVersionCode(), Build.VERSION.SDK_INT, subscriptionFailure, networkWorker));
+        renderAbout();
+    }
+
+    private void showReadyDiagnostic() {
+        if (!resumed || busy || selectedPage != 3 || backgroundDialog != null
+            || managementDialog != null && managementDialog.isShowing()) return;
+        var outcome = background.diagnostics.outcome();
+        if (outcome == null || showBackgroundError(background.diagnostics)) return;
+        showDiagnosticReport(outcome.value().text());
     }
 
     private interface Operation { Object run() throws Exception; }
@@ -4430,23 +4569,24 @@ public final class MainActivity extends ThemedActivity {
         main.removeCallbacks(poll);
         if (checkConnection) resetNetworkChecks();
         render();
+        boolean overview = selectedPage == 0;
         worker.execute(() -> {
             try {
                 Object result = operation.run();
                 Module.Status updatedStatus = result instanceof Module.Status updated ? updated
                     : result instanceof AppRouting.Screen screen ? screen.status()
-                    : result instanceof ProxyDnsSaved saved ? saved.status() : null;
-                Controller.Overview summary = readProxySummary(updatedStatus);
+                    : result instanceof ProxyDnsSaved saved ? saved.status()
+                    : result instanceof TunSettingsSaved saved ? saved.status() : null;
+                Controller.Overview summary = overview ? readProxySummary(updatedStatus) : null;
                 main.post(() -> {
                     if (isDestroyed()) return;
                     busy = false;
                     if (completion != null) completion.accept(null);
                     if (!success.isEmpty()) showMessage(success);
-                    if (result instanceof DiagnosticReport) showMessage("");
-                    if (result instanceof Module.Status || result instanceof ProxyDnsSaved) {
+                    if (result instanceof Module.Status || result instanceof ProxyDnsSaved || result instanceof TunSettingsSaved) {
                         checkNetworkAfterStatus(updatedStatus, summary, checkConnection);
                         status = updatedStatus;
-                        proxySummary = summary;
+                        if (overview || !hasProxyControl(updatedStatus)) proxySummary = summary;
                         appPreferences().edit().putBoolean("connected", true).apply();
                         if (result instanceof ProxyDnsSaved saved) showMessage(switch (saved.method()) {
                             case UNCHANGED -> "DNS 设置已保存。";
@@ -4454,9 +4594,10 @@ public final class MainActivity extends ThemedActivity {
                             case RELOADED -> "DNS 设置已保存并重载配置。";
                             case RESTARTED -> "DNS 设置已保存，TUN 已重新连接。";
                         });
+                        if (result instanceof TunSettingsSaved saved) showMessage(saved.method() == RoutingStore.ApplyMethod.RESTARTED
+                            ? "TUN 已按新设置重新连接。" : "TUN 设置已保存，下次启动生效。");
                     } else if (visible) {
                         if (result instanceof String logs) showLogs(logs);
-                        if (result instanceof DiagnosticReport report) showDiagnosticReport(report.text());
                         if (result instanceof Controller.Groups groups) showGroups(groups.values());
                         if (result instanceof PrivateNodePicker picker) showNodes(picker.group(), picker.groups(), picker.browseGroups(), picker.provider());
                         if (result instanceof WebRtcRules rules) showWebRtcRules(rules);
@@ -4466,6 +4607,8 @@ public final class MainActivity extends ThemedActivity {
                         if (result instanceof YamlRulesSaved saved) showMessage(saved.message());
                         if (result instanceof ProfileAppRouting scoped) showAppRouting(scoped.screen(), scoped);
                         if (result instanceof ProxyDnsScreen screen) showProxyDns(screen);
+                        if (result instanceof DnsSettingsScreen screen) showDnsSettings(screen);
+                        if (result instanceof TunSettingsScreen screen) showTunSettings(screen);
                         if (result instanceof AppRoutingSaved saved) showAppRoutingSaved(saved);
                         if (result instanceof DisconnectApps apps) showDisconnectApps(apps);
                         if (result instanceof AppConnectionsClosed closed)
@@ -4477,7 +4620,7 @@ public final class MainActivity extends ThemedActivity {
                         if (result instanceof AppRouting.Screen screen) {
                             checkNetworkAfterStatus(screen.status(), summary, checkConnection);
                             status = screen.status();
-                            proxySummary = summary;
+                            if (overview || !hasProxyControl(status)) proxySummary = summary;
                             showAppRouting(screen);
                         }
                     }
@@ -4511,8 +4654,10 @@ public final class MainActivity extends ThemedActivity {
         if (!requested && running == hasProxyControl(status)
             && (!running || summary == null || summary.equals(proxySummary))) return;
         ProxyNotificationService.connectionChanged(this);
-        resetNetworkChecks();
-        scheduleLatency(0);
+        if (selectedPage == 0) {
+            resetNetworkChecks();
+            scheduleLatency(0);
+        }
     }
 
     private boolean isActive() { return status != null && status.active(); }
@@ -4580,16 +4725,16 @@ public final class MainActivity extends ThemedActivity {
         SubscriptionUpdateStatus.Result update = active == null ? null : SubscriptionUpdateStatus.load(appPreferences(), active.address());
         if (subscriptions != null) subscriptionSummary.setText(current + (active == null ? "" : "\n"
             + SubscriptionUsage.load(appPreferences(), active.address()).summary() + "\n" + update.summary(this)));
-        if (busy) refreshButton.setText("处理中…");
-        else refreshButton.setText(installed ? "刷新状态" : "检测环境");
         importButton.setEnabled(canPreviewProfile());
         localProfilesButton.setVisibility(localProfiles.isEmpty() ? View.GONE : View.VISIBLE);
         localProfilesButton.setEnabled(canPreviewProfile());
         subscriptionButton.setEnabled(!busy && subscriptions != null && !savingSubscription());
         subscriptionButton.setText(noSubscriptions ? "添加订阅" : "管理订阅");
         boolean subscribed = active != null && installed && status.profile;
-        proxyDnsButton.setVisibility(installed && status.profile ? View.VISIBLE : View.GONE);
-        proxyDnsButton.setEnabled(canPreviewProfile());
+        settingsNavigation.visible("proxy-dns", installed && status.profile);
+        settingsNavigation.visible("dns-settings", installed && status.profile);
+        settingsNavigation.enabled("proxy-dns", canPreviewProfile());
+        settingsNavigation.enabled("dns-settings", canPreviewProfile());
         updateButton.setVisibility(subscribed ? View.VISIBLE : View.GONE);
         updateButton.setText(update != null && update.failed() ? "重试当前订阅" : "更新当前订阅");
         updateButton.setEnabled(subscribed && canPreviewProfile());
@@ -4609,16 +4754,8 @@ public final class MainActivity extends ThemedActivity {
         boolean needsProxyControl = installed && !status.control;
         proxyHint.setVisibility(needsProxyControl ? View.VISIBLE : View.GONE);
         if (needsProxyControl) proxyHint.setText("请升级 MinClash Root 模块以使用代理控制。");
-        refreshButton.setEnabled(!busy);
         updateNetworkCheckAction();
-        logsButton.setEnabled(!busy && installed);
-        diagnosticsButton.setEnabled(!busy);
-        checkAppUpdateButton.setEnabled(!background.updateCheck.running() && background.updateCheck.outcome() == null
-            && !background.updateDownload.running() && !UpdateInstallReceiver.installing);
-        checkAppUpdateButton.setText(background.updateDownload.running() ? "正在下载更新…"
-            : background.updateCheck.running() ? "正在检查更新…" : "检查更新");
-        repairDnsButton.setEnabled(!busy && enabled && status.profile
-            && (status.state.equals("stopped") || status.state.equals("running")));
+        renderAbout();
         autoUpdateSummary.setText(SubscriptionUpdateJob.summary(this, appPreferences()));
         moduleSummary.setText("内置模块 " + (bundledModule.valid() ? bundledModule.version() : "信息不可用")
             + (pending ? "\n待生效模块 " + status.pendingVersion
@@ -4632,10 +4769,7 @@ public final class MainActivity extends ThemedActivity {
         if (installButton.isActivated() != (!installed || moduleUpdate)) styleButton(installButton, !installed || moduleUpdate);
         moduleNotesButton.setEnabled(bundledModule.valid());
         exportButton.setEnabled(!busy && bundledModule.valid());
-        boolean backupIdle = !busy && !background.backup.running() && background.backup.outcome() == null
-            && background.pendingExport == null;
-        backupExportButton.setEnabled(backupIdle);
-        backupImportButton.setEnabled(backupIdle);
+        renderBackupButtons();
         autoUpdateSwitch.setEnabled(!busy);
         updatingSwitch = true;
         bootSwitch.setChecked(installed && status.boot);
@@ -4695,6 +4829,30 @@ public final class MainActivity extends ThemedActivity {
         NotificationRecovery.sync(this, status);
         messageText.setVisibility(messageText.length() == 0 ? View.GONE : View.VISIBLE);
         warmAppRouting();
+    }
+
+    private void renderAbout() {
+        if (refreshButton == null || selectedPage != 3) return;
+        boolean installed = status != null && status.installed();
+        refreshButton.setText(busy ? "处理中…" : installed ? "刷新状态" : "检测环境");
+        refreshButton.setEnabled(!busy);
+        logsButton.setEnabled(!busy && installed);
+        boolean diagnosing = background.diagnostics.running();
+        diagnosticsButton.setText(diagnosing ? "取消诊断" : background.diagnostics.outcome() == null ? "生成诊断报告" : "查看诊断报告");
+        diagnosticsButton.setEnabled(!busy || diagnosing);
+        checkAppUpdateButton.setEnabled(!background.updateCheck.running() && background.updateCheck.outcome() == null
+            && !background.updateDownload.running() && !UpdateInstallReceiver.installing);
+        checkAppUpdateButton.setText(background.updateDownload.running() ? "正在下载更新…"
+            : background.updateCheck.running() ? "正在检查更新…" : "检查更新");
+        repairDnsButton.setEnabled(canApplyProfile() && status.profile);
+    }
+
+    private void renderBackupButtons() {
+        if (backupExportButton == null) return;
+        boolean backupIdle = !busy && !background.backup.running() && background.backup.outcome() == null
+            && background.pendingExport == null;
+        backupExportButton.setEnabled(backupIdle);
+        backupImportButton.setEnabled(backupIdle);
     }
 
     private void renderConnection(boolean installed, boolean pending, boolean enabled) {
@@ -4772,18 +4930,19 @@ public final class MainActivity extends ThemedActivity {
 
     private void showSubscriptionNetworkFailure(Subscription.NetworkFailure failure) {
         new AlertDialog.Builder(this).setTitle("订阅下载失败").setMessage(failure.getMessage())
-            .setNegativeButton("关闭", null).setPositiveButton("诊断与反馈", (dialog, which) -> {
-                selectPage(3);
-                runDiagnostics(failure);
-            }).show();
+            .setNegativeButton("关闭", null).setPositiveButton("诊断与反馈", (dialog, which) -> runDiagnostics(failure)).show();
     }
 
     private void showDiagnosticReport(String report) {
-        textDialog("诊断报告 · 公开分享版", report).setNegativeButton("关闭", null)
+        backgroundDialog = textDialog("诊断报告 · 公开分享版", report)
+            .setNegativeButton("关闭", (dialog, which) -> dismissBackgroundResult(background.diagnostics))
+            .setOnCancelListener(dialog -> dismissBackgroundResult(background.diagnostics))
             .setNeutralButton("复制", (dialog, which) -> {
+                dismissBackgroundResult(background.diagnostics);
                 getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("MinClash 诊断报告", report));
                 showMessage("已复制诊断报告，可附上故障现象和复现步骤再发送。");
             }).setPositiveButton("分享…", (dialog, which) -> {
+                dismissBackgroundResult(background.diagnostics);
                 Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report);
                 startActivity(Intent.createChooser(share, "分享诊断报告"));
             }).show();
@@ -4870,8 +5029,10 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void selectPage(int index) {
-        if (selectedPage == 0 && index != 0) resetNetworkChecks();
+        int previous = selectedPage;
+        if (previous == 0 && index != 0) resetNetworkChecks();
         selectedPage = Math.max(0, Math.min(pages.length - 1, index));
+        if (selectedPage == 3 && refreshButton == null) buildAbout(aboutPage);
         for (int i = 0; i < pages.length; i++) {
             pages[i].setVisibility(i == selectedPage ? View.VISIBLE : View.GONE);
             navigation[i].setSelected(i == selectedPage);
@@ -4880,6 +5041,11 @@ public final class MainActivity extends ThemedActivity {
         updateSubscriptionIndicator();
         updateSettingsBack();
         scheduleLatency(0);
+        if (selectedPage != previous) {
+            if (selectedPage == 0 && appPreferences().getBoolean("connected", false)) requestStatusRefresh();
+            else schedulePoll();
+        }
+        if (selectedPage == 3) { renderAbout(); showReadyDiagnostic(); }
         warmAppRouting();
     }
 

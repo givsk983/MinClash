@@ -10,6 +10,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /** Compact settings index with one detail page visible at a time. */
 final class SettingsNavigation {
@@ -23,6 +24,7 @@ final class SettingsNavigation {
     private final Button back;
     private final Runnable changed;
     private final Map<String, Page> pages = new LinkedHashMap<>();
+    private final Map<String, Runnable> pageBuilders = new LinkedHashMap<>();
     private final Map<String, Integer> positions = new LinkedHashMap<>();
     private String selected = "";
 
@@ -54,6 +56,11 @@ final class SettingsNavigation {
 
     LinearLayout page(LinearLayout group, String id, String name, String summary) {
         return entry(group, id, name, summary, null);
+    }
+
+    void page(LinearLayout group, String id, String name, String summary, Consumer<LinearLayout> build) {
+        LinearLayout body = page(group, id, name, summary);
+        pageBuilders.put(id, () -> build.accept(body));
     }
 
     void action(LinearLayout group, String id, String name, String summary, Runnable action) {
@@ -120,6 +127,12 @@ final class SettingsNavigation {
         if (!value.contentEquals(text.getText())) text.setText(value);
     }
 
+    void enabled(String id, boolean enabled) {
+        View row = pages.get(id).row();
+        row.setEnabled(enabled);
+        row.setAlpha(enabled ? 1f : 0.5f);
+    }
+
     private TextView label(String text, int size, int color, boolean bold) {
         TextView view = ui.label(text, size, color, bold);
         view.setIncludeFontPadding(false);
@@ -130,6 +143,8 @@ final class SettingsNavigation {
         if (!id.isEmpty() && (!pages.containsKey(id) || pages.get(id).body() == null)) id = "";
         positions.put(selected, scroll.getScrollY());
         selected = id;
+        Runnable build = pageBuilders.remove(selected);
+        if (build != null) build.run();
         boolean home = selected.isEmpty();
         index.setVisibility(home ? View.VISIBLE : View.GONE);
         back.setVisibility(home ? View.GONE : View.VISIBLE);

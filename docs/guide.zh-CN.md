@@ -109,11 +109,11 @@ App 通过 HTTPS 向服务商下载订阅及用量。已保存的明文 HTTP 链
 
 ## 构建
 
-准备 Python 3.11 或以上、JDK 17 或以上、Go 1.26.11、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 27.0.12077973。通过 `ANDROID_HOME` 指定 SDK 目录，再运行 `python build.py`。Go 不在 PATH 时设置 `MINCLASH_GO`，NDK 安装在其他位置时设置 `ANDROID_NDK_HOME`。脚本校验固定 Mihomo 源码、官方 vendor 依赖和其他下载文件的 SHA-256，应用 `mihomo-patches/` 后测试并构建内核。模块 ZIP 及校验值嵌入 `dist/MinClash.apk`，模块和完整修改源码包也输出到 `dist`；提供安装包时一并提供源码包。详细构建参数见 [内核修改说明](../mihomo-patches/README.md)。发布签名构建使用 `python build.py --release`，脚本会校验签名指纹并输出 APK 的 SHA-256。请私下备份现有的 `build/debug.keystore`，也可用 `MINCLASH_KEYSTORE` 指向备份位置。
+准备 Python 3.11 或以上、JDK 17 或以上、Go 1.26.11、Rust 1.85 或以上、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 27.0.12077973。先运行 `rustup target add aarch64-linux-android`，再通过 `ANDROID_HOME` 指定 SDK 目录并运行 `python build.py`。Go 或 Rust 不在 PATH 时，可分别设置 `MINCLASH_GO` 或 `MINCLASH_RUSTC`。NDK 安装在其他位置时设置 `ANDROID_NDK_HOME`。脚本校验固定 Mihomo 源码、官方 vendor 依赖和其他下载文件的 SHA-256，应用 `mihomo-patches/` 后测试并构建内核。模块 ZIP 及校验值嵌入 `dist/MinClash.apk`，模块和完整修改源码包也输出到 `dist`；提供安装包时一并提供源码包。详细构建参数见 [内核修改说明](../mihomo-patches/README.md)。发布签名构建使用 `python build.py --release`，脚本会校验签名指纹并输出 APK 的 SHA-256。请私下备份现有的 `build/debug.keystore`，也可用 `MINCLASH_KEYSTORE` 指向备份位置。
 
-仅构建 App 时，运行 `python build.py --module-zip 路径 --module-sha256 已核对的SHA256`。脚本校验模块包摘要，从包内读取版本和功能修订号，将原 ZIP 嵌入 APK。此模式无需 Go 或 NDK。
+仅构建 App 时，运行 `python build.py --module-zip 路径 --module-sha256 已核对的SHA256`。脚本校验模块包摘要，从包内读取版本和功能修订号，将原 ZIP 嵌入 APK。此模式无需 Go、Rust 或 NDK。
 
-App 源码版本为 `0.3.8`，构建 `versionCode=74`。当前源码的完整构建使用 Root 模块 0.2.3（构建 34、功能修订 24）。WebRTC 应用规则需要模块提供对应能力。App 依据模块功能修订号及必要能力判断更新。若旧版模块已暂存、还没重启，可在「设置 → 内置模块」点击「更新待生效模块」，确认待生效版本更新后再重启。「设置 → 内置模块」和安装确认框均可离线查看更新内容。发布新模块时，在 `app/res/raw/module_release_notes.json` 记录对应功能修订的更新内容。
+App 源码版本为 `0.3.10`，构建 `versionCode=83`。当前源码的完整构建使用 Root 模块 0.2.4（构建 35、功能修订 25）。WebRTC 应用规则需要模块提供对应能力。App 依据模块功能修订号及必要能力判断更新。若旧版模块已暂存、还没重启，可在「设置 → 内置模块」点击「更新待生效模块」，确认待生效版本更新后再重启。「设置 → 内置模块」和安装确认框均可离线查看更新内容。发布新模块时，在 `app/res/raw/module_release_notes.json` 记录对应功能修订的更新内容。
 
 模块 0.0.9 新增「设置 → 后台连接保活」，默认关闭，旧模块继续使用现有代理能力。用户可开启并选择保守（空闲 180 秒、重试间隔 30 秒）、均衡（120／20 秒）或激进（60／15 秒），连续 3 次无响应后由系统判定连接失效，帮助 Telegram 等应用重连。开启前检查所选参数；不支持就退回原行为，并在设置页提示。正常 TCP 数据会延后探测，正常空闲连接仍保留，订阅重载保留当前会话的策略。
 

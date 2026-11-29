@@ -19,6 +19,7 @@ fi
 
 set_perm "$MODPATH/bin/mihomo" 0 0 0755
 set_perm "$MODPATH/bin/socket-request" 0 0 0755
+set_perm "$MODPATH/bin/live-profile" 0 0 0755
 set_perm "$MODPATH/control.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755

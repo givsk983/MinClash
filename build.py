@@ -205,6 +205,19 @@ def build_socket_request():
     return binary
 
 
+def build_live_profile():
+    rustc = os.environ.get("MINCLASH_RUSTC") or shutil.which("rustc")
+    if not rustc:
+        raise RuntimeError("Install Rust 1.85 or newer and the aarch64-linux-android target, or set MINCLASH_RUSTC.")
+    binary = BUILD / "live-profile"
+    execute(rustc, "--edition=2024", "--crate-name", "minclash_live_profile", "--target=aarch64-linux-android",
+            "-C", f"linker={ndk_clang()}", "-C", "link-arg=--target=aarch64-linux-android28",
+            "-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "opt-level=s", "-C", "lto=thin",
+            "-C", "panic=abort", "-C", "strip=symbols", "--remap-path-prefix", f"{ROOT}=.",
+            ROOT / "module-src/live-profile.rs", "-o", binary)
+    return binary
+
+
 def build_module(core, license_path):
     with core.open("rb") as source:
         elf = source.read(64)
@@ -223,6 +236,7 @@ def build_module(core, license_path):
                    (ROOT / "module/module.prop").read_text(encoding="utf-8").splitlines()
                    if line.startswith("version="))
     socket_request = build_socket_request()
+    live_profile = build_live_profile()
     module_archive = BUILD / f"MinClash-Root-arm64-v{version}.zip"
     with zipfile.ZipFile(module_archive, "w") as target:
         for source in sorted((ROOT / "module").iterdir()):
@@ -231,6 +245,7 @@ def build_module(core, license_path):
             add(target, source, source.name, 0o755 if source.suffix == ".sh" else 0o644)
         add(target, core, "bin/mihomo", 0o755)
         add(target, socket_request, "bin/socket-request", 0o755)
+        add(target, live_profile, "bin/live-profile", 0o755)
         add(target, license_path, "LICENSE-mihomo.txt")
     return module_archive
 

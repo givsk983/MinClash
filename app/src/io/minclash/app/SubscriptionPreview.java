@@ -135,7 +135,8 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         if (!conflicts.isEmpty()) summary.append("\n请为缺失的出口选择替代项。");
         if (comparison.lost() == null) summary.append("\n\n当前节点选择暂不可读取。");
         else append(summary, "预计无法沿用的节点选择", comparison.lost());
-        List<String> dnsTargets = Profile.canUseProxyDns(source) ? Profile.proxyDnsTargets(source) : List.of();
+        List<String> dnsTargets = !rules.dnsSettings().hasResolverOverrides() && Profile.canUseProxyDns(source)
+            ? Profile.proxyDnsTargets(source) : List.of();
         return new SubscriptionPreview(entry, source, generation, adding, comparison, rules, protectionAliases,
             Collections.unmodifiableList(new ArrayList<>(missing)), dnsTargets, summary.toString());
     }

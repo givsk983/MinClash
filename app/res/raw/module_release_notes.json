@@ -1,5 +1,12 @@
 [
   {
+    "revision": 25,
+    "version": "0.2.4",
+    "changes": [
+      "由 Rust 命令处理应用分流和个人规则的配置热更新。配置保存使用原子替换，更新中断时保留可供 App 恢复的记录。"
+    ]
+  },
+  {
     "revision": 24,
     "version": "0.2.3",
     "changes": [

@@ -21,6 +21,8 @@ final class LiveProfile {
             ? "保存期间配置被其他操作更新，本次修改尚未应用。再次保存会读取最新配置并合并你的修改。"
             : output.contains("MINCLASH_LIVE_UNCHANGED_MODULE")
             ? "模块已停用或正在移除，本次修改尚未应用。请先启用模块。"
+            : output.contains("MINCLASH_LIVE_UNCHANGED_REJECTED")
+            ? "Mihomo 拒绝了本次配置，当前连接继续使用原配置。请检查配置后再试。"
             : "未能完成分流保存前的准备，本次修改尚未应用。请重试；若持续失败，请检查 Root 授权和可用存储空间。";
         return new UnchangedFailure(reason);
     }
@@ -42,11 +44,36 @@ final class LiveProfile {
     }
 
     static void apply(byte[] packet) throws Exception {
-        try { Module.runRoot(SCRIPT, null, packet, 30); }
+        try { Module.runRoot(NATIVE_DISPATCH + SCRIPT, null, packet, 30); }
         catch (IOException error) {
             UnchangedFailure unchanged = preflightFailure(error.getMessage());
             if (unchanged != null) { unchanged.initCause(error); throw unchanged; }
             throw new IOException("快速应用分流未完成。", error);
+        }
+    }
+
+    // Probe before consuming the packet. A failed write must go through recovery, never through a second implementation.
+    static final String NATIVE_DISPATCH = """
+        MODDIR=/data/adb/modules/minclash
+        native="$MODDIR/bin/live-profile"
+        if [ -x "$native" ] && [ "$("$native" --protocol </dev/null 2>/dev/null)" = 1 ]; then
+            export ASH_STANDALONE=1
+            export PATH=/system/bin:/system/xbin
+            . "$MODDIR/root-env.sh" || { echo MINCLASH_LIVE_UNCHANGED; exit 1; }
+            exec "$native" "$MODDIR" /data/adb/minclash "$BB"
+        fi
+        """;
+
+    static void stageForNextStart(byte[] candidate, byte[] previous, String token) throws Exception {
+        requireToken(token);
+        ByteArrayOutputStream packet = new ByteArrayOutputStream();
+        packet.write((token + "\n").getBytes(StandardCharsets.US_ASCII));
+        packet.write(Module.replacementPacket(candidate, previous));
+        try { Module.runRoot(STAGE_SCRIPT, null, packet.toByteArray(), 15); }
+        catch (IOException error) {
+            UnchangedFailure unchanged = preflightFailure(error.getMessage());
+            if (unchanged != null) { unchanged.initCause(error); throw unchanged; }
+            throw error;
         }
     }
 
@@ -77,6 +104,30 @@ final class LiveProfile {
             attempts=$((attempts + 1))
             "$BB" sleep 0.2 || abort
         done
+        """;
+
+    // The caller validates the complete candidate before staging it. The active core keeps its current TUN.
+    static final String STAGE_SCRIPT = ROOT_LOCK + """
+        failure=MINCLASH_LIVE_UNCHANGED_MODULE
+        [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ] || abort
+        failure=MINCLASH_LIVE_UNCHANGED_STATE
+        [ "$("$BB" cat "$DATA/state")" = running ] && [ -S "$DATA/control.sock" ] || abort
+        failure=MINCLASH_LIVE_UNCHANGED
+        read -r token && read -r size && read -r expected || abort
+        case "$token" in ''|*[!0-9a-f]*) abort ;; esac
+        case "$size" in ''|*[!0-9]*) abort ;; esac
+        [ "${#token}" = 32 ] && [ "${#size}" -le 7 ] && [ "$size" -gt 0 ] && [ "$size" -le 2097152 ] || abort
+        [ "$("$BB" cat "$DATA/routing-apply.token" 2>/dev/null)" = "$token" ] || abort
+        current=$("$BB" sha256sum "$PROFILE") || abort
+        if [ "${current%% *}" != "$expected" ]; then
+            failure=MINCLASH_LIVE_UNCHANGED_PROFILE
+            abort
+        fi
+        candidate=$("$BB" mktemp "$DATA/tun-next.XXXXXX") || abort
+        trap '"$BB" rm -f "$candidate"' EXIT
+        "$BB" head -c "$((size + 1))" > "$candidate" || abort
+        [ "$("$BB" stat -c %s "$candidate")" = "$size" ] || abort
+        "$BB" mv -f "$candidate" "$PROFILE" || abort
         """;
 
     // The same action lock as control.sh protects compare, reload and durable replacement.

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / 'build/checks-0.2.3/live-fixture'
@@ -102,6 +103,7 @@ def prepare_script(name):
 
 SCRIPT = prepare_script('live-script.sh')
 RECOVERY = prepare_script('live-recovery.sh')
+STAGE = prepare_script('tun-stage.sh')
 CALLS = WORK / 'calls.txt'
 CALLS.write_text('')
 process = None
@@ -227,6 +229,67 @@ try:
     result = invoke(packet(padded, live_padded))
     assert result.returncode == 0 and PROFILE.read_bytes() == padded, (result.stdout, result.stderr)
     print('PASS: stale checksum, lock denial, truncated/trailing input, rejected YAML, invalid HTTP status, lost reply, persistence failure, cold recovery, large UTF-8 frames and cleanup.')
+
+    staged = padded.replace(b'mode: rule', b'mode: direct').replace(b'tun: {enable: false}', b'tun: {enable: false, stack: mips, mtu: 1400}')
+    authorization.write_text(token+'\n', newline='\n')
+    count = CALLS.read_text().count('reload')
+    pid = process.pid
+    def stage_packet(previous):
+        return f'{token}\n{len(staged)}\n{hashlib.sha256(previous).hexdigest()}\n'.encode() + staged
+
+    stale = invoke(stage_packet(source), script=STAGE)
+    assert stale.returncode != 0 and b'MINCLASH_LIVE_UNCHANGED_PROFILE' in stale.stdout, stale
+    for payload, options in ((stage_packet(padded)[:-1], {}), (stage_packet(padded) + b'extra', {}),
+                             (stage_packet(padded), {'TEST_MOVE_FAIL': '1'})):
+        result = invoke(payload, script=STAGE, **options)
+        assert result.returncode != 0 and PROFILE.read_bytes() == padded, result
+        assert not list(DATA.glob('tun-next.*')), 'failed TUN staging left a temporary file'
+    result = invoke(stage_packet(padded), script=STAGE)
+    assert result.returncode == 0 and PROFILE.read_bytes() == staged, result
+    assert CALLS.read_text().count('reload') == count, 'staging called the live API'
+    assert process.pid == pid and api('/configs')['mode'] == 'global', 'staging changed the active core'
+    stop(); start()
+    assert api('/configs')['mode'] == 'direct', 'next start did not read the staged profile'
+    print('PASS: staged TUN config preserves the active session and takes effect on the next core start.')
+
+    stop()
+    node_provider = 'nodes + test'
+    rule_provider = 'rules / test'
+    rule_file = DATA / 'fixture-rule-provider.yaml'
+    node_file = DATA / 'fixture-node-provider.yaml'
+    rule_file.write_text('payload:\n  - example.org\n', encoding='utf-8')
+    node = '{name: %s, type: socks5, server: 127.0.0.1, port: 9}'
+    node_file.write_text('proxies: [' + node % 'one' + ']\n', encoding='utf-8')
+    PROFILE.write_text(f'''log-level: silent
+external-controller: 127.0.0.1:{PORT}
+proxy-providers:
+  "{node_provider}": {{type: file, path: ./fixture-node-provider.yaml}}
+rule-providers:
+  "{rule_provider}": {{type: file, behavior: domain, format: yaml, path: ./fixture-rule-provider.yaml}}
+proxy-groups:
+  - {{name: Test, type: select, use: ["{node_provider}"]}}
+rules: ['RULE-SET,{rule_provider},DIRECT', 'MATCH,DIRECT']
+''', encoding='utf-8')
+    start()
+
+    def provider(kind, name):
+        return api('/providers/' + kind)['providers'][name]
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if provider('rules', rule_provider)['ruleCount'] == 1 and len(provider('proxies', node_provider)['proxies'] or []) == 1:
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError('providers did not finish initial loading')
+    rule_file.write_text('payload:\n  - example.org\n  - example.net\n', encoding='utf-8')
+    node_file.write_text('proxies: [' + node % 'one' + ', ' + node % 'two' + ']\n', encoding='utf-8')
+    api('/providers/rules/' + quote(rule_provider, safe=''), 'PUT')
+    api('/providers/proxies/' + quote(node_provider, safe=''), 'PUT')
+    assert provider('rules', rule_provider)['ruleCount'] == 2
+    assert len(provider('proxies', node_provider)['proxies']) == 2
+    assert provider('rules', rule_provider)['updatedAt'] and provider('proxies', node_provider)['updatedAt']
+    print('PASS: Mihomo v1.19.33 lists and independently updates both kinds of providers.')
 finally:
     stop()
     log.close()

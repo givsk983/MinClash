@@ -2,6 +2,7 @@ package io.minclash.app;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
 import java.util.function.BooleanSupplier;
 
 /** An Activity-independent task whose result stays available until the user dismisses it. */
@@ -19,6 +20,11 @@ final class RetainedTask<T> {
 
     boolean start(Executor executor, Callable<T> operation) {
         return start(executor, operation, null);
+    }
+
+    boolean startInterruptible(Executor executor, Callable<T> operation) {
+        FutureTask<T> task = new FutureTask<>(operation);
+        return start(executor, () -> { task.run(); return task.get(); }, () -> task.cancel(true));
     }
 
     boolean start(Executor executor, Callable<T> operation, BooleanSupplier cancel) {

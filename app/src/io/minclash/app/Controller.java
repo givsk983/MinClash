@@ -45,6 +45,24 @@ final class Controller {
 
     static JSONObject runtimeSettings() throws Exception { return new JSONObject(request("GET", "/configs", "")); }
 
+    static TunSettings tunSettings() throws Exception {
+        return tunSettings(runtimeSettings());
+    }
+
+    static TunSettings tunSettings(JSONObject runtime) throws IOException {
+        JSONObject tun = runtime.optJSONObject("tun");
+        if (tun == null || !tun.optBoolean("enable")) throw new IOException("内核尚未报告生效的 TUN 设置。");
+        return TunSettings.fromJson(tun);
+    }
+
+    static List<MihomoProviders.Provider> providers(MihomoProviders.Kind kind) throws Exception {
+        return MihomoProviders.parse(kind, new JSONObject(probe(kind.path)));
+    }
+
+    static void updateProvider(MihomoProviders.Provider provider) throws Exception {
+        request("PUT", provider.kind().path + "/" + Uri.encode(provider.name()), "");
+    }
+
     static JSONObject trafficStatistics(boolean details) throws Exception {
         return trafficStatistics(details, false);
     }

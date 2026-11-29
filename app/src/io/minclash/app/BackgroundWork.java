@@ -7,12 +7,14 @@ import java.util.concurrent.Executors;
 /** Downloads must never occupy the serialized configuration/control queue. */
 final class BackgroundWork {
     static final ExecutorService DOWNLOADS = Executors.newFixedThreadPool(2);
+    static final ExecutorService DIAGNOSTICS = Executors.newSingleThreadExecutor();
     final RetainedTask<AppUpdate.Release> updateCheck = new RetainedTask<>();
     final RetainedTask<ProfilePreview> preview = new RetainedTask<>();
     final RetainedTask<Void> subscriptionSave = new RetainedTask<>();
     final RetainedTask<Void> updateDownload = new RetainedTask<>();
     final RetainedTask<Object> backup = new RetainedTask<>();
     final RetainedTask<UsageResult> usage = new RetainedTask<>();
+    final RetainedTask<DiagnosticReport> diagnostics = new RetainedTask<>();
     record ProfilePreview(SubscriptionPreview changes, RoutingStore.State copyFrom, List<String> missingProtectionTargets,
                           String profileNotice, boolean cachedSubscription) {}
     SubscriptionPreview editedPreview;
@@ -32,6 +34,7 @@ final class BackgroundWork {
         updateDownload.observe(dispatcher, callback);
         backup.observe(dispatcher, callback);
         usage.observe(dispatcher, callback);
+        diagnostics.observe(dispatcher, callback);
     }
 
     void stopObserving() {
@@ -41,5 +44,6 @@ final class BackgroundWork {
         updateDownload.stopObserving();
         backup.stopObserving();
         usage.stopObserving();
+        diagnostics.stopObserving();
     }
 }

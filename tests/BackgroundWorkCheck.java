@@ -11,11 +11,13 @@ public final class BackgroundWorkCheck {
         try {
             retainedResults();
             isolatedDownload();
+            isolatedDiagnostics();
             coalescedRefresh();
             cancelledGenerations();
-            System.out.println("PASS: detached/recreated observers, retained results/errors, nonblocking control and coalesced refresh.");
+            System.out.println("PASS: retained results, independent downloads and diagnostics, interruption, and coalesced refresh.");
         } finally {
             BackgroundWork.DOWNLOADS.shutdownNow();
+            BackgroundWork.DIAGNOSTICS.shutdownNow();
             RoutingStore.WORKER.shutdownNow();
         }
     }
@@ -84,6 +86,29 @@ public final class BackgroundWorkCheck {
         require(gate.request(), "follow-up starts after first query completes");
         require(!gate.finish(), "no further query without a new request");
         require(gate.request() && !gate.finish(), "ordinary periodic queries still work");
+    }
+
+    private static void isolatedDiagnostics() throws Exception {
+        BackgroundWork work = new BackgroundWork();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        CountDownLatch reported = new CountDownLatch(1);
+        work.diagnostics.observe(Runnable::run, () -> { if (work.diagnostics.outcome() != null) reported.countDown(); });
+        require(work.diagnostics.startInterruptible(BackgroundWork.DIAGNOSTICS, () -> {
+            started.countDown();
+            try { new CountDownLatch(1).await(); }
+            catch (InterruptedException cancelled) { interrupted.countDown(); throw cancelled; }
+            return new DiagnosticReport("cancelled result");
+        }), "diagnostic starts");
+        require(started.await(2, TimeUnit.SECONDS), "diagnostic has reached its blocking work");
+        require(RoutingStore.WORKER.submit(() -> "control-ready").get(2, TimeUnit.SECONDS).equals("control-ready")
+            && work.diagnostics.running(), "diagnostic does not occupy the control queue");
+        require(work.diagnostics.cancellable() && work.diagnostics.cancel(), "diagnostic can be cancelled");
+        require(interrupted.await(2, TimeUnit.SECONDS) && work.diagnostics.outcome() == null, "cancellation interrupts work without a result");
+        require(work.diagnostics.startInterruptible(BackgroundWork.DIAGNOSTICS, () -> new DiagnosticReport("current report")), "diagnostic can retry");
+        require(reported.await(2, TimeUnit.SECONDS) && work.diagnostics.outcome().value().text().equals("current report"),
+            "only the new diagnostic is delivered");
+        work.diagnostics.stopObserving();
     }
 
     private static void cancelledGenerations() throws Exception {

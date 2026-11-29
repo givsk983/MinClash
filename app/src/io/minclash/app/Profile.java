@@ -57,14 +57,14 @@ final class Profile {
         "ss-config", "vmess-config", "tcptun-config", "udptun-config",
         "secret", "authentication", "bind-address", "routing-mark", "interface-name", "ntp"));
 
-    private static final String MANAGED = """
+    private static final String MANAGED = String.format(Locale.ROOT, """
         allow-lan: false
         ipv6: true
         tun:
           enable: true
           device: minclash0
-          stack: mips
-          mtu: 1500
+          stack: %s
+          mtu: %s
           auto-route: true
           auto-detect-interface: true
           auto-redirect: false
@@ -73,7 +73,7 @@ final class Profile {
           iproute2-table-index: 20882
           iproute2-rule-index: 8800
           dns-hijack: ['any:53', 'tcp://any:53']
-        """;
+        """, TunSettings.DEFAULT.stack(), TunSettings.DEFAULT.mtu());
 
     static final class TooLarge extends IOException {
         TooLarge() { super("配置文件最大为 2 MiB。"); }
@@ -168,6 +168,81 @@ final class Profile {
     static boolean hasTunBypass(byte[] content) throws IOException {
         return field(routingRoot(content), "tun") instanceof MappingNode tun
             && field(tun, "exclude-package") instanceof SequenceNode packages && !packages.getValue().isEmpty();
+    }
+
+    static byte[] withTunSettings(byte[] content, TunSettings settings) throws IOException {
+        MappingNode root = routingRoot(content);
+        if (!(field(root, "tun") instanceof MappingNode tun)) throw new IOException("生成的配置缺少 TUN 设置。");
+        Yaml yaml = new Yaml();
+        setField(tun, yaml, "stack", yaml.represent(settings.stack()));
+        setField(tun, yaml, "mtu", yaml.represent(settings.mtu()));
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        byte[] updated = output.toString().getBytes(StandardCharsets.UTF_8);
+        if (updated.length > MAX_BYTES) throw new TooLarge();
+        return updated;
+    }
+
+    static byte[] withAdvancedDns(byte[] content, DnsSettings settings, boolean bypass) throws IOException {
+        if (settings.equals(DnsSettings.DEFAULT)) return content;
+        MappingNode root = routingRoot(content);
+        if (!(field(root, "dns") instanceof MappingNode dns)) throw new IOException("生成的配置缺少 DNS 设置。");
+        Yaml yaml = new Yaml();
+        if (!bypass && settings.mode() != DnsSettings.Mode.FOLLOW) {
+            setField(dns, yaml, "enhanced-mode", yaml.represent(settings.mode().value));
+        }
+        if (settings.ipv6() != DnsSettings.Choice.FOLLOW) {
+            setField(dns, yaml, "ipv6", yaml.represent(settings.ipv6() == DnsSettings.Choice.ON));
+        }
+        if (!settings.upstreams().isEmpty()) setField(dns, yaml, "nameserver", yaml.represent(settings.upstreams()));
+        if (!settings.nodeUpstreams().isEmpty()) setField(dns, yaml, "proxy-server-nameserver", yaml.represent(settings.nodeUpstreams()));
+        if (!settings.exceptions().isEmpty()) {
+            setField(dns, yaml, "fake-ip-filter-mode", yaml.represent("blacklist"));
+            setField(dns, yaml, "fake-ip-filter", yaml.represent(settings.exceptions()));
+        }
+        setDomainOverrides(dns, yaml, "nameserver-policy", settings.policies());
+        if (!settings.hosts().isEmpty()) {
+            setDomainOverrides(root, yaml, "hosts", settings.hosts());
+            setField(dns, yaml, "use-hosts", yaml.represent(true));
+        }
+        if (settings.sniffing() != DnsSettings.Choice.FOLLOW) {
+            MappingNode sniffer = field(root, "sniffer") instanceof MappingNode existing ? existing
+                : (MappingNode) yaml.represent(new LinkedHashMap<>());
+            boolean enabled = settings.sniffing() == DnsSettings.Choice.ON;
+            setField(sniffer, yaml, "enable", yaml.represent(enabled));
+            Node sniff = field(sniffer, "sniff");
+            boolean missingTypes = emptyField(sniff) || sniff instanceof MappingNode types && types.getValue().isEmpty();
+            if (enabled && missingTypes && emptyField(field(sniffer, "sniffing"))) {
+                var protocols = new LinkedHashMap<String, Object>();
+                protocols.put("HTTP", Map.of("ports", List.of(80, "8080-8880")));
+                protocols.put("TLS", Map.of("ports", List.of(443, 8443)));
+                protocols.put("QUIC", Map.of("ports", List.of(443, 8443)));
+                setField(sniffer, yaml, "sniff", yaml.represent(protocols));
+                setField(sniffer, yaml, "override-destination", yaml.represent(false));
+            }
+            setField(root, yaml, "sniffer", sniffer);
+        }
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        byte[] configured = output.toString().getBytes(StandardCharsets.UTF_8);
+        if (configured.length > MAX_BYTES) throw new TooLarge();
+        return configured;
+    }
+
+    private static void setDomainOverrides(MappingNode parent, Yaml yaml, String key, List<DnsSettings.Entry> entries) {
+        if (entries.isEmpty()) return;
+        List<NodeTuple> values = new ArrayList<>();
+        Set<String> overridden = new HashSet<>();
+        for (DnsSettings.Entry entry : entries) {
+            overridden.add(entry.domain());
+            values.add(new NodeTuple(yaml.represent(entry.domain()), yaml.represent(entry.target())));
+        }
+        if (field(parent, key) instanceof MappingNode existing) {
+            for (NodeTuple tuple : existing.getValue()) {
+                if (!overridden.contains(keyOf(tuple).toLowerCase(Locale.ROOT))) values.add(tuple);
+            }
+        }
+        setField(parent, yaml, key, new MappingNode(Tag.MAP, values, org.yaml.snakeyaml.DumperOptions.FlowStyle.BLOCK));
     }
 
     static boolean canUseProxyDns(byte[] content) throws IOException {
