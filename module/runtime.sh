@@ -10,26 +10,19 @@ tun_ready_for_uplink() {
 }
 
 wait_retry_uplink() {
-    local remaining="$1" failed_uplink="$2" next candidate= interval pause
+    local remaining="$1" failed_uplink="$2" next pause
     while enabled; do
         next=$(uplink_snapshot)
-        if [ -n "$next" ] && [ "$next" != "$failed_uplink" ] && [ "$next" = "$candidate" ]; then
+        if [ -n "$next" ] && [ "$next" != "$failed_uplink" ]; then
             return 0
         fi
-        candidate="$next"
         [ "$remaining" -gt 0 ] || break
-        interval="$remaining"
-        if [ -n "$candidate" ] && [ "$candidate" != "$failed_uplink" ]; then
-            interval=1
-        elif [ "$interval" -gt 3 ]; then
-            interval=3
-        fi
-        sleep "$interval" &
+        sleep 1 &
         pause=$!
         trap 'kill "$pause" 2>/dev/null || :; exit 0' TERM INT
         wait "$pause"
         trap 'exit 0' TERM INT
-        remaining=$((remaining - interval))
+        remaining=$((remaining - 1))
     done
     return 1
 }

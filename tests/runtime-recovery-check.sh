@@ -7,7 +7,7 @@ BOOT_ID=boot
 . "${CONTROL%/*}/runtime.sh"
 clock=100
 runtime_now() { printf '%s\n' "$clock"; }
-# A working new uplink interrupts failure backoff only after two matching readings.
+# A new uplink interrupts failure backoff on the first usable snapshot.
 (
     elapsed="$DATA/retry-waits"
     enabled() { :; }
@@ -15,19 +15,18 @@ runtime_now() { printf '%s\n' "$clock"; }
     uplink_snapshot() {
         case "$(wc -l < "$elapsed")" in
             0) printf 'mobile\n' ;;
-            1) printf 'transient\n' ;;
-            2) : ;;
+            1) : ;;
             *) printf 'wifi\n' ;;
         esac
     }
     : > "$elapsed"
     wait_retry_uplink 60 mobile || { echo 'New uplink did not interrupt retry'; exit 1; }
-    [ "$(cat "$elapsed")" = "$(printf '%s\n' 3 1 3 1)" ]
+    [ "$(cat "$elapsed")" = "$(printf '%s\n' 1 1)" ]
 
     uplink_snapshot() { printf 'mobile\n'; }
     : > "$elapsed"
     if wait_retry_uplink 6 mobile; then echo 'Same uplink interrupted retry'; exit 1; fi
-    [ "$(cat "$elapsed")" = "$(printf '%s\n' 3 3)" ]
+    [ "$(cat "$elapsed")" = "$(printf '%s\n' 1 1 1 1 1 1)" ]
 )
 
 v4=1 v6=0
@@ -137,12 +136,18 @@ sleep 3
 stop running
 clean routes
 retrying
-sleep 3
+sleep 1
+sleep 1
+sleep 1
 starting
 launch 2
 retrying
-sleep 3
-sleep 3
+sleep 1
+sleep 1
+sleep 1
+sleep 1
+sleep 1
+sleep 1
 starting
 launch 3'
     actual=$(cat "$events")
@@ -165,12 +170,18 @@ sleep 3
 stop starting
 clean routes
 retrying
-sleep 3
+sleep 1
+sleep 1
+sleep 1
 starting
 launch 2
 retrying
-sleep 3
-sleep 3
+sleep 1
+sleep 1
+sleep 1
+sleep 1
+sleep 1
+sleep 1
 starting
 launch 3'
     actual=$(cat "$events")
@@ -194,7 +205,9 @@ stop starting
 clean routes
 launch 2
 retrying
-sleep 3
+sleep 1
+sleep 1
+sleep 1
 starting
 launch 3'
     actual=$(cat "$events")

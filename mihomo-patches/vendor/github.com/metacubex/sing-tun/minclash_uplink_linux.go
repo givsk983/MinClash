@@ -105,6 +105,7 @@ const (
 	androidNetIDMask     = 0xffff
 	androidExplicitNetID = 0x10000
 	androidProtectedVPN  = 0x20000
+	androidPermission    = 0xc0000
 )
 
 type minclashAndroidTables struct {
@@ -221,7 +222,21 @@ func minclashAndroidFamilyLinks(routes []netlink.Route, tables minclashAndroidTa
 	return ipv4, ipv6
 }
 
-func minclashAndroidPhysicalFallbacks(routes []netlink.Route, tables minclashAndroidTables, tunTable int, usableLink func(int) bool) []netlink.Route {
+func minclashAndroidPhysicalFallbacks(rules []netlink.Rule, routes []netlink.Route, tables minclashAndroidTables, tunTable int, usableLink func(int) bool) []netlink.Route {
+	// Android gives system-only networks (such as IMS) an explicit selection
+	// rule that requires permission bits. Their default routes are not public uplinks.
+	restricted := make(map[[2]int]bool)
+	for _, rule := range rules {
+		if minclashAndroidRuleKind(rule) != androidExplicitNetID|androidNetIDMask ||
+			rule.Mark&androidExplicitNetID == 0 || rule.Mark&androidNetIDMask == 0 {
+			continue
+		}
+		key := [2]int{rule.Family, rule.Table}
+		requiresPermission := rule.Mark&uint32(rule.Mask)&androidPermission != 0
+		if previous, seen := restricted[key]; !seen || previous {
+			restricted[key] = requiresPermission
+		}
+	}
 	var fallbacks []netlink.Route
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
 		if tables.tableFor(family) != 0 {
@@ -230,6 +245,7 @@ func minclashAndroidPhysicalFallbacks(routes []netlink.Route, tables minclashAnd
 		var candidate netlink.Route
 		for _, route := range routes {
 			if route.Family != family || route.Table == tunTable || route.Table == unix.RT_TABLE_LOCAL ||
+				restricted[[2]int{family, route.Table}] ||
 				!minclashAndroidDefaultRoute(route) || !usableLink(route.LinkIndex) {
 				continue
 			}

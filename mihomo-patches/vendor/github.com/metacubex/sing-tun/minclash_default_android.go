@@ -41,11 +41,11 @@ func (m *defaultInterfaceMonitor) updateMinClashAndroidUplink(rules []netlink.Ru
 	} else {
 		ipv4, ipv6 := minclashAndroidFamilyLinks(routes, tables)
 		if !tables.vpnRulesSeen {
-			for _, route := range minclashAndroidPhysicalFallbacks(allRoutes, tables, m.androidTunTable, usableLink) {
+			for _, route := range minclashAndroidPhysicalFallbacks(rules, allRoutes, tables, m.androidTunTable, usableLink) {
 				if route.Family == unix.AF_INET {
-					ipv4 = route.LinkIndex
+					ipv4, tables.ipv4 = route.LinkIndex, route.Table
 				} else {
-					ipv6 = route.LinkIndex
+					ipv6, tables.ipv6 = route.LinkIndex, route.Table
 				}
 				routes = append(routes, route)
 			}

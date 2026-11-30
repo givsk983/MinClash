@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/metacubex/mihomo/component/dialer"
+
 	"github.com/metacubex/sing-tun"
 	"github.com/metacubex/sing/common/control"
 )
@@ -56,7 +58,7 @@ func TestMinClashAndroidDestinationInterface(t *testing.T) {
 		}
 	}
 	finder.defaultInterfaceMonitor = minclashTestDefaultMonitor{blocked: true}
-	if got := finder.FindInterfaceName(netip.MustParseAddr("2001:db8::3")); got != "<invalid>" {
+	if got := finder.FindInterfaceName(netip.MustParseAddr("2001:db8::3")); got != dialer.MinClashUnavailableInterface {
 		t.Fatalf("terminal policy fell through to interface %s", got)
 	}
 }

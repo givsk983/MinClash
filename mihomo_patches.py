@@ -241,7 +241,7 @@ type defaultInterfaceMonitor struct {''')
 		}); ok {
 			netInterface, blocked := monitor.DefaultInterfaceForDestination(destination.Unmap())
 			if blocked {
-				return "<invalid>"
+				return dialer.MinClashUnavailableInterface
 			}
 			if netInterface != nil {
 				return netInterface.Name
@@ -249,6 +249,36 @@ type defaultInterfaceMonitor struct {''')
 		}
 	}
 	if netInterface := d.defaultInterfaceMonitor.DefaultInterface(); netInterface != nil {''')
+    replace("component/dialer/dialer.go", '\t\tif rAddrPort.Addr().Unmap().IsLoopback() || listenAddressIsLoopback(address) {',
+            '''		if opt.interfaceName == MinClashUnavailableInterface && rAddrPort.Addr().Unmap().IsGlobalUnicast() && !listenAddressIsLoopback(address) {
+			return nil, "", errMinClashUplinkUnavailable
+		}
+		if rAddrPort.Addr().Unmap().IsLoopback() || listenAddressIsLoopback(address) {''')
+    replace("component/dialer/dialer.go", '''		if opt.interfaceName != "" {
+			bind := bindIfaceToDialer''', '''		if opt.interfaceName == MinClashUnavailableInterface && destination.Unmap().IsGlobalUnicast() {
+			return nil, errMinClashUplinkUnavailable
+		}
+		if opt.interfaceName != "" {
+			bind := bindIfaceToDialer''')
+    replace("component/dialer/bind_linux.go", '''	addControlToListenConfig(lc, bindControl(ifaceName))''',
+            '''	bind := bindControl(ifaceName)
+	if rAddrPort.Addr().Unmap().IsGlobalUnicast() {
+		// A UDP socket is usually bound to a wildcard local address. Its peer
+		// determines whether it needs the selected outbound interface.
+		peer := rAddrPort.String()
+		addControlToListenConfig(lc, func(ctx context.Context, network, _ string, conn syscall.RawConn) error {
+			return bind(ctx, network, peer, conn)
+		})
+	} else {
+		addControlToListenConfig(lc, bind)
+	}''')
+    replace("tunnel/tunnel.go", '"github.com/metacubex/mihomo/component/loopback"',
+            '"github.com/metacubex/mihomo/component/dialer"\n\t"github.com/metacubex/mihomo/component/loopback"')
+    replace("tunnel/tunnel.go", 'func shouldStopRetry(err error) bool {',
+            '''func shouldStopRetry(err error) bool {
+	if dialer.MinClashIsUplinkUnavailable(err) {
+		return true
+	}''')
     replace(tun + "monitor_shared.go", '\tm.element = m.networkMonitor.RegisterCallback(m.delayCheckUpdate)', '''	check := m.delayCheckUpdate
 	if runtime.GOOS == "android" {
 		check = m.postCheckUpdate

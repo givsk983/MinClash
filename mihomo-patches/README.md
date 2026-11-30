@@ -1,6 +1,6 @@
 # MinClash Mihomo modifications
 
-Modified through 2026-11-23, based on Mihomo v1.19.33, commit
+Modified through 2026-11-30, based on Mihomo v1.19.33, commit
 `3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8`. The upstream GPL v3 license applies.
 The source archive SHA-256 is
 `ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216`.
