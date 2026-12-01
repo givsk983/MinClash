@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md)
 
-MinClash 是 Android Root TUN 工具，APK 内置完整的 KernelSU / Magisk 模块和 Mihomo v1.19.33-minclash.11 Android ARM64 内核。分发 `dist/MinClash.apk` 时一并提供 `dist/mihomo-v1.19.33-minclash.11-source.tar.gz` 对应源码包。适用于 ARM64、Android 9 及以上，且内核支持 `/dev/tun` 或 `/dev/net/tun` 的 Root 手机。
+MinClash 是 Android Root TUN 工具，APK 内置完整的 KernelSU / Magisk 模块和 Mihomo v1.19.33-minclash.14 Android ARM64 内核。分发 `dist/MinClash.apk` 时一并提供 `dist/mihomo-v1.19.33-minclash.14-source.tar.gz` 对应源码包。适用于 ARM64、Android 9 及以上，且内核支持 `/dev/tun` 或 `/dev/net/tun` 的 Root 手机。
 
 部分直播应用会用点对点分享，让观看者的设备把直播片段上传给其他观众。要限制这类上行流量，可在「设置 → 连接 → WebRTC 管理 → 应用规则」只勾选要限制的直播应用，再开启限制并重连 TUN。让微信等需要视频通话的应用保持未勾选。只有能归属到所选应用、经过 TUN 的 UDP STUN 握手和常用 STUN／TURN 端口会被拦截。自有协议及其他端口的加密中继仍可能继续传输。功能默认关闭，旧版全局开关不迁移，规则保存在本机模块数据中。
 
@@ -113,7 +113,7 @@ App 通过 HTTPS 向服务商下载订阅及用量。已保存的明文 HTTP 链
 
 仅构建 App 时，运行 `python build.py --module-zip 路径 --module-sha256 已核对的SHA256`。脚本校验模块包摘要，从包内读取版本和功能修订号，将原 ZIP 嵌入 APK。此模式无需 Go、Rust 或 NDK。
 
-App 源码版本为 `0.3.11`，构建 `versionCode=84`。当前源码的完整构建使用 Root 模块 0.2.5（构建 36、功能修订 26）。WebRTC 应用规则需要模块提供对应能力。App 依据模块功能修订号及必要能力判断更新。若旧版模块已暂存、还没重启，可在「设置 → 内置模块」点击「更新待生效模块」，确认待生效版本更新后再重启。「设置 → 内置模块」和安装确认框均可离线查看更新内容。发布新模块时，在 `app/res/raw/module_release_notes.json` 记录对应功能修订的更新内容。
+App 源码版本为 `0.3.12`，构建 `versionCode=85`。当前源码的完整构建使用 Root 模块 0.2.7（构建 38、功能修订 28）。WebRTC 应用规则需要模块提供对应能力。App 依据模块功能修订号及必要能力判断更新。若旧版模块已暂存、还没重启，可在「设置 → 内置模块」点击「更新待生效模块」，确认待生效版本更新后再重启。「设置 → 内置模块」和安装确认框均可离线查看更新内容。发布新模块时，在 `app/res/raw/module_release_notes.json` 记录对应功能修订的更新内容。
 
 模块 0.0.9 新增「设置 → 后台连接保活」，默认关闭，旧模块继续使用现有代理能力。用户可开启并选择保守（空闲 180 秒、重试间隔 30 秒）、均衡（120／20 秒）或激进（60／15 秒），连续 3 次无响应后由系统判定连接失效，帮助 Telegram 等应用重连。开启前检查所选参数；不支持就退回原行为，并在设置页提示。正常 TCP 数据会延后探测，正常空闲连接仍保留，订阅重载保留当前会话的策略。
 

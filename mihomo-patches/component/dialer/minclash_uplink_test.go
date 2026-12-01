@@ -29,13 +29,13 @@ func TestMinClashUnavailableUplinkReturnsBeforeDial(t *testing.T) {
 	destination := netip.MustParseAddrPort("[2001:db8::1]:443")
 	_, tcpErr := DialContext(context.Background(), "tcp", destination.String())
 	_, udpErr := ListenPacket(context.Background(), "udp6", "[::]:0", destination)
-	if !MinClashIsUplinkUnavailable(tcpErr) || !MinClashIsUplinkUnavailable(udpErr) {
+	if !MinClashStopUplinkRetry(tcpErr) || !MinClashStopUplinkRetry(udpErr) {
 		t.Fatalf("expected uplink errors from both socket paths, got TCP %v, UDP %v", tcpErr, udpErr)
 	}
-	if !MinClashIsUplinkUnavailable(fmt.Errorf("dial: %w", errors.Join(tcpErr, udpErr))) {
+	if !MinClashStopUplinkRetry(fmt.Errorf("dial: %w", errors.Join(tcpErr, udpErr))) {
 		t.Fatal("wrapped uplink-only failures should stop the current connection attempt")
 	}
-	if MinClashIsUplinkUnavailable(errors.Join(tcpErr, context.DeadlineExceeded)) {
+	if MinClashStopUplinkRetry(errors.Join(tcpErr, context.DeadlineExceeded)) {
 		t.Fatal("a mixed result must keep the available address eligible for retry")
 	}
 }

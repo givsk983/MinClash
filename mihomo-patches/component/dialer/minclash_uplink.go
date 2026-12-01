@@ -7,17 +7,21 @@ const MinClashUnavailableInterface = "<minclash-no-uplink>"
 
 var errMinClashUplinkUnavailable = errors.New("MinClash: no usable uplink for destination")
 
-// MinClashIsUplinkUnavailable reports whether every attempted address was
-// blocked by uplink selection. Leave mixed results eligible for retry.
-func MinClashIsUplinkUnavailable(err error) bool {
+// MinClashStopUplinkRetry reports whether every attempted address lacked a
+// route or used an already degraded path that did not respond within its budget.
+func MinClashStopUplinkRetry(err error) bool {
 	for err != nil {
+		switch err.(type) {
+		case minClashIPv6DialTimeout:
+			return true
+		}
 		if err == errMinClashUplinkUnavailable {
 			return true
 		}
 		if group, ok := err.(interface{ Unwrap() []error }); ok {
 			children := group.Unwrap()
 			for _, child := range children {
-				if !MinClashIsUplinkUnavailable(child) {
+				if !MinClashStopUplinkRetry(child) {
 					return false
 				}
 			}

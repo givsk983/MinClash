@@ -71,6 +71,10 @@ func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uid uin
     for signature in ['func (d *Direct) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {',
                       'func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {']:
         replace("adapter/outbound/direct.go", signature, signature + '\n if metadata.MinClashProtected { return nil, errors.New("MINCLASH_DIRECT_BLOCKED") }')
+    replace("adapter/outbound/direct.go", 'dialer.WithResolver(resolver.DirectHostResolver))',
+            'dialer.WithResolver(resolver.DirectHostResolver), dialer.WithMinClashUplinkHealth())')
+    replace("adapter/outbound/direct.go", 'dialer.NewDialer(d.DialOptions()...).ListenPacket(ctx, "udp", "", metadata.AddrPort())',
+            'dialer.MinClashListenDirectPacket(ctx, metadata.AddrPort(), d.DialOptions()...)')
     # This also rejects group indirections to rematch/pass/DNS before they can
     # replace metadata; Direct itself is checked again at the final socket boundary.
     for signature in ['func (p *Proxy) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {',
@@ -175,7 +179,61 @@ func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uid uin
     # One resolver is registered for network changes. Its transports can be shared
     # across the primary, direct, proxy-server, fallback and policy resolvers.
     replace("dns/resolver.go", '\tdefaultResolver       *Resolver',
-            '\tdefaultResolver       *Resolver\n\tresetClients          []dnsClient')
+            '\tdefaultResolver       *Resolver\n\tresetClients          []dnsClient\n\tnetwork               *minClashDNSNetwork\n\townNetwork            minClashDNSNetwork')
+    replace("dns/resolver.go", '''func (r *Resolver) LookupIP(ctx context.Context, host string) (ips []netip.Addr, err error) {
+	ch := make(chan []netip.Addr, 1)
+	go func() {
+		defer close(ch)
+		ip, err := r.lookupIP(ctx, host, D.TypeAAAA)
+		if err != nil {
+			return
+		}
+
+		ch <- ip
+	}()
+
+	ips, err = r.lookupIP(ctx, host, D.TypeA)
+	var waitIPv6 *time.Timer
+	if r != nil && r.ipv6Timeout > 0 {
+		waitIPv6 = time.NewTimer(r.ipv6Timeout)
+	} else {
+		waitIPv6 = time.NewTimer(100 * time.Millisecond)
+	}
+	defer waitIPv6.Stop()
+	select {
+	case ipv6s, open := <-ch:
+		if !open && err != nil {
+			return nil, resolver.ErrIPNotFound
+		}
+		ips = append(ips, ipv6s...)
+	case <-waitIPv6.C:
+		// wait ipv6 result
+	}
+
+	return ips, nil
+}
+
+''', '')
+    replace("dns/resolver.go",
+            'func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {',
+            'func (r *Resolver) exchangeInEpoch(ctx context.Context, m *D.Msg, network *minClashDNSNetwork, epoch *minClashDNSEpoch, key string) (msg *D.Msg, err error) {')
+    replace("dns/resolver.go", 'context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout) // reset timeout in singleflight',
+            'context.WithTimeout(epoch.ctx, resolver.DefaultDNSTimeout)')
+    replace("dns/resolver.go", 'putMsgToCache(r.cache, q, result)', 'network.cacheResult(epoch, r.cache, q, result)')
+    replace("dns/resolver.go", 'r.group.DoChan(q.String(), fn)', 'r.group.DoChan(key, fn)', count=3)
+    replace("dns/resolver.go", '!shared && ret.Opcode < retryMax',
+            '!shared && ret.Opcode < retryMax && epoch.ctx.Err() == nil', count=2)
+    replace("dns/resolver.go", '\tcase result = <-ch:\n\t\tbreak\n\tcase <-ctx.Done():',
+            '\tcase result = <-ch:\n\t\tbreak\n\tcase <-epoch.ctx.Done():\n\t\treturn nil, epoch.ctx.Err()\n\tcase <-ctx.Done():')
+    replace("dns/resolver.go", 'func (r *Resolver) ResetConnection() {',
+            '''func (r *Resolver) ResetConnection() {
+	if r != nil {
+		r.minClashDNSNetwork().reset(r.resetMinClashTransports)
+	}
+}
+
+func (r *Resolver) resetMinClashTransports() {''')
+    replace("dns/resolver.go", 'dr.ResetConnection()', 'dr.resetMinClashTransports()')
     replace("dns/resolver.go", '''		for _, c := range r.main {
 			c.ResetConnection()
 		}
@@ -204,8 +262,20 @@ func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uid uin
             '\tresetClients := make([]dnsClient, 0)\n\tcacheTransform := func(nameserver []NameServer) (result []dnsClient) {')
     replace("dns/resolver.go", '\t\t\t\tdc = built[0]',
             '\t\t\t\tdc = built[0]\n\t\t\t\tresetClients = append(resetClients, dc)')
+    replace("dns/resolver.go", 'func NewResolver(config Config) (rs Resolvers) {',
+            'func NewResolver(config Config) (rs Resolvers) {\n\tnetwork := new(minClashDNSNetwork)')
     replace("dns/resolver.go", '\treturn\n}\n\nvar ParseNameServer',
-            '\tr.resetClients = resetClients\n\treturn\n}\n\nvar ParseNameServer')
+            '''	r.resetClients = resetClients
+	network.resetTransports = r.resetMinClashTransports
+	for _, configured := range []*Resolver{r, rs.ProxyResolver, rs.DirectResolver, defaultResolver} {
+		if configured != nil {
+			configured.network = network
+		}
+	}
+	return
+}
+
+var ParseNameServer''')
     replace("dns/dhcp.go", 'func (d *dhcpClient) ResetConnection() {\n\tfor _, client := range d.clients {',
             '''func (d *dhcpClient) ResetConnection() {
 	d.lock.Lock()
@@ -235,6 +305,33 @@ type defaultInterfaceMonitor struct {''')
             '\t\toverrideAndroidVPN:    options.OverrideAndroidVPN,\n\t\tandroidTunTable:       options.MinClashTunTable,')
     replace("listener/sing_tun/server.go", 'OverrideAndroidVPN: overrideAndroidVPN})',
             'OverrideAndroidVPN: overrideAndroidVPN, MinClashTunTable: tableIndex})')
+    replace("listener/sing_tun/server.go", '\t\tl.defaultInterfaceMonitor = defaultInterfaceMonitor\n',
+            '''		l.defaultInterfaceMonitor = defaultInterfaceMonitor
+		var uplinkHealth *dialer.MinClashUplinkHealth
+		if runtime.GOOS == "android" && options.AutoRoute && options.AutoDetectInterface {
+			uplinkHealth = new(dialer.MinClashUplinkHealth)
+		}
+''')
+    replace("listener/sing_tun/server.go",
+            'defaultInterfaceMonitor.RegisterCallback(func(defaultInterface *control.Interface, event int) {',
+            '''defaultInterfaceMonitor.RegisterCallback(func(defaultInterface *control.Interface, event int) {
+			if uplinkHealth != nil {
+				uplinkHealth.Reset()
+			}''')
+    replace("listener/sing_tun/server.go", '\t\t\t\tdefaultInterfaceMonitor: defaultInterfaceMonitor,',
+            '\t\t\t\tdefaultInterfaceMonitor: defaultInterfaceMonitor,\n\t\t\t\tuplinkHealth:            uplinkHealth,')
+    replace("listener/sing_tun/server.go", '''type cDialerInterfaceFinder struct {
+	tunName                 string
+	defaultInterfaceMonitor tun.DefaultInterfaceMonitor
+}''', '''type cDialerInterfaceFinder struct {
+	tunName                 string
+	defaultInterfaceMonitor tun.DefaultInterfaceMonitor
+	uplinkHealth            *dialer.MinClashUplinkHealth
+}
+
+func (d *cDialerInterfaceFinder) MinClashUplinkHealth() *dialer.MinClashUplinkHealth {
+	return d.uplinkHealth
+}''')
     replace("listener/sing_tun/server.go", '\tif netInterface := d.defaultInterfaceMonitor.DefaultInterface(); netInterface != nil {', '''	if destination.IsValid() && !destination.IsUnspecified() {
 		if monitor, ok := d.defaultInterfaceMonitor.(interface {
 			DefaultInterfaceForDestination(netip.Addr) (*control.Interface, bool)
@@ -254,12 +351,30 @@ type defaultInterfaceMonitor struct {''')
 			return nil, "", errMinClashUplinkUnavailable
 		}
 		if rAddrPort.Addr().Unmap().IsLoopback() || listenAddressIsLoopback(address) {''')
+    replace("component/dialer/options.go", '\tnetDialer     NetDialer',
+            '\tnetDialer     NetDialer\n\tminClashUplinkHealth bool')
+    replace("component/dialer/dialer.go",
+            '''	if DefaultSocketHook != nil { // ignore interfaceName, routingMark and tfo when DefaultSocketHook not null (in CMFA)''',
+            '''	var uplinkHealth *MinClashUplinkHealth
+	var uplinkGeneration uint64
+	if DefaultSocketHook != nil { // ignore interfaceName, routingMark and tfo when DefaultSocketHook not null (in CMFA)''')
+    replace("component/dialer/dialer.go", '\t\t\t\topt.interfaceName = finder.FindInterfaceName(destination)',
+            '''				uplinkHealth = minClashDirectUplinkHealth(finder, network, opt)
+				if uplinkHealth != nil {
+					uplinkGeneration = uplinkHealth.currentGeneration()
+				}
+				opt.interfaceName = finder.FindInterfaceName(destination)''')
     replace("component/dialer/dialer.go", '''		if opt.interfaceName != "" {
 			bind := bindIfaceToDialer''', '''		if opt.interfaceName == MinClashUnavailableInterface && destination.Unmap().IsGlobalUnicast() {
 			return nil, errMinClashUplinkUnavailable
 		}
 		if opt.interfaceName != "" {
 			bind := bindIfaceToDialer''')
+    replace("component/dialer/dialer.go", '\treturn dialer.DialContext(ctx, network, address)',
+            '''	if uplinkHealth != nil {
+		return uplinkHealth.dial(ctx, dialer, network, address, destination, opt.interfaceName, uplinkGeneration)
+	}
+	return dialer.DialContext(ctx, network, address)''')
     replace("component/dialer/bind_linux.go", '''	addControlToListenConfig(lc, bindControl(ifaceName))''',
             '''	bind := bindControl(ifaceName)
 	if rAddrPort.Addr().Unmap().IsGlobalUnicast() {
@@ -276,9 +391,21 @@ type defaultInterfaceMonitor struct {''')
             '"github.com/metacubex/mihomo/component/dialer"\n\t"github.com/metacubex/mihomo/component/loopback"')
     replace("tunnel/tunnel.go", 'func shouldStopRetry(err error) bool {',
             '''func shouldStopRetry(err error) bool {
-	if dialer.MinClashIsUplinkUnavailable(err) {
+	if dialer.MinClashStopUplinkRetry(err) {
 		return true
 	}''')
+    replace("tunnel/tunnel.go", '''	if err != nil {
+		return
+	}
+	logMetadata(metadata, rule, remoteConn)''', '''	if err != nil {
+		if metadata.Type == C.TUN && dialer.MinClashShouldResetIPv6(err) {
+			if socket, ok := N.FindUpstream[interface{ SetLinger(int) error }](conn, nil); ok {
+				_ = socket.SetLinger(0)
+			}
+		}
+		return
+	}
+	logMetadata(metadata, rule, remoteConn)''')
     replace(tun + "monitor_shared.go", '\tm.element = m.networkMonitor.RegisterCallback(m.delayCheckUpdate)', '''	check := m.delayCheckUpdate
 	if runtime.GOOS == "android" {
 		check = m.postCheckUpdate

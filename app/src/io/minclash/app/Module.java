@@ -229,7 +229,7 @@ final class Module {
                 match 'provider.*(download failed|initial error|update failed|could not)' PROVIDER
                 match 'certificate signed by unknown authority|x509:|tls handshake timeout' CORE_TLS
                 match 'TUN did not become ready|required TUN routing is unavailable|priorities .* already in use|Interface minclash0 is already in use' TUN_SETUP
-                match 'Waiting for a stable system uplink at boot' BOOT_UPLINK_WAIT
+                match 'Waiting for a (stable )?system uplink at boot' BOOT_UPLINK_WAIT
                 match 'System uplink changed( after boot)?[.]' BOOT_UPLINK_RESTART
                 match 'MinClash refreshed Android default network' UPLINK_HANDOFF
                 match 'default interface lost by monitor' UPLINK_DEFAULT_LOST

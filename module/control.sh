@@ -270,8 +270,8 @@ uplink_snapshot() {
     routes=$(uplink_routes)
     [ -n "$routes" ] || return 0
     # Android can switch the default lookup rule while both physical route tables stay installed.
-    # Prefer the selected table when it matches a live route. Keep all routes for families
-    # where Android's rule is missing, ambiguous, or uses a different table representation.
+    # Prefer the selected table when it matches a live route. Otherwise use routes
+    # whose explicit network rules do not require Android's system permissions.
     for family in -4 -6; do
         "$IP" "$family" rule show 2>/dev/null |
             awk -v routes="$routes" -v family="$family" -v tun_table="$TABLE" -v tun="$IFACE" '
@@ -280,9 +280,13 @@ uplink_snapshot() {
                     for (i = 1; i <= size; i++) {
                         split(rows[i], columns)
                         if (columns[1] != family) continue
-                        fallback = fallback rows[i] "\n"
+                        route_tables[i] = columns[4]
                         by_table[columns[4]] = by_table[columns[4]] rows[i] "\n"
                     }
+                }
+                function policy_digit(value) {
+                    return length(value) > 6 ? index("0123456789abcdef",
+                        substr(tolower(value), length(value)-4, 1))-1 : 0
                 }
                 NF == 9 && $2 == "from" && $3 == "all" && $4 == "fwmark" &&
                 $6 == "iif" && $7 == "lo" && $8 == "lookup" && $9 != tun_table && $9 != tun {
@@ -292,14 +296,29 @@ uplink_snapshot() {
                     } else if ($5 ~ /^0x[[:xdigit:]]+\/0x[[:xdigit:]]*[13579bBdDfF]ffff$/) {
                         # Android can assign a new netId while reusing the interface and table.
                         net_ids[$9] = net_ids[$9] " " $5
+                        split($5, policy, "/")
+                        mark = policy_digit(policy[1])
+                        mask = policy_digit(policy[2])
+                        if (mark % 2 == 1 && policy[1] !~ /0000$/) {
+                            explicit[$9] = 1
+                            if (!(int(mark/4)%2 && int(mask/4)%2) &&
+                                !(int(mark/8)%2 && int(mask/8)%2)) public[$9] = 1
+                        }
                     }
                 }
                 END {
-                    if (fallback == "") exit
-                    if (count == 1 && (tables[1] in by_table))
-                        printf "%s", by_table[tables[1]]
-                    else
-                        printf "%s", fallback
+                    if (count == 1 && (tables[1] in by_table)) {
+                        selected = by_table[tables[1]]
+                    } else {
+                        for (i = 1; i <= size; i++) {
+                            if (!(i in route_tables)) continue
+                            table = route_tables[i]
+                            if (!(table in explicit) || (table in public))
+                                selected = selected rows[i] "\n"
+                        }
+                    }
+                    if (selected == "") exit
+                    printf "%s", selected
                     for (i = 1; i <= count; i++)
                         print "default-rule", family, marks[i], tables[i] net_ids[tables[i]]
                 }
@@ -308,16 +327,10 @@ uplink_snapshot() {
 }
 
 wait_boot_uplink() {
-    local previous= current
-    log 'Waiting for a stable system uplink at boot.'
+    log 'Waiting for a system uplink at boot.'
     while enabled; do
-        current=$(uplink_snapshot)
-        if [ -n "$current" ] && [ "$current" = "$previous" ]; then
-            boot_uplink="$current"
-            return 0
-        fi
-        previous="$current"
-        sleep 3
+        [ -z "$(uplink_snapshot)" ] || return 0
+        sleep 1
     done
     return 1
 }
@@ -331,7 +344,7 @@ trim_log() {
 }
 
 run_supervisor() {
-    local boot_uplink= uplink= delay=3
+    local uplink= delay=3
     local child startup_deadline age was_ready mode_restored failure mode
     local ready_uplink current_uplink route_failed rebuild_now
     exec 8>"$DATA/daemon.lock"
@@ -594,7 +607,7 @@ case "${1:-}" in
         if tun_ready; then echo tun4=1; fi
         if tun6_ready; then
             echo tun6=1
-        elif [ "$core_up" = 1 ] && has_ipv6_uplink "$(uplink_routes)"; then
+        elif [ "$core_up" = 1 ] && has_ipv6_uplink "$(uplink_snapshot)"; then
             echo tun6_required=1
         fi
         if [ "$core_up" = 1 ] && [ -S "$SOCKET" ] && [ -f "$DATA/controller-ready" ]; then

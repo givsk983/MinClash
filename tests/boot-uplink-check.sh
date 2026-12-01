@@ -12,6 +12,10 @@ mock_ip() {
         printf '%s\n' '8804: from all fwmark 0x0/0xffff iif lo lookup 20882' \
             "29040: from all fwmark 0x0/0xffff iif lo uidrange 10146-10146 lookup $uid_table" \
             "23000: from all fwmark $net_id/0x1ffff iif lo lookup 1016"
+        if [ "$1" = -6 ]; then
+            printf '%s\n' '16000: from all fwmark 0xd0065/0xdffff iif lo lookup ims'
+            [ "${public_ims:-0}" = 0 ] || printf '%s\n' '16000: from all fwmark 0x10065/0x1ffff iif lo lookup ims'
+        fi
         case "$1" in
             -4) [ -z "$default4" ] || printf '31000:\tfrom all fwmark 0x0/0xffff iif lo lookup %s\n' "$default4" ;;
             -6) [ -z "$default6" ] || printf '22000:\tfrom all fwmark 0x40000/0x4ffff iif lo lookup %s\n' "$default6" ;;
@@ -29,7 +33,8 @@ unreachable default table 98
 ROUTES
         [ "$standby4" = 0 ] || printf 'default dev rmnet0 table 1017\n'
     else
-        printf 'default via fe80::1 dev rmnet0 table rmnet0 proto ra expires %ss\n' "$lifetime"
+        [ "${ipv6_route:-1}" = 0 ] || printf 'default via fe80::1 dev rmnet0 table rmnet0 proto ra expires %ss\n' "$lifetime"
+        [ "${ims_route:-0}" = 0 ] || printf 'default via fe80::2 dev rmnet1 table ims\n'
     fi
 }
 
@@ -77,23 +82,27 @@ default4=unknown
 default-rule -4 0x0/0xffff unknown
 -6 rmnet0 fe80::1 rmnet0' ] || { echo 'Unmatched rule discarded a candidate route'; exit 1; }
 
-# Wait through an empty sample and a route change. Only two matching samples may finish the wait.
+# A permission-only IMS route must not be a fallback or make IPv6 required.
+ims_route=1
+ipv6_route=0
+if uplink_snapshot | grep -q '^-6 '; then echo 'IMS counted as a public IPv6 uplink'; exit 1; fi
+public_ims=1
+uplink_snapshot | grep -q ' rmnet1 ' || { echo 'Public explicit rule was ignored'; exit 1; }
+
+# The first available network may start the core.
 uplink_snapshot() {
     case "$polls" in
         1) printf 'mobile\n' ;;
-        2|3) printf 'wifi\n' ;;
     esac
 }
 polls=0
-boot_uplink=
 wait_boot_uplink
-[ "$polls" -eq 3 ] && [ "$boot_uplink" = wifi ] || { echo 'Unstable uplink accepted'; exit 1; }
+[ "$polls" -eq 1 ] || { echo 'Usable network was unnecessarily rechecked'; exit 1; }
 
 # No network yet. Disabling the module stops the wait without spawning the core.
 uplink_snapshot() { :; }
 polls=0
-boot_uplink=
 if wait_boot_uplink; then echo 'Missing route accepted'; exit 1; fi
-[ "$polls" -eq 5 ] && [ -z "$boot_uplink" ] || exit 1
+[ "$polls" -eq 5 ] || exit 1
 
-echo 'PASS: stable boot, default-route handoffs, standby filtering, and safe unknown-route fallback.'
+echo 'PASS: prompt boot, default-route handoffs, restricted-route filtering, and public route fallback.'

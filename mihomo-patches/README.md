@@ -1,6 +1,6 @@
 # MinClash Mihomo modifications
 
-Modified through 2026-11-30, based on Mihomo v1.19.33, commit
+Modified through 2026-12-01, based on Mihomo v1.19.33, commit
 `3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8`. The upstream GPL v3 license applies.
 The source archive SHA-256 is
 `ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216`.
@@ -57,12 +57,36 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
   CC='clang --target=aarch64-linux-android28' \
   CGO_LDFLAGS='-Wl,-z,max-page-size=16384' \
   go build -mod=vendor -tags with_gvisor -trimpath \
-  -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.33-minclash.11 -X github.com/metacubex/mihomo/constant.BuildTime=2026-11-23T00:00:00Z -w -s -buildid=' \
+  -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.33-minclash.14 -X github.com/metacubex/mihomo/constant.BuildTime=2026-12-01T00:00:00Z -w -s -buildid=' \
   -o mihomo .
 ```
 
 Here `clang` must be the NDK compiler. On Windows set the environment variables in
 PowerShell and quote the absolute compiler path in `CC` if needed.
+
+## Default direct IPv6 recovery
+
+On Android, the default direct TCP outbound learns from real socket results on
+the automatically selected interface. Following timeouts to three different
+public IPv6 prefixes and a successful public IPv4 connection on the same
+interface, new public IPv6 dials on that interface get an 800 ms attempt without
+tunnel retries. Dual-stack dials keep trying their IPv4 addresses. Recent
+successful IPv6 dials and route changes clear the failure evidence. The evidence
+expires within 30 seconds, and shortened attempts cannot extend it. No probe
+traffic, DNS changes, or selection of an alternate interface is added.
+
+## DNS and UDP handoff
+
+DNS queries collect both address families briefly after the first usable answer.
+An empty or failed family alone does not start the collection timer. A default
+network change cancels old exchanges and starts a new singleflight generation
+after refreshing its transports. Existing cache entries keep their TTL.
+
+Automatically bound direct UDP sockets with no reply yet follow the new
+interface on the next send. A confirmed socket stays open while it can send.
+If the kernel explicitly reports that a datagram could not be sent, it can be
+retried on the newly selected interface. This uses UDP replies, route changes
+and local send errors as evidence.
 
 ## Opt-in application leak protection (2026-11-16)
 
