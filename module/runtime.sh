@@ -10,12 +10,13 @@ tun_ready_for_uplink() {
 }
 
 wait_retry_uplink() {
-    local remaining="$1" failed_uplink="$2" next pause
+    local remaining="$1" previous="$2" next pause
     while enabled; do
         next=$(uplink_snapshot)
-        if [ -n "$next" ] && [ "$next" != "$failed_uplink" ]; then
+        if [ -n "$next" ] && [ "$next" != "$previous" ]; then
             return 0
         fi
+        previous="$next"
         [ "$remaining" -gt 0 ] || break
         sleep 1 &
         pause=$!

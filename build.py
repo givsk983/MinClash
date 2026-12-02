@@ -1,4 +1,5 @@
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -8,6 +9,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import urllib.request
 import zipfile
 from build_core import build_mihomo
@@ -115,6 +117,51 @@ def reset_compilation_directory(name):
     return directory
 
 
+def store_verified_apk(apk, aapt2):
+    badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk)], encoding="utf-8")
+    package = re.search(r"^package: name='io\.minclash\.app' versionCode='[0-9]+' "
+                        r"versionName='([0-9]+\.[0-9]+\.[0-9]+)'(?: |$)", badging, re.MULTILINE)
+    if not package:
+        raise RuntimeError("Cannot determine the MinClash version from the signed APK.")
+    versioned = DIST / f"MinClash-{package[1]}.apk"
+    current = DIST / "MinClash.apk"
+    with tempfile.TemporaryDirectory(dir=DIST) as temporary:
+        stage = Path(temporary)
+        shutil.copyfile(apk, stage / versioned.name)
+        shutil.copyfile(stage / versioned.name, stage / current.name)
+        previous = stage / "previous.apk"
+        if versioned.exists():
+            shutil.copyfile(versioned, previous)
+        (stage / versioned.name).replace(versioned)
+        try:
+            (stage / current.name).replace(current)
+        except OSError:
+            if previous.exists():
+                previous.replace(versioned)
+            else:
+                versioned.unlink()
+            raise
+    print(f"Versioned APK: {versioned}")
+
+
+@contextmanager
+def build_lock():
+    # Compilation and packaging share working files as well as the two APK names.
+    BUILD.mkdir(exist_ok=True)
+    with (BUILD / "minclash-build.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError("Cannot acquire the build lock. Check for another MinClash build.") from error
+        yield
+
+
 def build_apk(yaml_jar, apache_license, module_archive, keystore, release):
     sdk_path = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk_path and os.name == "nt":
@@ -177,7 +224,7 @@ def build_apk(yaml_jar, apache_license, module_archive, keystore, release):
     print(verified, end="")
     if release and f"Signer #1 certificate SHA-256 digest: {RELEASE_CERT_SHA256}" not in verified.splitlines():
         raise RuntimeError("The signing certificate differs from the published MinClash APK.")
-    apk.replace(DIST / "MinClash.apk")
+    store_verified_apk(apk, sdk_tool("aapt2"))
 
 
 def ndk_clang():
@@ -260,6 +307,11 @@ def main():
         parser.error("--module-zip and --module-sha256 must be supplied together.")
     if options.module_sha256 is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", options.module_sha256):
         parser.error("--module-sha256 must contain 64 hexadecimal digits.")
+    with build_lock():
+        assemble(options)
+
+
+def assemble(options):
     keystore = Path(os.environ.get("MINCLASH_KEYSTORE", BUILD / "debug.keystore")).resolve()
     if options.release and not keystore.is_file():
         raise RuntimeError("Restore the MinClash signing keystore or set MINCLASH_KEYSTORE before building a release.")

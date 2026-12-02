@@ -65,11 +65,7 @@ final class BackupStore {
         for (RoutingStore.State profile : routing.inactiveProfiles()) {
             if (profile.localId() != null || savedAddresses.contains(profile.subscription())) inactive.add(profile);
         }
-        return new BackupArchive.Data(new RoutingStore.State(state.source(), state.applications(), catalog.activeAddress(),
-            state.rules(), state.bypassedApps(), state.localId(), state.localName(), state.proxyDnsTarget(), state.privateNodes(),
-            state.privateNodesEnabled()),
-            catalog.entries(), settings,
-            System.currentTimeMillis(), version, inactive);
+        return new BackupArchive.Data(state, catalog.entries(), settings, System.currentTimeMillis(), version, inactive);
     }
 
     String stamp() throws Exception {

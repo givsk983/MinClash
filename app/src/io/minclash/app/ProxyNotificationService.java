@@ -79,7 +79,7 @@ public final class ProxyNotificationService extends Service {
     private Sample current;
     private ProxyQuickControls panel;
     private boolean overlayFailed;
-    private long notificationSince;
+    private long rankingTime;
     private boolean destroyed;
     private NetworkObserver networkObserver;
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
@@ -101,17 +101,13 @@ public final class ProxyNotificationService extends Service {
     }
 
     private static boolean isRunning(Context context) {
-        return activeNotification(context) != null;
-    }
-
-    private static Notification activeNotification(Context context) {
         // Static fields belong to the caller's process, not necessarily the service's.
         for (android.service.notification.StatusBarNotification item :
                 context.getSystemService(NotificationManager.class).getActiveNotifications()) {
             if (item.getId() == NOTIFICATION_ID && item.getTag() == null
-                && (item.getNotification().flags & Notification.FLAG_FOREGROUND_SERVICE) != 0) return item.getNotification();
+                && (item.getNotification().flags & Notification.FLAG_FOREGROUND_SERVICE) != 0) return true;
         }
-        return null;
+        return false;
     }
 
     static Intent overlaySettings(Context context) {
@@ -194,12 +190,9 @@ public final class ProxyNotificationService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         // Also runs for a null intent when Android recreates this sticky foreground service.
         if (current == null) {
-            Notification previous = activeNotification(this);
-            notificationSince = previous != null && previous.when > 0 ? previous.when : System.currentTimeMillis();
             Connection starting = new Connection("代理模式", "正在读取连接…", false, false, false);
             current = new Sample(starting, "MinClash", starting.node(), Speed.UNKNOWN, Settings.canDrawOverlays(this));
-            startForeground(NOTIFICATION_ID, notification());
-            lifetime.posted(SystemClock.elapsedRealtime());
+            startStatusForeground();
             main.post(poll);
         }
         // Satisfy startForegroundService even if the user disabled controls during startup.
@@ -229,10 +222,7 @@ public final class ProxyNotificationService extends Service {
         // The launcher task can disappear while this foreground process continues running.
         closePanel();
         if (enabled(this) && canShow(this) && current != null) {
-            if (!isRunning(this)) {
-                startForeground(NOTIFICATION_ID, notification());
-                lifetime.posted(SystemClock.elapsedRealtime());
-            }
+            if (!isRunning(this)) startStatusForeground();
             requestRefresh();
         }
         super.onTaskRemoved(rootIntent);
@@ -264,16 +254,20 @@ public final class ProxyNotificationService extends Service {
             main.post(() -> {
                 if (worker.isShutdown()) return;
                 boolean followUp = refreshGate.finish();
-                if (!sample.overlayAllowed() || sample.connection().inactive()
-                    || !getSystemService(PowerManager.class).isInteractive()) closePanel();
+                boolean interactive = getSystemService(PowerManager.class).isInteractive();
+                boolean inactive = sample.connection().inactive();
+                if (!sample.overlayAllowed() || inactive || !interactive) closePanel();
                 long now = SystemClock.elapsedRealtime();
-                if (lifetime.shouldStop(sample.connection().inactive(), now)) { stopSelf(); return; }
+                if (lifetime.shouldStop(inactive, now)) { stopSelf(); return; }
                 boolean permissionChanged = sample.overlayAllowed() != current.overlayAllowed();
                 boolean connectionChanged = !sample.connection().equals(current.connection());
                 if (permissionChanged) overlayFailed = false;
                 // Speeds, foreground app names and their outlets can change every sample.
                 // Limit reposts while keeping actual status and control changes responsive.
-                if (!sample.equals(current) && lifetime.canUpdate(permissionChanged || connectionChanged, now)) {
+                boolean updateContent = !sample.equals(current) && lifetime.canUpdate(permissionChanged || connectionChanged, now);
+                boolean refreshRanking = !inactive && lifetime.shouldRefreshRanking(interactive, now);
+                if (updateContent || refreshRanking) {
+                    if (refreshRanking) refreshRankingTime(now);
                     current = sample;
                     publishNotification();
                 }
@@ -392,13 +386,25 @@ public final class ProxyNotificationService extends Service {
             .setContentText(connection.mode() + " · " + current.node())
             .setCustomContentView(controls)
             .setCustomBigContentView(new RemoteViews(controls))
-            .setContentIntent(modePicker).setWhen(notificationSince).setShowWhen(false).setOnlyAlertOnce(true)
+            .setContentIntent(modePicker).setWhen(rankingTime).setShowWhen(false).setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(new Notification.Builder(this, channelId).setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("MinClash").setContentText("代理状态").setWhen(notificationSince).setShowWhen(false).build())
+                .setContentTitle("MinClash").setContentText("代理状态").setWhen(rankingTime).setShowWhen(false).build())
             .setOngoing(true);
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         return builder.build();
+    }
+
+    private void startStatusForeground() {
+        refreshRankingTime(SystemClock.elapsedRealtime());
+        startForeground(NOTIFICATION_ID, notification());
+        lifetime.posted(SystemClock.elapsedRealtime());
+    }
+
+    private void refreshRankingTime(long now) {
+        // Android can treat a timestamp equal to the builder's creation time as unset.
+        rankingTime = System.currentTimeMillis() - 1;
+        lifetime.refreshedRanking(now);
     }
 
     private void publishNotification() {

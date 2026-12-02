@@ -499,7 +499,7 @@ public final class MainActivity extends ThemedActivity {
         add(notificationControls, label("显示连接与网速，点模式或节点名即可切换。", 13, MUTED, false), 10);
         LinearLayout notificationPosition = card(notificationPage, 14);
         add(notificationPosition, label("通知显示位置", 17, TEXT, true), 0);
-        add(notificationPosition, label("默认以较高优先级静音常驻。网速最多每 9 秒更新一次，通知保持原时间。切换模式或节点会及时显示，排列顺序由系统决定。", 13, MUTED, false), 8);
+        add(notificationPosition, label("默认以较高优先级静音常驻。亮屏时约每分钟刷新一次排序时间。切换模式或节点会及时显示，排列顺序由系统决定。", 13, MUTED, false), 8);
         Button notificationSettings = button("系统通知设置", false);
         notificationSettings.setOnClickListener(view -> openControlNotificationSettings());
         add(notificationPosition, notificationSettings, 12);

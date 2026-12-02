@@ -23,7 +23,7 @@ func TestMinClashUDPUnansweredSocketFollowsUplink(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 		return conn
 	}
-	wifi, cellular, server := listen(), listen(), listen()
+	wifi, cellular, nextWifi, server := listen(), listen(), listen(), listen()
 	finder := &minClashUDPTestFinder{iface: "wifi"}
 	state := new(MinClashUplinkHealth)
 	var opened []string
@@ -32,6 +32,9 @@ func TestMinClashUDPUnansweredSocketFollowsUplink(t *testing.T) {
 		peer: netip.MustParseAddr("192.0.2.3"),
 		open: func(_ context.Context, iface string) (net.PacketConn, error) {
 			opened = append(opened, iface)
+			if iface == "wifi" {
+				return nextWifi, nil
+			}
 			return cellular, nil
 		},
 	}
@@ -79,9 +82,34 @@ func TestMinClashUDPUnansweredSocketFollowsUplink(t *testing.T) {
 
 	finder.iface = "wifi"
 	state.Reset()
-	sendPacket("confirmed socket", cellular.LocalAddr().String())
+	addr = sendPacket("confirmed socket", cellular.LocalAddr().String())
+	// Age the previous reply without sleeping. An actual reply to the traffic
+	// after handoff keeps the live session on its original socket.
+	client.lastReply = time.Now().Add(-2 * minClashUDPReplyWindow)
+	if _, err := server.WriteTo([]byte("still healthy"), addr); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.ReadFrom(make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	sendPacket("still confirmed", cellular.LocalAddr().String())
 	if len(opened) != 1 || opened[0] != "cellular" {
 		t.Fatalf("healthy session or same-route packet incorrectly reopened a socket: %v", opened)
+	}
+
+	// Successful local writes do not renew the reply window. Even without a
+	// second network callback, the next datagram uses the live default route.
+	client.lastReply = time.Now().Add(-2 * minClashUDPReplyWindow)
+	sendPacket("silent old path", nextWifi.LocalAddr().String())
+	sendPacket("same route", nextWifi.LocalAddr().String())
+	if len(opened) != 2 || opened[1] != "wifi" {
+		t.Fatalf("unexpected socket replacements: %v", opened)
+	}
+	if _, err := server.WriteTo([]byte("new reply"), nextWifi.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.ReadFrom(make([]byte, 32)); err != nil {
+		t.Fatal(err)
 	}
 
 	finder.iface = MinClashUnavailableInterface

@@ -24,6 +24,36 @@ class ModuleBuildCheck(unittest.TestCase):
             archive.writestr("control.sh", "#!/system/bin/sh\n")
         return self.module.read_bytes()
 
+    def test_distribution_uses_the_version_of_the_signed_apk(self):
+        apk = self.root / "signed.apk"
+        apk.write_bytes(b"verified APK")
+        generic = self.root / "MinClash.apk"
+        named = self.root / "MinClash-1.2.3.apk"
+        named.write_bytes(b"stale build")
+        badging = "package: name='io.minclash.app' versionCode='100' versionName='1.2.3' compileSdkVersion='36'"
+        with patch.object(build, "DIST", self.root), patch.object(build.subprocess, "check_output", return_value=badging):
+            build.store_verified_apk(apk, "aapt2")
+            self.assertEqual(named.read_bytes(), apk.read_bytes())
+            self.assertEqual(generic.read_bytes(), apk.read_bytes())
+            apk.write_bytes(b"next build")
+            replace = Path.replace
+            def locked_current_file(path, destination):
+                if destination == generic:
+                    raise PermissionError("APK is in use")
+                return replace(path, destination)
+            with patch.object(Path, "replace", locked_current_file), self.assertRaises(PermissionError):
+                build.store_verified_apk(apk, "aapt2")
+            self.assertEqual(generic.read_bytes(), b"verified APK")
+            self.assertEqual(named.read_bytes(), generic.read_bytes())
+
+    def test_simultaneous_build_cannot_replace_shared_outputs(self):
+        with patch.object(build, "BUILD", self.root):
+            with build.build_lock():
+                with self.assertRaisesRegex(RuntimeError, "build lock"), build.build_lock():
+                    self.fail("second builder acquired the same output directory")
+            with build.build_lock():
+                pass
+
     def test_app_only_embeds_verified_bytes_and_archive_metadata(self):
         data = self.make_module()
         digest = hashlib.sha256(data).hexdigest()

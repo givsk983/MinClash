@@ -16,12 +16,14 @@ runtime_now() { printf '%s\n' "$clock"; }
         case "$(wc -l < "$elapsed")" in
             0) printf 'mobile\n' ;;
             1) : ;;
-            *) printf 'wifi\n' ;;
+            *) printf '%s\n' "$restored" ;;
         esac
     }
-    : > "$elapsed"
-    wait_retry_uplink 60 mobile || { echo 'New uplink did not interrupt retry'; exit 1; }
-    [ "$(cat "$elapsed")" = "$(printf '%s\n' 1 1)" ]
+    for restored in wifi mobile; do
+        : > "$elapsed"
+        wait_retry_uplink 60 mobile || { echo "Restored $restored uplink did not interrupt retry"; exit 1; }
+        [ "$(cat "$elapsed")" = "$(printf '%s\n' 1 1)" ]
+    done
 
     uplink_snapshot() { printf 'mobile\n'; }
     : > "$elapsed"

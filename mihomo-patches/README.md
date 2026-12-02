@@ -1,6 +1,6 @@
 # MinClash Mihomo modifications
 
-Modified through 2026-12-01, based on Mihomo v1.19.33, commit
+Modified through 2026-12-02, based on Mihomo v1.19.33, commit
 `3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8`. The upstream GPL v3 license applies.
 The source archive SHA-256 is
 `ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216`.
@@ -56,8 +56,8 @@ go test -mod=vendor ./component/keepalive -count=1
 GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
   CC='clang --target=aarch64-linux-android28' \
   CGO_LDFLAGS='-Wl,-z,max-page-size=16384' \
-  go build -mod=vendor -tags with_gvisor -trimpath \
-  -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.33-minclash.14 -X github.com/metacubex/mihomo/constant.BuildTime=2026-12-01T00:00:00Z -w -s -buildid=' \
+  go build -buildvcs=false -mod=vendor -tags with_gvisor -trimpath \
+  -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.33-minclash.15 -X github.com/metacubex/mihomo/constant.BuildTime=2026-12-02T00:00:00Z -w -s -buildid=' \
   -o mihomo .
 ```
 
@@ -83,7 +83,9 @@ network change cancels old exchanges and starts a new singleflight generation
 after refreshing its transports. Existing cache entries keep their TTL.
 
 Automatically bound direct UDP sockets with no reply yet follow the new
-interface on the next send. A confirmed socket stays open while it can send.
+interface on the next send. A socket that received a reply within the last
+second can keep using its old interface. Once replies stop, the first send
+outside that window follows the selected interface.
 If the kernel explicitly reports that a datagram could not be sent, it can be
 retried on the newly selected interface. This uses UDP replies, route changes
 and local send errors as evidence.

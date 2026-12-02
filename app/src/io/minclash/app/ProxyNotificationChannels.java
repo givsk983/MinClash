@@ -7,6 +7,8 @@ import android.os.Build;
 import java.util.Objects;
 
 final class ProxyNotificationChannels {
+    private static final String DESCRIPTION = "显示代理状态、网速与快捷控制。通知顺序由系统决定。";
+
     static String selected(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager.getNotificationChannel(NotificationChannelPolicy.PRIORITY_CONTROLS) != null) return NotificationChannelPolicy.PRIORITY_CONTROLS;
@@ -32,7 +34,13 @@ final class ProxyNotificationChannels {
     static String ensure(Context context) {
         String id = selected(context);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager.getNotificationChannel(id) == null) manager.createNotificationChannel(defaultChannel(id));
+        NotificationChannel channel = manager.getNotificationChannel(id);
+        if (channel == null) {
+            manager.createNotificationChannel(defaultChannel(id));
+        } else if (!id.equals(NotificationChannelPolicy.LEGACY) && !DESCRIPTION.equals(channel.getDescription())) {
+            channel.setDescription(DESCRIPTION);
+            manager.createNotificationChannel(channel);
+        }
         return id;
     }
 
@@ -46,7 +54,7 @@ final class ProxyNotificationChannels {
             ? "代理状态与快捷控制（优先显示）" : "代理状态与快捷控制";
         NotificationChannel channel = new NotificationChannel(id, name, importance);
         if (!id.equals(NotificationChannelPolicy.LEGACY)) {
-            channel.setDescription("静音显示连接、网速与快捷控制。刷新的通知时间保持稳定。");
+            channel.setDescription(DESCRIPTION);
             channel.setSound(null, null);
             channel.enableVibration(false);
             channel.enableLights(false);

@@ -24,7 +24,8 @@ public final class AndroidRoutingCheck {
                 return (SharedPreferences) Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),
                     new Class<?>[] {SharedPreferences.class}, (proxy, method, values) -> {
                         if (method.getName().equals("getString") && values[0].equals("subscription")) return LEGACY_SUBSCRIPTION;
-                        if (method.getName().equals("getBoolean")) return values[1];
+                        if (method.getName().equals("getAll")) return Map.of();
+                        if (method.getName().equals("getString") || method.getName().equals("getBoolean")) return values[1];
                         throw new UnsupportedOperationException(method.getName());
                     });
             }
@@ -95,6 +96,13 @@ public final class AndroidRoutingCheck {
         store.restoreSnapshot(savedSubscriptions);
         require(store.load().subscription().equals(other) && store.localProfileEntries().isEmpty()
             && store.forSubscription(LEGACY_SUBSCRIPTION).applications().equals(original.applications()), "routing snapshot restores active and inactive configurations together");
+        DnsSettings dns = DnsSettings.parse(DnsSettings.Mode.REDIR_HOST, DnsSettings.Choice.OFF,
+            DnsSettings.Choice.FOLLOW, "192.0.2.53", "", "", "", "");
+        save.invoke(store, store.load().withDnsSettings(dns));
+        BackupArchive.Data capture = new BackupStore(context).capture("test");
+        BackupArchive.Data restored = BackupArchive.decode(BackupArchive.encode(capture, new char[0]), new char[0]);
+        require(restored.state().subscription().equals(other) && restored.state().dnsSettings().equals(dns),
+            "backup export keeps the active subscription and all of its DNS overrides");
         System.out.println("PASS: Android profile migration, rule isolation, switching and snapshot recovery.");
     }
 

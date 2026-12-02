@@ -17,7 +17,8 @@ public final class NotificationLifecycleCheck {
         durablePreference();
         sessionLifetime();
         notificationUpdates();
-        System.out.println("PASS: legacy opt-in, atomic cross-process preference, restart/stop grace and rate-limited notification updates.");
+        rankingRefresh();
+        System.out.println("PASS: legacy opt-in, atomic cross-process preference, restart/stop grace, content and ranking refresh.");
     }
 
     private static void durablePreference() throws Exception {
@@ -93,6 +94,18 @@ public final class NotificationLifecycleCheck {
         require(session.canUpdate(true, 3100), "connection and quick controls changes can post immediately");
         session.posted(3100);
         require(!session.canUpdate(false, 9100) && session.canUpdate(false, 12100), "the interval follows the last actual post");
+    }
+
+    private static void rankingRefresh() {
+        NotificationLifetime session = new NotificationLifetime();
+        session.refreshedRanking(1000);
+        session.posted(60000);
+        require(!session.shouldRefreshRanking(true, 60999), "ordinary content posts keep the ranking timestamp");
+        require(session.shouldRefreshRanking(true, 61000), "recent content updates do not postpone a due ranking refresh");
+        require(!session.shouldRefreshRanking(false, 300000), "display off skips ranking refresh");
+        require(session.shouldRefreshRanking(true, 300000), "the first interactive poll refreshes an overdue timestamp");
+        session.refreshedRanking(300000);
+        require(!session.shouldRefreshRanking(true, 300001), "a refreshed notification observes the next interval");
     }
 
     private static void require(boolean condition, String message) {

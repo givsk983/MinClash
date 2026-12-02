@@ -10,8 +10,10 @@ import (
 	"time"
 )
 
-// MinClashListenDirectPacket keeps a direct UDP socket on an established path.
-// An unanswered socket can follow the system to a different interface.
+// Only a recent reply justifies keeping a socket on a superseded route.
+const minClashUDPReplyWindow = time.Second
+
+// MinClashListenDirectPacket keeps a direct UDP socket on a responsive path.
 func MinClashListenDirectPacket(ctx context.Context, peer netip.AddrPort, options ...Option) (net.PacketConn, error) {
 	network := ParseNetwork("udp", peer.Addr())
 	opt := applyOptions(options...)
@@ -42,18 +44,19 @@ func MinClashListenDirectPacket(ctx context.Context, peer netip.AddrPort, option
 }
 
 type minClashDirectPacketConn struct {
-	mu            sync.Mutex
-	conn          net.PacketConn
-	readDeadline  time.Time
-	writeDeadline time.Time
-	closed        bool
-	received      bool
-	peer          netip.Addr
-	iface         string
-	generation    uint64
-	state         *MinClashUplinkHealth
-	finder        InterfaceFinder
-	open          func(context.Context, string) (net.PacketConn, error)
+	mu             sync.Mutex
+	conn           net.PacketConn
+	readDeadline   time.Time
+	writeDeadline  time.Time
+	closed         bool
+	lastReply      time.Time
+	handoffPending bool
+	peer           netip.Addr
+	iface          string
+	generation     uint64
+	state          *MinClashUplinkHealth
+	finder         InterfaceFinder
+	open           func(context.Context, string) (net.PacketConn, error)
 }
 
 func (c *minClashDirectPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
@@ -65,7 +68,7 @@ func (c *minClashDirectPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		c.mu.Lock()
 		replaced := conn != c.conn
 		if err == nil && !replaced {
-			c.received = true
+			c.lastReply = time.Now()
 		}
 		c.mu.Unlock()
 		if !replaced || err == nil {
@@ -75,7 +78,7 @@ func (c *minClashDirectPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 
 func (c *minClashDirectPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	conn, err := c.socketForWrite(false)
+	conn, err := c.socketForWrite(nil)
 	if err != nil {
 		return 0, err
 	}
@@ -86,7 +89,7 @@ func (c *minClashDirectPacketConn) WriteTo(p []byte, addr net.Addr) (int, error)
 	}
 	// The datagram was rejected locally. A confirmed old socket can also be
 	// replaced after a route change if it could not send this datagram.
-	next, nextErr := c.socketForWrite(true)
+	next, nextErr := c.socketForWrite(conn)
 	if nextErr != nil {
 		return 0, nextErr
 	}
@@ -96,14 +99,15 @@ func (c *minClashDirectPacketConn) WriteTo(p []byte, addr net.Addr) (int, error)
 	return next.WriteTo(p, addr)
 }
 
-func (c *minClashDirectPacketConn) socketForWrite(recheck bool) (net.PacketConn, error) {
+func (c *minClashDirectPacketConn) socketForWrite(failed net.PacketConn) (net.PacketConn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return nil, net.ErrClosed
 	}
 	generation := c.state.currentGeneration()
-	if generation == c.generation && !recheck {
+	recheck := failed == c.conn
+	if generation == c.generation && !recheck && (!c.handoffPending || time.Since(c.lastReply) < minClashUDPReplyWindow) {
 		return c.conn, nil
 	}
 
@@ -111,12 +115,18 @@ func (c *minClashDirectPacketConn) socketForWrite(recheck bool) (net.PacketConn,
 	if iface == MinClashUnavailableInterface {
 		return nil, errMinClashUplinkUnavailable
 	}
-	if iface == c.iface || (c.received && !recheck) {
+	if iface == c.iface {
 		c.generation = generation
+		c.handoffPending = false
 		return c.conn, nil
 	}
 	if iface == "" || iface[0] == '<' {
 		return nil, errMinClashUplinkUnavailable
+	}
+	if !recheck && time.Since(c.lastReply) < minClashUDPReplyWindow {
+		c.generation = generation
+		c.handoffPending = true
+		return c.conn, nil
 	}
 	next, err := c.open(context.Background(), iface)
 	if err != nil {
@@ -131,7 +141,9 @@ func (c *minClashDirectPacketConn) socketForWrite(recheck bool) (net.PacketConn,
 	}
 
 	previous := c.conn
-	c.conn, c.iface, c.generation, c.received = next, iface, generation, false
+	c.conn, c.iface, c.generation = next, iface, generation
+	c.lastReply = time.Time{}
+	c.handoffPending = false
 	_ = previous.Close()
 	return next, nil
 }
