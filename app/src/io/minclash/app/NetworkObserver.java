@@ -33,7 +33,7 @@ final class NetworkObserver implements AutoCloseable {
 
     private void dispatch() {
         main.removeCallbacks(changed);
-        if (registered) main.postDelayed(changed, 750);
+        if (registered) main.postDelayed(changed, 250);
     }
 
     @Override public void close() {

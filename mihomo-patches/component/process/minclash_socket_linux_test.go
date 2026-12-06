@@ -35,4 +35,24 @@ func TestMinClashCompleteNetlinkUDPDump(t *testing.T) {
 	if !owner.considerCompleteNetlinkDump(&metadata, false) || !owner.found || owner.exact || owner.verifiedUID() != 0 {
 		t.Fatal("unconnected UDP socket did not appear as an unverified candidate")
 	}
+	if got := MinClashVerifiedSocketUID(&metadata); got != uint32(os.Getuid()) {
+		t.Fatalf("complete dual-stack unconnected UDP lookup = %d, want %d", got, os.Getuid())
+	}
+
+	tcpListener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpListener.Close()
+	tcpClient, err := net.DialTCP("tcp4", nil, tcpListener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpClient.Close()
+	tcpSrc := tcpClient.LocalAddr().(*net.TCPAddr).AddrPort()
+	tcpDst := tcpListener.Addr().(*net.TCPAddr).AddrPort()
+	tcpMeta := C.Metadata{NetWork: C.TCP, SrcIP: tcpSrc.Addr(), SrcPort: tcpSrc.Port(), DstIP: tcpDst.Addr(), DstPort: tcpDst.Port()}
+	if got := MinClashVerifiedSocketUID(&tcpMeta); got != uint32(os.Getuid()) {
+		t.Fatalf("exact TCP lookup = %d, want %d", got, os.Getuid())
+	}
 }

@@ -1,5 +1,6 @@
 package io.minclash.app;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -12,6 +13,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -28,15 +30,21 @@ final class ProxyModeRow extends LinearLayout {
         boolean stacked = configuration.screenWidthDp < 360 || configuration.fontScale >= 1.3f;
         setOrientation(stacked ? VERTICAL : HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
-        int rowPadding = stacked ? ui.dp(6) : 0;
-        setPaddingRelative(ui.dp(14), rowPadding, ui.dp(14), rowPadding);
+        int rowPadding = stacked ? ui.dp(10) : ui.dp(6);
+        setPaddingRelative(ui.dp(16), rowPadding, ui.dp(16), rowPadding);
 
+        LinearLayout titleRow = ui.row();
+        titleRow.addView(ui.iconBadge(R.drawable.ic_tune, AppUi.MINT, AppUi.ACCENT_SOFT, 32, 16));
         TextView title = ui.label("代理模式", 14, AppUi.TEXT, true);
-        if (stacked) ui.add(this, title, 0);
-        else addView(title, new LayoutParams(0, -2, 1));
+        LayoutParams titleParams = new LayoutParams(-2, -2);
+        titleParams.setMarginStart(ui.dp(10));
+        titleRow.addView(title, titleParams);
+
+        if (stacked) ui.add(this, titleRow, 0);
+        else addView(titleRow, new LayoutParams(0, -2, 1));
 
         segments = new Segments(context, ui, stacked, changeMode);
-        if (stacked) ui.add(this, segments, 6);
+        if (stacked) ui.add(this, segments, 8);
         else {
             LayoutParams params = new LayoutParams(-2, -2);
             params.setMarginStart(ui.dp(8));
@@ -63,17 +71,19 @@ final class ProxyModeRow extends LinearLayout {
         private float downY;
         private boolean dragging;
         private boolean rendered;
+        private float animatedIndex = -1f;
+        private ValueAnimator slideAnimator;
 
         Segments(Context context, AppUi ui, boolean stacked, Consumer<Controller.Mode> changeMode) {
             super(context);
             this.changeMode = changeMode;
-            inset = ui.dp(2);
-            verticalInset = ui.dp(stacked ? 3 : 6);
-            radius = ui.dp(8);
+            inset = ui.dp(3);
+            verticalInset = ui.dp(stacked ? 2 : 5);
+            radius = ui.dp(11);
             touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
             GradientDrawable track = new GradientDrawable();
-            track.setCornerRadius(ui.dp(11));
-            track.setColor(AppUi.tone(0xff0f1922, 0xffeaf0f2));
+            track.setCornerRadius(ui.dp(14));
+            track.setColor(AppUi.SURFACE_ALT);
             setBackground(new InsetDrawable(track, 0, verticalInset, 0, verticalInset));
             setPadding(inset, 0, inset, 0);
 
@@ -82,22 +92,24 @@ final class ProxyModeRow extends LinearLayout {
                 option.setText(mode.label);
                 option.setContentDescription(mode.label + "模式");
                 option.setTextSize(13);
+                option.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
                 option.setAllCaps(false);
                 option.setMinWidth(0);
                 option.setMinimumWidth(0);
-                option.setMinHeight(ui.dp(48));
+                option.setMinHeight(ui.dp(44));
                 option.setMinimumHeight(0);
                 option.setStateListAnimator(null);
-                option.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22888888), null,
-                    new InsetDrawable(ui.shape(Color.WHITE, 8), 0, verticalInset + inset, 0, verticalInset + inset)));
+                option.setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE_NEUTRAL), null,
+                    new InsetDrawable(ui.surface(Color.WHITE, 11), 0, verticalInset + inset, 0, verticalInset + inset)));
                 option.setPadding(0, 0, 0, 0);
                 option.setOnClickListener(view -> select(mode));
-                addView(option, stacked ? new LayoutParams(0, -2, 1) : new LayoutParams(ui.dp(54), -2));
+                addView(option, stacked ? new LayoutParams(0, -2, 1) : new LayoutParams(ui.dp(56), -2));
             }
         }
 
         void render(Controller.Mode mode, boolean enabled) {
             if (rendered && current == mode && isEnabled() == enabled) return;
+            boolean hadMode = rendered && current != null;
             rendered = true;
             if (mode != current || !enabled) resetDrag();
             current = mode;
@@ -107,6 +119,8 @@ final class ProxyModeRow extends LinearLayout {
                 option.setEnabled(enabled);
                 option.setSelected(order[i] == current);
             }
+            int target = highlightedIndex();
+            animatePillTo(target, hadMode && target >= 0);
             updateHighlight();
         }
 
@@ -120,11 +134,33 @@ final class ProxyModeRow extends LinearLayout {
             return -1;
         }
 
+        private void animatePillTo(int target, boolean animate) {
+            if (slideAnimator != null) slideAnimator.cancel();
+            if (target < 0) {
+                animatedIndex = -1f;
+                invalidate();
+                return;
+            }
+            if (!animate || animatedIndex < 0f) {
+                animatedIndex = target;
+                invalidate();
+                return;
+            }
+            slideAnimator = ValueAnimator.ofFloat(animatedIndex, target);
+            slideAnimator.setDuration(180);
+            slideAnimator.setInterpolator(new DecelerateInterpolator());
+            slideAnimator.addUpdateListener(a -> {
+                animatedIndex = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            slideAnimator.start();
+        }
+
         private void updateHighlight() {
             int active = highlightedIndex();
             for (int i = 0; i < order.length; i++) {
                 Button option = (Button) getChildAt(i);
-                int color = i == active && isEnabled() ? AppUi.tone(0xff102b23, Color.WHITE)
+                int color = i == active && isEnabled() ? AppUi.ACCENT_ON
                     : i == active ? AppUi.TEXT : AppUi.MUTED;
                 option.setTextColor(color);
             }
@@ -133,12 +169,17 @@ final class ProxyModeRow extends LinearLayout {
         }
 
         @Override protected void dispatchDraw(Canvas canvas) {
-            int active = highlightedIndex();
-            if (active >= 0) {
-                View option = getChildAt(active);
+            float pos = preview >= 0 ? preview : animatedIndex;
+            if (pos >= 0f && getChildCount() == order.length) {
+                int lo = Math.max(0, Math.min(order.length - 1, (int) Math.floor(pos)));
+                int hi = Math.max(0, Math.min(order.length - 1, (int) Math.ceil(pos)));
+                float frac = pos - lo;
+                View leftView = getChildAt(lo);
+                View rightView = getChildAt(hi);
+                float left = leftView.getLeft() + (rightView.getLeft() - leftView.getLeft()) * frac;
+                float right = leftView.getRight() + (rightView.getRight() - leftView.getRight()) * frac;
                 int top = verticalInset + inset;
-                canvas.drawRoundRect(option.getLeft(), top, option.getRight(), getHeight() - top,
-                    radius, radius, highlight);
+                canvas.drawRoundRect(left, top, right, getHeight() - top, radius, radius, highlight);
             }
             super.dispatchDraw(canvas);
         }
@@ -183,8 +224,12 @@ final class ProxyModeRow extends LinearLayout {
                 case MotionEvent.ACTION_MOVE -> preview(event.getX(index));
                 case MotionEvent.ACTION_UP -> {
                     Controller.Mode next = order[indexAt(event.getX(index))];
-                    resetDrag();
+                    preview = -1;
+                    pointer = -1;
+                    if (dragging) getParent().requestDisallowInterceptTouchEvent(false);
+                    dragging = false;
                     select(next);
+                    if (next == current) animatePillTo(highlightedIndex(), true);
                 }
                 case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> resetDrag();
                 default -> { }
@@ -193,7 +238,6 @@ final class ProxyModeRow extends LinearLayout {
         }
 
         private int indexAt(float x) {
-            // Use actual child positions so this works in RTL, too.
             int closest = 0;
             float distance = Float.MAX_VALUE;
             for (int i = 0; i < order.length; i++) {
@@ -211,7 +255,9 @@ final class ProxyModeRow extends LinearLayout {
         private void preview(float x) {
             int next = indexAt(x);
             if (next == preview) return;
+            if (slideAnimator != null) slideAnimator.cancel();
             preview = next;
+            animatedIndex = next;
             updateHighlight();
         }
 
@@ -221,7 +267,16 @@ final class ProxyModeRow extends LinearLayout {
             dragging = false;
             if (preview < 0) return;
             preview = -1;
+            animatePillTo(highlightedIndex(), true);
             updateHighlight();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (slideAnimator != null) {
+                slideAnimator.cancel();
+                slideAnimator = null;
+            }
+            super.onDetachedFromWindow();
         }
     }
 }

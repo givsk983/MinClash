@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -38,6 +39,7 @@ func TestMinClashUDPUnansweredSocketFollowsUplink(t *testing.T) {
 			return cellular, nil
 		},
 	}
+	client.storeState()
 	t.Cleanup(func() { _ = client.Close() })
 	deadline := time.Now().Add(3 * time.Second)
 	_ = client.SetDeadline(deadline)
@@ -85,7 +87,7 @@ func TestMinClashUDPUnansweredSocketFollowsUplink(t *testing.T) {
 	addr = sendPacket("confirmed socket", cellular.LocalAddr().String())
 	// Age the previous reply without sleeping. An actual reply to the traffic
 	// after handoff keeps the live session on its original socket.
-	client.lastReply = time.Now().Add(-2 * minClashUDPReplyWindow)
+	client.lastReplyNanos.Store(1)
 	if _, err := server.WriteTo([]byte("still healthy"), addr); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +101,7 @@ func TestMinClashUDPUnansweredSocketFollowsUplink(t *testing.T) {
 
 	// Successful local writes do not renew the reply window. Even without a
 	// second network callback, the next datagram uses the live default route.
-	client.lastReply = time.Now().Add(-2 * minClashUDPReplyWindow)
+	client.lastReplyNanos.Store(1)
 	sendPacket("silent old path", nextWifi.LocalAddr().String())
 	sendPacket("same route", nextWifi.LocalAddr().String())
 	if len(opened) != 2 || opened[1] != "wifi" {
@@ -117,4 +119,46 @@ func TestMinClashUDPUnansweredSocketFollowsUplink(t *testing.T) {
 	if _, err := client.WriteTo([]byte("must not send"), server.LocalAddr()); !errors.Is(err, errMinClashUplinkUnavailable) {
 		t.Fatalf("missing route should not send through the previous path: %v", err)
 	}
+
+	// Same-interface network reset and local send errors must both reopen the socket.
+	finder.iface = "wifi"
+	reopened := listen()
+	errDownConn := &minClashFailingPacketConn{PacketConn: listen(), writeErr: syscall.ENETDOWN}
+	sameIface := &minClashDirectPacketConn{
+		conn: errDownConn, iface: "wifi", generation: state.currentGeneration(), state: state, finder: finder,
+		peer: netip.MustParseAddr("192.0.2.3"),
+		open: func(_ context.Context, iface string) (net.PacketConn, error) {
+			return reopened, nil
+		},
+	}
+	sameIface.storeState()
+	t.Cleanup(func() { _ = sameIface.Close() })
+	if _, err := sameIface.WriteTo([]byte("reopened-on-enetdown"), server.LocalAddr()); err != nil {
+		t.Fatalf("ENETDOWN did not reopen same-interface socket: %v", err)
+	}
+	got, _ := readPacket()
+	if got != "reopened-on-enetdown" {
+		t.Fatalf("received %q, want reopened-on-enetdown", got)
+	}
+	reopenedAgain := listen()
+	sameIface.open = func(_ context.Context, iface string) (net.PacketConn, error) {
+		return reopenedAgain, nil
+	}
+	state.Reset()
+	if _, err := sameIface.WriteTo([]byte("reopened-on-reset"), server.LocalAddr()); err != nil {
+		t.Fatalf("same-interface reset failed: %v", err)
+	}
+	got, addr = readPacket()
+	if got != "reopened-on-reset" || addr.String() != reopenedAgain.LocalAddr().String() {
+		t.Fatalf("same-interface reset did not open new socket: %q from %v", got, addr)
+	}
+}
+
+type minClashFailingPacketConn struct {
+	net.PacketConn
+	writeErr error
+}
+
+func (c *minClashFailingPacketConn) WriteTo([]byte, net.Addr) (int, error) {
+	return 0, c.writeErr
 }

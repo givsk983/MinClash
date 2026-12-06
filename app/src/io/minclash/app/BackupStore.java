@@ -69,6 +69,11 @@ final class BackupStore {
     }
 
     String stamp() throws Exception {
+        Module.Status status = Module.status();
+        return stamp(status, status.profile ? Module.readProfile() : null);
+    }
+
+    private String stamp(Module.Status status, byte[] coreProfile) throws Exception {
         recoverPending();
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         JSONObject settings = new JSONObject();
@@ -80,8 +85,7 @@ final class BackupStore {
         digest.update(settings.toString().getBytes(StandardCharsets.UTF_8));
         byte[] saved = routing.snapshot();
         if (saved != null) digest.update(saved);
-        Module.Status status = Module.status();
-        if (status.profile) digest.update(Module.readProfile());
+        if (status.profile && coreProfile != null) digest.update(coreProfile);
         StringBuilder result = new StringBuilder();
         for (byte value : digest.digest()) result.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
         return result.toString();
@@ -95,9 +99,9 @@ final class BackupStore {
         if (!before.installed() || !before.enabled || before.phase() != Module.Phase.STOPPED) {
             throw new IOException("请先安装并启用模块、停止 TUN，再恢复备份。");
         }
-        if (!stamp().equals(expectedStamp)) throw new IOException("预览后本机配置或设置已变化，请重新选择备份并预览。");
-        RestoreSnapshot snapshot = new RestoreSnapshot(routing.snapshot(),
-            before.profile ? Module.readProfile() : null, managedSettings());
+        byte[] coreProfile = before.profile ? Module.readProfile() : null;
+        if (!stamp(before, coreProfile).equals(expectedStamp)) throw new IOException("预览后本机配置或设置已变化，请重新选择备份并预览。");
+        RestoreSnapshot snapshot = new RestoreSnapshot(routing.snapshot(), coreProfile, managedSettings());
         Map<String, Object> replacement = new TreeMap<>(data.preferences());
         JSONArray entries = new JSONArray();
         for (SubscriptionCatalog.Entry entry : data.subscriptions()) {

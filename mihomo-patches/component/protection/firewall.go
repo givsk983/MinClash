@@ -157,7 +157,7 @@ func activeRules(p Policy) [][]string {
 	if p.StrictDNS {
 		for _, proto := range []string{"tcp", "udp"} {
 			rules = append(rules,
-				[]string{"-p", proto, "--dport", "853", "-m", "owner", "!", "--uid-owner", "0", "-j", "REJECT"},
+				[]string{"-p", proto, "--dport", "853", "-j", "REJECT"},
 				[]string{"!", "-o", "minclash0", "-p", proto, "--dport", "53", "-j", "REJECT"},
 			)
 		}
@@ -222,7 +222,18 @@ func (f Firewall) holdFamily(family string, rules [][]string) error {
 	return errors.Join(result, f.attachFirst(family, hold))
 }
 func (f Firewall) Activate(p Policy) error {
-	// The caller must have installed HOLD before reaching this point.
+	// Verify HOLD sits at OUTPUT[0] on every family before mutating active chains.
+	outputs := make(map[string][]string, len(firewallFamilies))
+	for _, family := range firewallFamilies {
+		output, err := f.listRules(family, "OUTPUT")
+		if err != nil {
+			return err
+		}
+		if len(output) == 0 || output[0] != "-A OUTPUT -j "+hold {
+			return errors.New("protection HOLD must precede activation")
+		}
+		outputs[family] = output
+	}
 	rules := activeRules(p)
 	for _, family := range firewallFamilies {
 		if err := f.ensure(family, anchor); err != nil {
@@ -245,14 +256,19 @@ func (f Firewall) Activate(p Policy) error {
 		if err := f.append(family, anchor, "-j", active); err != nil {
 			return err
 		}
-		output, err := f.listRules(family, "OUTPUT")
-		if err != nil {
-			return err
+		output := outputs[family]
+		anchorCount := 0
+		for _, rule := range output {
+			if rule == "-A OUTPUT -j "+anchor {
+				anchorCount++
+			}
 		}
-		if len(output) == 0 || output[0] != "-A OUTPUT -j "+hold {
-			return errors.New("protection HOLD must precede activation")
-		}
-		if len(output) < 2 || output[1] != "-A OUTPUT -j "+anchor {
+		if len(output) < 2 || output[1] != "-A OUTPUT -j "+anchor || anchorCount != 1 {
+			for i := 0; i < anchorCount; i++ {
+				if _, err := f.call(family, "-D", "OUTPUT", "-j", anchor); err != nil {
+					return err
+				}
+			}
 			if _, err := f.call(family, "-I", "OUTPUT", "2", "-j", anchor); err != nil {
 				return err
 			}
@@ -291,16 +307,18 @@ func (f Firewall) detach(family, chain string) error {
 }
 
 func (f Firewall) Remove() error {
+	var result error
 	for _, family := range firewallFamilies {
 		if out, err := f.call(family, "-S", "OUTPUT"); err != nil {
 			if errors.Is(err, os.ErrNotExist) || strings.Contains(strings.ToLower(out), "table does not exist") || strings.Contains(strings.ToLower(out), "protocol not available") {
 				continue
 			}
-			return err
+			result = errors.Join(result, err)
+			continue
 		}
 		for _, chain := range []string{hold, anchor} {
 			if err := f.detach(family, chain); err != nil {
-				return err
+				result = errors.Join(result, err)
 			}
 		}
 		for _, chain := range []string{anchor, active, hold} {
@@ -308,14 +326,15 @@ func (f Firewall) Remove() error {
 				continue
 			}
 			if _, err := f.call(family, "-F", chain); err != nil {
-				return err
+				result = errors.Join(result, err)
+				continue
 			}
 			if _, err := f.call(family, "-X", chain); err != nil {
-				return err
+				result = errors.Join(result, err)
 			}
 		}
 	}
-	return nil
+	return result
 }
 
 func (f Firewall) verifyActiveRules(p Policy) error {
@@ -397,12 +416,9 @@ func verifyPackages(p Policy, list func(uint32) ([]byte, error)) (Policy, error)
 	}
 	return replacements, result
 }
-func writePolicy(path string, p Policy) error {
-	data, err := json.Marshal(p)
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path+".new", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	temp := path + ".new"
+	f, err := os.OpenFile(temp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
@@ -411,12 +427,26 @@ func writePolicy(path string, p Policy) error {
 	}
 	closeErr := f.Close()
 	if err != nil {
+		_ = os.Remove(temp)
 		return err
 	}
 	if closeErr != nil {
+		_ = os.Remove(temp)
 		return closeErr
 	}
-	return os.Rename(path+".new", path)
+	if err = os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	return nil
+}
+
+func writePolicy(path string, p Policy) error {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data, 0600)
 }
 
 // Manage is called only by the root control script under its action lock.
@@ -431,7 +461,7 @@ func manage(command, path string, input io.Reader, output io.Writer, f Firewall,
 	}
 	hasOwnership := ownershipErr == nil
 	stampPath := filepath.Join(filepath.Dir(path), "protection-firewall")
-	claim := func() error { return os.WriteFile(owned, []byte("1\n"), 0600) }
+	claim := func() error { return writeFileAtomic(owned, []byte("1\n"), 0600) }
 	remove := func() error {
 		if !hasOwnership {
 			return nil
@@ -605,7 +635,7 @@ func manage(command, path string, input io.Reader, output io.Writer, f Firewall,
 		}
 		return nil
 	case "mark":
-		return os.WriteFile(filepath.Join(filepath.Dir(path), "protection-core"), []byte(p.Digest()), 0600)
+		return writeFileAtomic(filepath.Join(filepath.Dir(path), "protection-core"), []byte(p.Digest()), 0600)
 	default:
 		return errors.New("unknown protection command")
 	}
@@ -619,5 +649,5 @@ func activateAndRecord(f Firewall, p Policy, path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(p.Digest()+" "+fingerprint+"\n"), 0600)
+	return writeFileAtomic(path, []byte(p.Digest()+" "+fingerprint+"\n"), 0600)
 }

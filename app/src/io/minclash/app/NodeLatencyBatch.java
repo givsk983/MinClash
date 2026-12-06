@@ -45,30 +45,32 @@ final class NodeLatencyBatch implements AutoCloseable {
             Collections.unmodifiableSet(new HashSet<>(pending)), completed, names.size(), running);
     }
 
-    synchronized boolean start(List<String> requested) {
+    boolean start(List<String> requested) {
         return start(requested, false);
     }
 
-    synchronized boolean startOne(String name) {
+    boolean startOne(String name) {
         return start(Collections.singletonList(name), true);
     }
 
     private boolean start(List<String> requested, boolean individual) {
-        if (closed || running) return false;
-        Set<String> unique = new LinkedHashSet<>();
-        for (String name : requested) if (NodeList.testable(name) || individual && name.equals("DIRECT")) unique.add(name);
-        if (unique.isEmpty()) return false;
-        names = new ArrayList<>(unique);
-        int current = ++generation;
-        next = 0;
-        completed = 0;
-        running = true;
-        pending.clear();
-        pending.addAll(names);
-        names.forEach(delays::remove);
-        workers.clear();
-        for (int i = 0; i < Math.min(CONCURRENCY, names.size()); i++) {
-            workers.add(probes.submit(() -> work(current)));
+        synchronized (this) {
+            if (closed || running) return false;
+            Set<String> unique = new LinkedHashSet<>();
+            for (String name : requested) if (NodeList.testable(name) || individual && name.equals("DIRECT")) unique.add(name);
+            if (unique.isEmpty()) return false;
+            names = new ArrayList<>(unique);
+            int current = ++generation;
+            next = 0;
+            completed = 0;
+            running = true;
+            pending.clear();
+            pending.addAll(names);
+            names.forEach(delays::remove);
+            workers.clear();
+            for (int i = 0; i < Math.min(CONCURRENCY, names.size()); i++) {
+                workers.add(probes.submit(() -> work(current)));
+            }
         }
         changed.run();
         return true;
@@ -96,17 +98,21 @@ final class NodeLatencyBatch implements AutoCloseable {
         }
     }
 
-    synchronized void cancel() {
-        ++generation;
-        running = false;
-        pending.clear();
-        for (Future<?> worker : workers) worker.cancel(true);
-        workers.clear();
+    void cancel() {
+        synchronized (this) {
+            ++generation;
+            running = false;
+            pending.clear();
+            for (Future<?> worker : workers) worker.cancel(true);
+            workers.clear();
+        }
         changed.run();
     }
 
-    @Override public synchronized void close() {
-        closed = true;
+    @Override public void close() {
+        synchronized (this) {
+            closed = true;
+        }
         cancel();
         probes.shutdownNow();
     }

@@ -16,8 +16,11 @@ var MinClashVerifiedSocketUID = func(*C.Metadata) uint32 { return 0 }
 type socketOwner struct {
 	uid             uint32
 	found           bool
+	matched         bool
+	trustedFound    bool
 	ambiguous       bool
 	exact           bool
+	complete        bool
 	udpPortUID      uint32
 	udpPortSeen     bool
 	udpPortConflict bool
@@ -44,7 +47,7 @@ func (owner *socketOwner) consider(m *C.Metadata, source, destination netip.Addr
 	}
 	owner.ambiguous = owner.ambiguous || (owner.found && owner.uid != uid)
 	owner.exact = owner.exact || (sourceMatches && destinationMatches)
-	owner.uid, owner.found = uid, true
+	owner.uid, owner.found, owner.matched = uid, true, true
 }
 
 func (owner socketOwner) uniqueUID() uint32 {
@@ -59,6 +62,19 @@ func (owner socketOwner) verifiedUID() uint32 {
 		return 0
 	}
 	return owner.uniqueUID()
+}
+
+func (owner socketOwner) verifiedCompleteUID(network C.NetWork) uint32 {
+	if owner.udpPortConflict {
+		return 0
+	}
+	if owner.exact {
+		return owner.uniqueUID()
+	}
+	if network == C.UDP && owner.complete && owner.trustedFound && owner.found {
+		return owner.uniqueUID()
+	}
+	return 0
 }
 
 type minclashSocketTable func(*socketOwner, *C.Metadata, bool) bool
@@ -80,25 +96,44 @@ func minclashCollectSocketOwner(m *C.Metadata, netlink, proc minclashSocketTable
 	var readNetlink [2]bool
 	for i, ipv6 := range families {
 		previousExact := owner.exact
+		owner.matched = false
 		if netlink(&owner, m, ipv6) {
 			readNetlink[i] = true
+			if owner.matched {
+				owner.trustedFound = true
+			}
 			continue
 		}
 		// An interrupted enumeration can reveal a conflict, but cannot
-		// establish a new exact match.
+		// establish a new exact or verified match.
 		owner.exact = previousExact
+		owner.matched = false
 		if !proc(&owner, m, ipv6) {
 			return socketOwner{}
 		}
+		if owner.matched {
+			owner.trustedFound = true
+		}
 	}
-	if recoverExact && !owner.exact && !owner.ambiguous && !owner.udpPortConflict {
+	needsProcFallback := !owner.exact
+	if m.NetWork == C.UDP {
+		needsProcFallback = !owner.found
+	}
+	if recoverExact && needsProcFallback && !owner.ambiguous && !owner.udpPortConflict {
 		// A successful socket dump can miss rows visible to /proc. Cover all
 		// relevant families there and keep every UID from the first scan.
 		for i, ipv6 := range families {
-			if readNetlink[i] && !proc(&owner, m, ipv6) {
-				return socketOwner{}
+			if readNetlink[i] {
+				owner.matched = false
+				if !proc(&owner, m, ipv6) {
+					return socketOwner{}
+				}
+				if owner.matched {
+					owner.trustedFound = true
+				}
 			}
 		}
 	}
+	owner.complete = true
 	return owner
 }

@@ -35,6 +35,7 @@ public final class ProxyNotificationService extends Service {
     private static final int NOTIFICATION_ID = 1;
     private static final long SAMPLE_INTERVAL = 3000;
     private static final long CONNECTION_INTERVAL = 9000;
+    private static final long IDLE_POLL_INTERVAL = 30_000;
     private volatile boolean refreshConnection;
 
     static void connectionChanged(Context context) {
@@ -247,9 +248,17 @@ public final class ProxyNotificationService extends Service {
 
     private void pollStatus() {
         if (destroyed) return;
-        if (!enabled(this) || !canShow(this)) { stopSelf(); return; }
+        if (!canShow(this)) { stopSelf(); return; }
         if (!refreshGate.request()) return;
         worker.execute(() -> {
+            if (!enabled(this)) {
+                main.post(() -> {
+                    if (worker.isShutdown()) return;
+                    refreshGate.finish();
+                    stopSelf();
+                });
+                return;
+            }
             Sample sample = sample();
             main.post(() -> {
                 if (worker.isShutdown()) return;
@@ -280,18 +289,18 @@ public final class ProxyNotificationService extends Service {
     private void schedulePoll() {
         main.removeCallbacks(poll);
         boolean interactive = getSystemService(PowerManager.class).isInteractive();
-        main.postDelayed(poll, interactive ? SAMPLE_INTERVAL : CONNECTION_INTERVAL);
+        main.postDelayed(poll, interactive ? SAMPLE_INTERVAL : IDLE_POLL_INTERVAL);
     }
 
     private Sample sample() {
         long now = SystemClock.elapsedRealtime();
+        boolean interactive = getSystemService(PowerManager.class).isInteractive();
         boolean refresh = refreshConnection;
         if (refresh || sampledConnection == null || now - connectionTime >= CONNECTION_INTERVAL) {
             refreshConnection = false;
-            sampledConnection = readConnection();
+            sampledConnection = readConnection(interactive);
             connectionTime = SystemClock.elapsedRealtime();
         }
-        boolean interactive = getSystemService(PowerManager.class).isInteractive();
         Speed speed = sampleSpeed(interactive && sampledConnection.running());
         ForegroundApp.App app = new ForegroundApp.App(null, "MinClash");
         if (interactive) {
@@ -309,7 +318,6 @@ public final class ProxyNotificationService extends Service {
             long now = SystemClock.elapsedRealtime();
             // The first snapshot can arrive before the foreground app opens a connection.
             if (refresh || sampledOutlet == null || !packageName.equals(sampledOutlet.packageName())
-                || sampledOutlet.node().isEmpty()
                 || now - sampledOutlet.time() >= CONNECTION_INTERVAL) {
                 String node = "";
                 try {
@@ -343,10 +351,11 @@ public final class ProxyNotificationService extends Service {
         return Speed.UNKNOWN;
     }
 
-    private Connection readConnection() {
+    private Connection readConnection(boolean interactive) {
         try {
             Module.Status status = RuntimeStatusCache.notification(this);
-            if (!coreSession.equals(status.runtime.coreSession())) {
+            boolean sessionChanged = !coreSession.equals(status.runtime.coreSession());
+            if (sessionChanged) {
                 coreSession = status.runtime.coreSession();
                 sampledOutlet = null;
                 previousCounters = null;
@@ -360,6 +369,9 @@ public final class ProxyNotificationService extends Service {
             }
             if (!status.running()) {
                 return new Connection(status.phase().label, "等待连接", false, false, false);
+            }
+            if (!interactive && sampledConnection != null && sampledConnection.canReadOutlets() && !sessionChanged) {
+                return sampledConnection;
             }
             if (status.control) {
                 try {

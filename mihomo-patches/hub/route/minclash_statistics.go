@@ -1,6 +1,8 @@
 package route
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"time"
 
 	"github.com/metacubex/chi/render"
@@ -8,7 +10,11 @@ import (
 	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
-var minclashSession = time.Now().UTC().Format(time.RFC3339Nano)
+var minclashSession = func() string {
+	var entropy [8]byte
+	_, _ = rand.Read(entropy[:])
+	return time.Now().UTC().Format(time.RFC3339Nano) + "-" + hex.EncodeToString(entropy[:])
+}()
 
 func minclashStatistics(w http.ResponseWriter, r *http.Request) {
 	manager := statistic.DefaultManager

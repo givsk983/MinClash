@@ -216,8 +216,10 @@ def build_apk(yaml_jar, apache_license, module_archive, keystore, release):
                 "-keysize", "2048", "-validity", "10000", "-dname", "CN=MinClash Local Debug")
     signer = tools / "lib/apksigner.jar"
     apk = BUILD / "signed.apk"
-    execute(java, "-jar", signer, "sign", "--ks", keystore, "--ks-pass", "pass:android",
-            "--ks-key-alias", "minclashdebug", "--v2-signing-enabled", "true",
+    key_alias = os.environ.get("MINCLASH_KEY_ALIAS", "minclashdebug")
+    key_pass = os.environ.get("MINCLASH_KEYSTORE_PASS", "android")
+    execute(java, "-jar", signer, "sign", "--ks", keystore, "--ks-pass", f"pass:{key_pass}",
+            "--ks-key-alias", key_alias, "--v2-signing-enabled", "true",
             "--v4-signing-enabled", "false", "--out", apk, aligned)
     verified = subprocess.check_output(
         [str(java), "-jar", str(signer), "verify", "--verbose", "--print-certs", str(apk)], text=True)
@@ -256,6 +258,12 @@ def build_live_profile():
     rustc = os.environ.get("MINCLASH_RUSTC") or shutil.which("rustc")
     if not rustc:
         raise RuntimeError("Install Rust 1.85 or newer and the aarch64-linux-android target, or set MINCLASH_RUSTC.")
+    version_out = subprocess.check_output([rustc, "--version"], text=True).split()
+    if len(version_out) < 2 or not re.match(r"[0-9]+\.[0-9]+", version_out[1]):
+        raise RuntimeError(f"Unexpected rustc version output: {' '.join(version_out)}")
+    major, minor = (int(part) for part in version_out[1].split(".")[:2])
+    if (major, minor) < (1, 85):
+        raise RuntimeError(f"Install Rust 1.85 or newer, received {version_out[1]}.")
     binary = BUILD / "live-profile"
     execute(rustc, "--edition=2024", "--crate-name", "minclash_live_profile", "--target=aarch64-linux-android",
             "-C", f"linker={ndk_clang()}", "-C", "link-arg=--target=aarch64-linux-android28",

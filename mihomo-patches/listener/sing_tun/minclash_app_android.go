@@ -12,7 +12,10 @@ func init() {
 }
 
 func minclashAppName(m *C.Metadata) string {
-	uid := process.MinClashSocketUID(m)
+	uid := m.Uid
+	if !m.MinClashIdentified || uid == 0 {
+		uid = process.MinClashSocketUID(m)
+	}
 	appID := uid % 100000
 	if appID < 10000 || appID >= 20000 {
 		return ""

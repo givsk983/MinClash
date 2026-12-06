@@ -6,8 +6,6 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -45,13 +43,13 @@ final class DnsSettingsDialog {
             DnsSettings.Choice.ON.label, DnsSettings.Choice.OFF.label);
         Spinner sniffing = choice("域名嗅探", configured.sniffing().ordinal(), DnsSettings.Choice.FOLLOW.label,
             DnsSettings.Choice.ON.label, DnsSettings.Choice.OFF.label);
-        note("从支持的流量中识别域名，用于匹配域名分流规则。", 3);
+        note("从支持的流量中识别域名，用于匹配域名分流规则。", 4);
         EditText upstreams = input("常规 DNS 上游", "https://223.5.5.5/dns-query", configured.upstreams());
         EditText nodeUpstreams = input("节点域名 DNS 上游", "tls://1.1.1.1", configured.nodeUpstreams());
-        note("每行一个地址，支持 IP、DoH、DoT、DoQ 或 system。", 3);
+        note("每行一个地址，支持 IP、DoH、DoT、DoQ 或 system。", 4);
         EditText policies = input("按域名选择 DNS", "+.example.com = 192.168.1.1", DnsSettings.entryText(configured.policies()));
         EditText exceptions = input("Fake-IP 例外", "+.example.com", configured.exceptions());
-        note("每行一个域名，+. 匹配域名及子域名。填写后使用这份过滤列表。", 3);
+        note("每行一个域名，+. 匹配域名及子域名。填写后使用这份过滤列表。", 4);
         EditText hosts = input("Hosts", "nas.example.com = 192.168.1.2", DnsSettings.entryText(configured.hosts()));
         note(running ? "应用设置会短暂重连 TUN。" : "保存后在下次启动 TUN 时生效。", 12);
 
@@ -63,11 +61,12 @@ final class DnsSettingsDialog {
         feedback.setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(6));
         feedback.setVisibility(View.GONE);
         container.addView(feedback);
-        AlertDialog dialog = new AlertDialog.Builder(context).setTitle("DNS 高级设置").setView(container)
+        AlertDialog dialog = new AlertDialog.Builder(context)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(context, "DNS 高级设置", "覆盖当前配置的解析行为"))
+            .setView(container)
             .setNegativeButton("取消", null).setNeutralButton("恢复默认", null).setPositiveButton("保存并应用", null).create();
         dialog.show();
-        if (dialog.getWindow() != null) dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
-            | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        BottomSheetHelper.asBottomSheet(dialog);
         Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Button reset = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         View[] inputs = {mode, ipv6, sniffing, upstreams, nodeUpstreams, policies, exceptions, hosts,
@@ -110,12 +109,10 @@ final class DnsSettingsDialog {
     private Spinner choice(String label, int selected, String... values) {
         Spinner view = new Spinner(context);
         heading(label, view);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, values);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        view.setAdapter(adapter);
-        view.setMinimumHeight(ui.dp(44));
+        view.setAdapter(ui.spinner(values));
+        ui.styleSpinner(view);
         view.setSelection(selected);
-        ui.add(form, view, 0);
+        ui.add(form, view, 6);
         return view;
     }
 
@@ -127,20 +124,24 @@ final class DnsSettingsDialog {
         view.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         view.setGravity(Gravity.TOP | Gravity.START);
         view.setTextSize(14);
+        view.setTextColor(AppUi.TEXT);
+        view.setHintTextColor(AppUi.SUBTLE);
+        view.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        view.setBackground(ui.inputSurface());
         view.setMinLines(2);
         view.setMaxLines(5);
         view.setFilters(new InputFilter[] {new InputFilter.LengthFilter(16_384)});
         view.setText(value);
         view.setHint(hint);
-        ui.add(form, view, 0);
+        ui.add(form, view, 6);
         return view;
     }
 
     private void heading(String text, View input) {
         input.setId(View.generateViewId());
-        TextView label = ui.label(text, 15, AppUi.TEXT, true);
+        TextView label = ui.label(text, 14, AppUi.TEXT, true);
         label.setLabelFor(input.getId());
-        ui.add(form, label, 12);
+        ui.add(form, label, 14);
     }
 
     private static String text(EditText view) { return view.getText().toString(); }

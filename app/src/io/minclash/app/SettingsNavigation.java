@@ -1,10 +1,14 @@
 package io.minclash.app;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -19,9 +23,10 @@ final class SettingsNavigation {
     private final ScrollView scroll;
     private final LinearLayout root;
     private final LinearLayout index;
+    private final LinearLayout headerRow;
+    private final FrameLayout back;
     private final TextView title;
     private final TextView subtitle;
-    private final Button back;
     private final Runnable changed;
     private final Map<String, Page> pages = new LinkedHashMap<>();
     private final Map<String, Runnable> pageBuilders = new LinkedHashMap<>();
@@ -33,55 +38,78 @@ final class SettingsNavigation {
         this.scroll = scroll;
         this.changed = changed;
         root = parent;
-        back = ui.button("‹  返回设置");
-        back.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+
+        headerRow = ui.row();
+        back = ui.iconButton(R.drawable.ic_back, "返回设置", AppUi.TEXT);
         back.setVisibility(View.GONE);
         back.setOnClickListener(view -> back());
-        ui.add(root, back, 0);
-        title = label("设置", 30, AppUi.TEXT, true);
-        ui.add(root, title, 0);
-        subtitle = label("常用功能与连接偏好", 13, AppUi.MUTED, false);
-        ui.add(root, subtitle, 5);
+        LinearLayout.LayoutParams backParams = new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44));
+        backParams.setMarginEnd(ui.dp(12));
+        headerRow.addView(back, backParams);
+
+        LinearLayout titles = ui.column();
+        title = ui.title("设置", 28);
+        title.setAccessibilityHeading(true);
+        ui.add(titles, title, 0);
+        subtitle = ui.label("常用功能与连接偏好", 13, AppUi.MUTED, false);
+        ui.add(titles, subtitle, 5);
+        headerRow.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+        ui.add(root, headerRow, 0);
+
         index = ui.column();
-        ui.add(root, index, 2);
+        ui.add(root, index, 6);
     }
 
     LinearLayout group(String name) {
-        ui.add(index, label(name, 12, AppUi.MUTED, true), 12);
+        ui.add(index, ui.sectionTitle(name), 16);
         LinearLayout group = ui.column();
-        group.setBackground(ui.shape(AppUi.CARD, 16));
-        ui.add(index, group, 6);
+        group.setBackground(ui.overviewCardSurface());
+        group.setClipToOutline(true);
+        ui.styleCardElevation(group);
+        ui.add(index, group, 8);
         return group;
     }
 
     LinearLayout page(LinearLayout group, String id, String name, String summary) {
-        return entry(group, id, name, summary, null);
+        return entry(group, id, name, summary, 0, 0, 0, null);
+    }
+
+    LinearLayout page(LinearLayout group, String id, String name, String summary, int iconRes, int tint, int bg) {
+        return entry(group, id, name, summary, iconRes, tint, bg, null);
     }
 
     void page(LinearLayout group, String id, String name, String summary, Consumer<LinearLayout> build) {
-        LinearLayout body = page(group, id, name, summary);
+        page(group, id, name, summary, 0, 0, 0, build);
+    }
+
+    void page(LinearLayout group, String id, String name, String summary, int iconRes, int tint, int bg,
+              Consumer<LinearLayout> build) {
+        LinearLayout body = page(group, id, name, summary, iconRes, tint, bg);
         pageBuilders.put(id, () -> build.accept(body));
     }
 
     void action(LinearLayout group, String id, String name, String summary, Runnable action) {
-        entry(group, id, name, summary, action);
+        entry(group, id, name, summary, 0, 0, 0, action);
     }
 
-    private LinearLayout entry(LinearLayout group, String id, String name, String summary, Runnable action) {
+    void action(LinearLayout group, String id, String name, String summary, int iconRes, int tint, int bg,
+                Runnable action) {
+        entry(group, id, name, summary, iconRes, tint, bg, action);
+    }
+
+    private LinearLayout entry(LinearLayout group, String id, String name, String summary,
+                               int iconRes, int tint, int bg, Runnable action) {
         View divider = null;
         if (group.getChildCount() > 0) {
-            divider = new View(root.getContext());
-            divider.setBackgroundColor(AppUi.BORDER);
-            LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(-1, ui.dp(1));
-            line.setMargins(ui.dp(16), 0, ui.dp(16), 0);
-            group.addView(divider, line);
+            divider = ui.divider(iconRes != 0 ? 62 : 16, 16);
+            group.addView(divider);
         }
         LinearLayout row = new LinearLayout(root.getContext());
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+        row.setPadding(ui.dp(16), ui.dp(12), ui.dp(14), ui.dp(12));
         row.setMinimumHeight(ui.dp(60));
-        row.setBackground(new android.graphics.drawable.RippleDrawable(
-            android.content.res.ColorStateList.valueOf(0x2279e7c9), null, ui.shape(0xffffffff, 16)));
+        row.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(AppUi.RIPPLE), null, ui.surface(0xFFFFFFFF, 0)));
         row.setFocusable(true);
         row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View view, android.view.accessibility.AccessibilityNodeInfo info) {
@@ -89,22 +117,29 @@ final class SettingsNavigation {
                 info.setClassName(Button.class.getName());
             }
         });
+        if (iconRes != 0) {
+            FrameLayout badge = ui.iconBadge(iconRes, tint, bg, 34, 17);
+            LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34));
+            badgeParams.setMarginEnd(ui.dp(12));
+            row.addView(badge, badgeParams);
+        }
         LinearLayout text = ui.column();
-        ui.add(text, label(name, 16, AppUi.TEXT, true), 0);
-        TextView detail = label(summary, 12, AppUi.MUTED, false);
+        ui.add(text, ui.label(name, 15, AppUi.TEXT, true), 0);
+        TextView detail = ui.label(summary, 12, AppUi.MUTED, false);
         ui.add(text, detail, 4);
         row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView arrow = label("›", 24, AppUi.MUTED, false);
-        arrow.setPadding(ui.dp(12), 0, 0, 0);
-        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        row.addView(arrow);
+        ImageView arrow = ui.icon(R.drawable.ic_chevron_right, 16, AppUi.SUBTLE);
+        LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
+        arrowParams.setMarginStart(ui.dp(10));
+        row.addView(arrow, arrowParams);
         row.setOnClickListener(view -> { if (action == null) show(id); else action.run(); });
         group.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
         LinearLayout body = null;
         if (action == null) {
             body = ui.column();
             body.setVisibility(View.GONE);
-            ui.add(root, body, 18);
+            ui.add(root, body, 16);
         }
         pages.put(id, new Page(name, body, detail, row, divider));
         return body;
@@ -112,6 +147,7 @@ final class SettingsNavigation {
 
     void visible(String id, boolean visible) {
         Page target = pages.get(id);
+        if (target == null) return;
         target.row().setVisibility(visible ? View.VISIBLE : View.GONE);
         boolean previousVisible = false;
         for (Page page : pages.values()) {
@@ -123,20 +159,18 @@ final class SettingsNavigation {
     }
 
     void summary(String id, String value) {
-        TextView text = pages.get(id).summary();
+        Page page = pages.get(id);
+        if (page == null) return;
+        TextView text = page.summary();
         if (!value.contentEquals(text.getText())) text.setText(value);
     }
 
     void enabled(String id, boolean enabled) {
-        View row = pages.get(id).row();
+        Page page = pages.get(id);
+        if (page == null) return;
+        View row = page.row();
         row.setEnabled(enabled);
-        row.setAlpha(enabled ? 1f : 0.5f);
-    }
-
-    private TextView label(String text, int size, int color, boolean bold) {
-        TextView view = ui.label(text, size, color, bold);
-        view.setIncludeFontPadding(false);
-        return view;
+        row.setAlpha(enabled ? 1f : 0.48f);
     }
 
     void show(String id) {
@@ -149,13 +183,22 @@ final class SettingsNavigation {
         index.setVisibility(home ? View.VISIBLE : View.GONE);
         back.setVisibility(home ? View.GONE : View.VISIBLE);
         title.setText(home ? "设置" : pages.get(selected).title());
-        LinearLayout.LayoutParams heading = (LinearLayout.LayoutParams) title.getLayoutParams();
-        heading.topMargin = ui.dp(home ? 0 : 12);
-        title.setLayoutParams(heading);
+        title.setTextSize(home ? 28 : 21);
         subtitle.setVisibility(home ? View.VISIBLE : View.GONE);
         for (Map.Entry<String, Page> entry : pages.entrySet()) {
             LinearLayout body = entry.getValue().body();
-            if (body != null) body.setVisibility(entry.getKey().equals(selected) ? View.VISIBLE : View.GONE);
+            if (body != null) {
+                boolean active = entry.getKey().equals(selected);
+                body.setVisibility(active ? View.VISIBLE : View.GONE);
+                if (active) {
+                    body.setAlpha(0f);
+                    body.animate().alpha(1f).setDuration(150).start();
+                }
+            }
+        }
+        if (home) {
+            index.setAlpha(0f);
+            index.animate().alpha(1f).setDuration(150).start();
         }
         int offset = positions.getOrDefault(selected, 0);
         scroll.post(() -> scroll.scrollTo(0, offset));
@@ -163,6 +206,7 @@ final class SettingsNavigation {
     }
 
     boolean inDetail() { return !selected.isEmpty(); }
+
     boolean back() {
         if (!inDetail()) return false;
         show("");

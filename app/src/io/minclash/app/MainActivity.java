@@ -101,16 +101,14 @@ public final class MainActivity extends ThemedActivity {
     private boolean visible;
     private NetworkObserver networkObserver;
     private boolean updatingSwitch;
-    private View connectionCard;
-    private GradientDrawable connectionDot;
-    private TextView stateText;
-    private TextView detailText;
+    private AppUi ui;
+    private ConnectionHeroCard connectionHeroCard;
+    private NetworkCheckCard networkCheckCard;
     private TextView messageText;
     private final Runnable dismissMessage = () -> {
         messageText.setText("");
         messageText.setVisibility(View.GONE);
     };
-    private Button toggle;
     private Button importButton;
     private Button localProfilesButton;
     private String pendingLocalReplacement;
@@ -134,7 +132,14 @@ public final class MainActivity extends ThemedActivity {
     private AlertDialog backupPasswordDialog;
     private AlertDialog managementDialog;
     private boolean resumed;
+    private boolean cachedNotificationEnabled;
+    private boolean cachedOverlayAllowed;
+    private boolean cachedForegroundAllowed;
+    private boolean cachedNotificationCanShow;
+    private boolean cachedReminderCanShow;
+    private boolean previewEditing;
     private TextView subscriptionSummary;
+    private TextView subscriptionBadge;
     private View configGuide;
     private View subscriptionGuide;
     private SubscriptionQuotaIndicator subscriptionIndicator;
@@ -207,8 +212,6 @@ public final class MainActivity extends ThemedActivity {
     private TextView moduleSummary;
     private TextView profileSummary;
     private TextView setupHint;
-    private TextView networkCheckAction;
-    private final TextView[] networkResults = new TextView[NetworkCheck.values().length];
     private int networkChecksPending;
     private volatile int networkCheckGeneration;
     private boolean googleReachable;
@@ -216,9 +219,8 @@ public final class MainActivity extends ThemedActivity {
     private boolean nodeLatencyAvailable;
     private boolean confirmNextLatency = true;
 
-    private TextView networkWarning;
     private final View[] pages = new View[4];
-    private final Button[] navigation = new Button[4];
+    private BottomNavBar bottomNavBar;
     private int selectedPage;
     private SettingsNavigation settingsNavigation;
     private boolean settingsBackRegistered;
@@ -231,20 +233,17 @@ public final class MainActivity extends ThemedActivity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ui = new AppUi(this);
         Object retained = getLastNonConfigurationInstance();
         background = retained instanceof BackgroundWork work ? work : new BackgroundWork();
         busy = background.backupRestoring;
+        cachedNotificationEnabled = appPreferences().getBoolean(NOTIFICATION_CONTROL, false);
+        refreshNotificationPreference();
+        if (retained == null) sweepStaleCacheFiles();
         routingIcons = new AppIconLoader(this);
-        subscriptionCatalog = new SubscriptionCatalog(appPreferences(), new RoutingStore(this));
+        subscriptionCatalog = new SubscriptionCatalog(appPreferences(), new RoutingStore(getApplicationContext()));
         LinearLayout root = column();
         root.setBackgroundColor(BG);
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
-            }
-            return insets;
-        });
 
         setContentView(root);
         FrameLayout content = new FrameLayout(this);
@@ -253,7 +252,7 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout overviewHeader = new LinearLayout(this);
         overviewHeader.setGravity(Gravity.CENTER_VERTICAL);
         overviewHeader.setMinimumHeight(dp(64));
-        TextView overviewTitle = label("MinClash", 28, TEXT, true);
+        TextView overviewTitle = ui.title("MinClash", 28);
         overviewTitle.setAccessibilityHeading(true);
         overviewHeader.addView(overviewTitle, new LinearLayout.LayoutParams(0, -2, 1));
         subscriptionIndicator = new SubscriptionQuotaIndicator(this,
@@ -263,41 +262,62 @@ public final class MainActivity extends ThemedActivity {
         add(overview, overviewHeader, 0);
         addConnectionCard(overview);
 
-        setupHint = label("", 13, AMBER, false);
+        setupHint = label("", 13, AMBER, true);
         setupHint.setPadding(dp(14), dp(12), dp(14), dp(12));
-        setupHint.setBackground(shape(AppUi.tone(0xff302b22, 0xfffff0d6), 14, false));
+        setupHint.setBackground(ui.outlined(AMBER_SOFT, 16, AppUi.tone(0xFF4D3B1A, 0xFFFDE68A), dp(1)));
+        setupHint.setGravity(Gravity.CENTER_VERTICAL);
+        setupHint.setCompoundDrawablePadding(dp(10));
+        Drawable hintLead = getDrawable(R.drawable.ic_module);
+        Drawable hintTrail = getDrawable(R.drawable.ic_chevron_right);
+        if (hintLead != null && hintTrail != null) {
+            hintLead = hintLead.mutate();
+            hintTrail = hintTrail.mutate();
+            hintLead.setTint(AMBER);
+            hintTrail.setTint(AMBER);
+            hintLead.setBounds(0, 0, dp(18), dp(18));
+            hintTrail.setBounds(0, 0, dp(16), dp(16));
+            setupHint.setCompoundDrawablesRelative(hintLead, null, hintTrail, null);
+        }
         setupHint.setOnClickListener(view -> {
             selectPage(2);
             settingsNavigation.show("module");
         });
         add(overview, setupHint, 12);
 
-        LinearLayout firstSubscription = card(overview, 12);
+        LinearLayout firstSubscription = card(overview, 14);
         subscriptionGuide = firstSubscription;
         firstSubscription.setVisibility(View.GONE);
-        add(firstSubscription, label("添加订阅，开始连接", 18, TEXT, true), 0);
-        add(firstSubscription, label("粘贴服务商提供的 Clash / Mihomo 订阅链接，预览并启用后即可启动 TUN。", 13, MUTED, false), 8);
+        LinearLayout guideHeader = ui.row();
+        guideHeader.addView(ui.iconBadge(R.drawable.ic_link, MINT, ACCENT_SOFT, 34, 17));
+        TextView guideTitle = label("添加订阅，开始连接", 17, TEXT, true);
+        LinearLayout.LayoutParams guideTitleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        guideTitleParams.setMarginStart(dp(10));
+        guideHeader.addView(guideTitle, guideTitleParams);
+        add(firstSubscription, guideHeader, 0);
+        add(firstSubscription, label("粘贴服务商提供的 Clash / Mihomo 订阅链接，预览并启用后即可启动 TUN。", 13, MUTED, false), 10);
         addSubscriptionButton = button("添加订阅", true);
         addSubscriptionButton.setOnClickListener(view -> {
             selectPage(1);
             showSubscriptions();
         });
         add(firstSubscription, addSubscriptionButton, 14);
-        Button useLocalProfile = button("使用本地 YAML 配置  →", false);
+        Button useLocalProfile = button("使用本地 YAML 配置", false);
         useLocalProfile.setOnClickListener(view -> selectPage(1));
-        add(firstSubscription, useLocalProfile, 10);
+        add(firstSubscription, useLocalProfile, 8);
+
         LinearLayout proxyControls = column();
-        proxyControls.setBackground(shape(CARD, 16, false));
+        proxyControls.setBackground(ui.overviewCardSurface());
         proxyControls.setClipToOutline(true);
+        ui.styleCardElevation(proxyControls);
         modeRow = new ProxyModeRow(this, this::changeProxyMode);
-        groupsRow = new OverviewActionRow(this, "代理组与节点", true, () -> execute("", Controller::groups));
-        routingRow = new OverviewActionRow(this, "分流规则", false, this::openAppRouting);
+        groupsRow = new OverviewActionRow(this, "代理组与节点", true, R.drawable.ic_nodes, MINT, ACCENT_SOFT, () -> execute("", Controller::groups));
+        routingRow = new OverviewActionRow(this, "分流规则", false, R.drawable.ic_routing, INFO, INFO_SOFT, this::openAppRouting);
         add(proxyControls, modeRow, 0);
-        addDivider(proxyControls, 14);
+        addDivider(proxyControls, 58);
         add(proxyControls, groupsRow, 0);
-        addDivider(proxyControls, 14);
+        addDivider(proxyControls, 58);
         add(proxyControls, routingRow, 0);
-        add(overview, proxyControls, 16);
+        add(overview, proxyControls, 14);
         proxyHint = label("", 13, MUTED, false);
         add(overview, proxyHint, 8);
 
@@ -306,133 +326,113 @@ public final class MainActivity extends ThemedActivity {
         trafficCard.setOnClickListener(view -> startActivity(new Intent(this, TrafficActivity.class)));
         add(overview, trafficCard, 12);
 
-        LinearLayout current = card(overview, 22);
+        LinearLayout current = card(overview, 14);
         currentConfigCard = current;
         add(current, label("当前配置", 15, TEXT, true), 0);
         profileSummary = label("尚未导入配置", 13, MUTED, false);
         add(current, profileSummary, 6);
-        Button manage = button("管理配置  →", false);
+        Button manage = button("管理配置", false);
         manage.setOnClickListener(view -> selectPage(1));
-        add(current, manage, 14);
+        add(current, manage, 12);
 
         LinearLayout connections = column();
-        connections.setBackground(new AppUi(this).overviewCardSurface());
+        connections.setBackground(ui.overviewCardSurface());
         connections.setClipToOutline(true);
-        connectionsRow = new OverviewActionRow(this, "连接管理", false,
+        ui.styleCardElevation(connections);
+        connectionsRow = new OverviewActionRow(this, "连接管理", false, R.drawable.ic_connections, MINT, ACCENT_SOFT,
             () -> startActivity(new Intent(this, ConnectionsActivity.class)));
         add(connections, connectionsRow, 0);
-        add(overview, connections, 16);
+        add(overview, connections, 12);
 
         LinearLayout profiles = page(content, 1);
-        header(profiles, "配置", "订阅、分流与本地配置");
-        LinearLayout settings = card(profiles, 22);
-        add(settings, label("当前配置", 17, TEXT, true), 0);
-        subscriptionSummary = label("正在读取订阅…", 13, MUTED, false);
-        add(settings, subscriptionSummary, 8);
-        subscriptionButton = button("管理订阅", true);
-        subscriptionButton.setOnClickListener(view -> showSubscriptions());
-        updateButton = button("更新当前订阅", false);
-        updateButton.setOnClickListener(view -> {
-            if (subscriptions != null) activateSubscription(subscriptions.active(), false);
-        });
-        buttonRow(settings, subscriptionButton, updateButton, 14);
-        cancelSubscriptionButton = button("取消订阅请求", false);
-        cancelSubscriptionButton.setOnClickListener(view -> {
-            if (background.preview.cancellable() && background.usage.cancellable()) {
-                new AlertDialog.Builder(this).setTitle("取消哪项请求？")
-                    .setItems(new String[]{"取消订阅配置下载", "取消用量读取"}, (dialog, which) ->
-                        cancelSubscriptionRequest(which == 0 ? background.preview : background.usage))
-                    .setNegativeButton("继续等待", null).show();
-            } else cancelSubscriptionRequest(background.preview.cancellable() ? background.preview : background.usage);
-        });
-        add(settings, cancelSubscriptionButton, 10);
-        add(settings, label("订阅请求总时限 60 秒；下载期间可在此取消。", 12, MUTED, false), 8);
-        add(settings, label("切换或更新订阅时会先预览变化；运行中应用会短暂重连。", 12, MUTED, false), 10);
-
-        LinearLayout routing = card(profiles, 14);
-        add(routing, label("分流规则", 17, TEXT, true), 0);
-        add(routing, label("应用分流 → 自定义规则 → 订阅规则", 12, MINT, false), 8);
-        routingButton = button("管理分流规则  ›", false);
-        routingButton.setOnClickListener(view -> openAppRouting());
-        add(routing, routingButton, 14);
-        add(routing, label("按应用、域名或 IP 自定义出口。", 12, MUTED, false), 6);
-        LinearLayout experimental = column();
-        experimentalRouting = experimental;
-        add(routing, experimental, 0);
-        Button protectionButton = button("应用防泄漏保护 · 开发中  ›", false);
-        protectionButton.setOnClickListener(view -> startActivity(new Intent(this, ProtectionActivity.class)));
-        add(experimental, protectionButton, 12);
-        add(experimental, label("选定应用强制代理，断线时保持阻断，优先于普通分流。", 12, MUTED, false), 6);
-        add(experimental, label("绕过 TUN 独立于模式，改变绕过设置会短暂重连；不能与该应用的防泄漏保护或域名查询保护同时使用。", 12, MUTED, false), 12);
-        add(routing, label("普通分流在规则模式下生效。", 12, MUTED, false), 12);
-        LinearLayout autoUpdates = card(profiles, 14);
-        autoUpdateSwitch = new Switch(this);
-        autoUpdateSwitch.setText("每日自动更新订阅");
-        autoUpdateSwitch.setTextSize(16);
-        autoUpdateSwitch.setMinHeight(dp(48));
-        autoUpdateSwitch.setTextColor(TEXT);
-        autoUpdateSwitch.setChecked(appPreferences().getBoolean(SubscriptionUpdateJob.ENABLED, false));
-        autoUpdateSwitch.setOnCheckedChangeListener((button, enabled) -> {
-            if (enabled == appPreferences().getBoolean(SubscriptionUpdateJob.ENABLED, false)) return;
-            appPreferences().edit().putBoolean(SubscriptionUpdateJob.ENABLED, enabled).apply();
-            if (!SubscriptionUpdateJob.schedule(this, enabled)) {
-                appPreferences().edit().putBoolean(SubscriptionUpdateJob.ENABLED, false).apply();
-                autoUpdateSwitch.setChecked(false);
-                showMessage("Android 无法安排订阅自动更新，请重试。");
-            }
-            autoUpdateSummary.setText(SubscriptionUpdateJob.summary(this, appPreferences()));
-        });
-        add(autoUpdates, autoUpdateSwitch, 0);
-        autoUpdateSummary = label(SubscriptionUpdateJob.summary(this, appPreferences()), 12, MUTED, false);
-        add(autoUpdates, autoUpdateSummary, 6);
-
-        LinearLayout localProfile = card(profiles, 14);
-        add(localProfile, label("本地配置", 17, TEXT, true), 0);
-        importButton = button("导入 YAML 文件  ›", false);
-        importButton.setOnClickListener(view -> pickProfile(null));
-        add(localProfile, importButton, 12);
-        localProfilesButton = button("管理本地配置  ›", false);
-        localProfilesButton.setOnClickListener(view -> showLocalProfiles());
-        add(localProfile, localProfilesButton, 8);
-        add(localProfile, label("导入前可预览。每份配置单独保存应用分流和自定义规则。", 12, MUTED, false), 8);
-
-
-        LinearLayout instructions = card(profiles, 14);
-        configGuide = instructions;
-        add(instructions, label("开始使用", 15, TEXT, true), 0);
-        add(instructions, label("01   在设置页安装内置模块并重启\n02   导入订阅链接或本地配置\n03   回到概览，启动 TUN", 13, MUTED, false), 12);
+        ProfilesTabView profilesTab = new ProfilesTabView(this, profiles, appVersion(), appPreferences(),
+            new ProfilesTabView.Callbacks() {
+                @Override public void onManageSubscriptions() { showSubscriptions(); }
+                @Override public void onUpdateCurrentSubscription() {
+                    if (subscriptions != null) activateSubscription(subscriptions.active(), false);
+                }
+                @Override public void onCancelSubscriptionRequest() {
+                    if (background.preview.cancellable() && background.usage.cancellable()) {
+                        AlertDialog pick = new AlertDialog.Builder(MainActivity.this).setTitle("取消哪项请求？")
+                            .setItems(new String[]{"取消订阅配置下载", "取消用量读取"}, (dialog, which) ->
+                                cancelSubscriptionRequest(which == 0 ? background.preview : background.usage))
+                            .setNegativeButton("继续等待", null).show();
+                        BottomSheetHelper.styleAlert(pick);
+                    } else cancelSubscriptionRequest(background.preview.cancellable() ? background.preview : background.usage);
+                }
+                @Override public void onOpenAppRouting() { openAppRouting(); }
+                @Override public void onOpenProtection() { startActivity(new Intent(MainActivity.this, ProtectionActivity.class)); }
+                @Override public void onToggleAutoUpdate(boolean enabled) {
+                    if (enabled == appPreferences().getBoolean(SubscriptionUpdateJob.ENABLED, false)) return;
+                    appPreferences().edit().putBoolean(SubscriptionUpdateJob.ENABLED, enabled).apply();
+                    if (!SubscriptionUpdateJob.schedule(MainActivity.this, enabled)) {
+                        appPreferences().edit().putBoolean(SubscriptionUpdateJob.ENABLED, false).apply();
+                        autoUpdateSwitch.setChecked(false);
+                        showMessage("Android 无法安排订阅自动更新，请重试。");
+                    }
+                    autoUpdateSummary.setText(SubscriptionUpdateJob.summary(MainActivity.this, appPreferences()));
+                }
+                @Override public void onImportLocalProfile() { pickProfile(null); }
+                @Override public void onManageLocalProfiles() { showLocalProfiles(); }
+            });
+        subscriptionSummary = profilesTab.subscriptionSummary;
+        subscriptionBadge = profilesTab.subscriptionBadge;
+        subscriptionButton = profilesTab.subscriptionButton;
+        updateButton = profilesTab.updateButton;
+        cancelSubscriptionButton = profilesTab.cancelSubscriptionButton;
+        routingButton = profilesTab.routingButton;
+        experimentalRouting = profilesTab.experimentalRouting;
+        autoUpdateSwitch = profilesTab.autoUpdateSwitch;
+        autoUpdateSummary = profilesTab.autoUpdateSummary;
+        importButton = profilesTab.importButton;
+        localProfilesButton = profilesTab.localProfilesButton;
+        configGuide = profilesTab.configGuide;
 
         LinearLayout preferences = page(content, 2);
-        preferences.setPadding(dp(20), dp(20), dp(20), dp(20));
+        preferences.setPadding(dp(18), dp(14), dp(18), dp(24));
         settingsNavigation = new SettingsNavigation(this, preferences, (ScrollView) pages[2], this::updateSettingsBack);
         LinearLayout moduleSettings = settingsNavigation.group("模块与更新");
-        LinearLayout modulePage = settingsNavigation.page(moduleSettings, "module", "内置模块", "查看版本、更新与安装");
+        LinearLayout modulePage = settingsNavigation.page(moduleSettings, "module", "内置模块", "查看版本、更新与安装",
+            R.drawable.ic_module, MINT, ACCENT_SOFT);
         LinearLayout commonSettings = settingsNavigation.group("常用");
-        LinearLayout notificationPage = settingsNavigation.page(commonSettings, "notification", "通知栏控制", "连接、网速与快捷切换");
-        settingsNavigation.action(commonSettings, "subscription", "订阅显示与提醒", "额度布局与到期通知", this::showSubscriptionSettings);
-        LinearLayout privateNodesPage = settingsNavigation.page(commonSettings, "private-nodes", "私人节点", "为指定应用选用自己的节点");
+        LinearLayout notificationPage = settingsNavigation.page(commonSettings, "notification", "通知栏控制", "连接、网速与快捷切换",
+            R.drawable.ic_bell, INFO, INFO_SOFT);
+        settingsNavigation.action(commonSettings, "subscription", "订阅显示与提醒", "额度布局与到期通知",
+            R.drawable.ic_link, MINT, ACCENT_SOFT, this::showSubscriptionSettings);
+        LinearLayout privateNodesPage = settingsNavigation.page(commonSettings, "private-nodes", "私人节点", "为指定应用选用自己的节点",
+            R.drawable.ic_server, AMBER, AMBER_SOFT);
         buildPrivateNodesSettings(privateNodesPage);
-        settingsNavigation.action(commonSettings, "appearance", "外观", "桌面图标", this::showAppearance);
+        settingsNavigation.action(commonSettings, "appearance", "外观", "深浅色与桌面图标",
+            R.drawable.ic_palette, INFO, INFO_SOFT, this::showAppearance);
         LinearLayout connectionSettings = settingsNavigation.group("连接");
-        settingsNavigation.action(connectionSettings, "protection", "应用防泄漏保护 · 开发中", "指定应用使用代理，断线时暂停联网", () -> startActivity(new Intent(this, ProtectionActivity.class)));
-        LinearLayout servicePage = settingsNavigation.page(connectionSettings, "connection", "连接与启动", "开机自启与热点共享");
-        settingsNavigation.action(connectionSettings, "tun-settings", "TUN 高级设置", "调整协议栈和 MTU，排查连接兼容性", this::openTunSettings);
-        LinearLayout webRtcPage = settingsNavigation.page(connectionSettings, "webrtc", "WebRTC 管理", "按应用限制点对点连接");
-        LinearLayout keepAlivePage = settingsNavigation.page(connectionSettings, "keepalive", "后台连接保活", "改善后台长连接恢复");
+        settingsNavigation.action(connectionSettings, "protection", "应用防泄漏保护 · 开发中", "指定应用使用代理，断线时暂停联网",
+            R.drawable.ic_shield, AMBER, AMBER_SOFT, () -> startActivity(new Intent(this, ProtectionActivity.class)));
+        LinearLayout servicePage = settingsNavigation.page(connectionSettings, "connection", "连接与启动", "开机自启与热点共享",
+            R.drawable.ic_tune, MINT, ACCENT_SOFT);
+        settingsNavigation.action(connectionSettings, "tun-settings", "TUN 高级设置", "调整协议栈和 MTU，排查连接兼容性",
+            R.drawable.ic_speed, INFO, INFO_SOFT, this::openTunSettings);
+        LinearLayout webRtcPage = settingsNavigation.page(connectionSettings, "webrtc", "WebRTC 管理", "按应用限制点对点连接",
+            R.drawable.ic_webrtc, RED, RED_SOFT);
+        LinearLayout keepAlivePage = settingsNavigation.page(connectionSettings, "keepalive", "后台连接保活", "改善后台长连接恢复",
+            R.drawable.ic_refresh, MINT, ACCENT_SOFT);
         settingsNavigation.page(connectionSettings, "background-guide", "后台连接恢复指南", "返回后连接中、消息刷新慢",
+            R.drawable.ic_info, MUTED, SURFACE_ALT,
             page -> new BackgroundConnectionGuide(this, page, this::showMessage,
                 () -> settingsNavigation.show("keepalive"), () -> runDiagnostics(null)));
         LinearLayout networkSettings = settingsNavigation.group("DNS 与规则集");
-        settingsNavigation.action(networkSettings, "proxy-dns", "DNS 查询出口", "为当前配置选择 DNS 查询使用的出口", this::openProxyDns);
-        settingsNavigation.action(networkSettings, "dns-settings", "DNS 高级设置", "解析器、域名解析策略与 hosts", this::openDnsSettings);
-        settingsNavigation.action(networkSettings, "providers", "规则集与节点提供者", "查看和更新当前配置的提供者", this::openProviders);
+        settingsNavigation.action(networkSettings, "proxy-dns", "DNS 查询出口", "为当前配置选择 DNS 查询使用的出口",
+            R.drawable.ic_dns, INFO, INFO_SOFT, this::openProxyDns);
+        settingsNavigation.action(networkSettings, "dns-settings", "DNS 高级设置", "解析器、域名解析策略与 hosts",
+            R.drawable.ic_dns, MINT, ACCENT_SOFT, this::openDnsSettings);
+        settingsNavigation.action(networkSettings, "providers", "规则集与节点提供者", "查看和更新当前配置的提供者",
+            R.drawable.ic_nodes, AMBER, AMBER_SOFT, this::openProviders);
         LinearLayout managementSettings = settingsNavigation.group("管理");
-        LinearLayout experimentalPage = settingsNavigation.page(managementSettings, "experimental", "开发中功能", "默认关闭 · 开启后尝鲜");
+        LinearLayout experimentalPage = settingsNavigation.page(managementSettings, "experimental", "开发中功能", "默认关闭 · 开启后尝鲜",
+            R.drawable.ic_flask, AMBER, AMBER_SOFT);
+        LinearLayout expCard = card(experimentalPage, 0);
         experimentalSwitch = new Switch(this);
         experimentalSwitch.setText("开启开发中功能");
-        experimentalSwitch.setTextSize(16);
-        experimentalSwitch.setTextColor(TEXT);
-        experimentalSwitch.setMinHeight(dp(48));
+        ui.styleSwitch(experimentalSwitch);
         experimentalSwitch.setChecked(ExperimentalFeatures.enabled(this));
         experimentalSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (updatingSwitch || checked == ExperimentalFeatures.enabled(this)) return;
@@ -449,22 +449,16 @@ public final class MainActivity extends ThemedActivity {
                 });
             }
         });
-        add(experimentalPage, experimentalSwitch, 0);
-        add(experimentalPage, label("开启后可设置「应用防泄漏保护」和「绕过 TUN」。", 13, MUTED, false), 12);
-        add(experimentalPage, label("关闭会清除应用防泄漏保护、域名查询保护和绕过 TUN 设置。应用恢复按普通分流联网，TUN 可能短暂重连。", 13, MUTED, false), 12);
-        settingsNavigation.page(managementSettings, "backup", "备份与恢复", "配置、订阅与分流规则", this::buildBackupSettings);
-        LinearLayout service = card(servicePage, 0);
+        add(expCard, experimentalSwitch, 0);
+        add(expCard, label("开启后可设置「应用防泄漏保护」和「绕过 TUN」。", 13, MUTED, false), 10);
+        add(expCard, label("关闭会清除应用防泄漏保护、域名查询保护和绕过 TUN 设置。应用恢复按普通分流联网，TUN 可能短暂重连。", 13, MUTED, false), 10);
+        settingsNavigation.page(managementSettings, "backup", "备份与恢复", "配置、订阅与分流规则",
+            R.drawable.ic_backup, INFO, INFO_SOFT, this::buildBackupSettings);
 
+        LinearLayout service = card(servicePage, 0);
         bootSwitch = new Switch(this);
         bootSwitch.setText("开机自动启动");
-        bootSwitch.setTextColor(TEXT);
-        bootSwitch.setTextSize(16);
-        bootSwitch.setMinHeight(dp(48));
-        bootSwitch.setButtonTintList(ColorStateList.valueOf(MINT));
-        bootSwitch.setThumbTintList(new ColorStateList(new int[][] {{android.R.attr.state_checked}, {}},
-            new int[] {MINT, MUTED}));
-        bootSwitch.setTrackTintList(new ColorStateList(new int[][] {{android.R.attr.state_checked}, {}},
-            new int[] {AppUi.tone(0xff325f54, 0xff9dcbbb), BORDER}));
+        ui.styleSwitch(bootSwitch);
         bootSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (updatingSwitch) return;
             mutate(checked ? "已开启开机自启。" : "已关闭开机自启。", () -> {
@@ -474,14 +468,11 @@ public final class MainActivity extends ThemedActivity {
         });
         add(service, bootSwitch, 0);
         add(service, label("手机启动后自动连接，需先导入有效配置。", 12, MUTED, false), 6);
+
         LinearLayout hotspot = card(servicePage, 14);
         hotspotSwitch = new Switch(this);
         hotspotSwitch.setText("个人热点共享代理");
-        hotspotSwitch.setTextColor(TEXT);
-        hotspotSwitch.setTextSize(16);
-        hotspotSwitch.setMinHeight(dp(48));
-        hotspotSwitch.setThumbTintList(bootSwitch.getThumbTintList());
-        hotspotSwitch.setTrackTintList(bootSwitch.getTrackTintList());
+        ui.styleSwitch(hotspotSwitch);
         hotspotSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (updatingSwitch) return;
             mutate(checked ? "已开启热点共享代理，请重新开启系统热点；若下方提示需重启手机，请重启后使用。" : "已关闭热点共享代理。", () -> {
@@ -492,20 +483,21 @@ public final class MainActivity extends ThemedActivity {
         add(hotspot, hotspotSwitch, 0);
         hotspotSummary = label("", 12, MUTED, false);
         add(hotspot, hotspotSummary, 6);
+
         LinearLayout notificationControls = card(notificationPage, 0);
         notificationButton = button("开启通知栏控制", false);
         notificationButton.setOnClickListener(view -> toggleNotificationControl());
         add(notificationControls, notificationButton, 0);
         add(notificationControls, label("显示连接与网速，点模式或节点名即可切换。", 13, MUTED, false), 10);
         LinearLayout notificationPosition = card(notificationPage, 14);
-        add(notificationPosition, label("通知显示位置", 17, TEXT, true), 0);
+        add(notificationPosition, label("通知显示位置", 16, TEXT, true), 0);
         add(notificationPosition, label("默认以较高优先级静音常驻。亮屏时约每分钟刷新一次排序时间。切换模式或节点会及时显示，排列顺序由系统决定。", 13, MUTED, false), 8);
         Button notificationSettings = button("系统通知设置", false);
         notificationSettings.setOnClickListener(view -> openControlNotificationSettings());
         add(notificationPosition, notificationSettings, 12);
         add(notificationPosition, label("已手动调整的通知设置会保留。若手机提供置顶或重要显示选项，可在这里开启。", 12, MUTED, false), 8);
         LinearLayout notificationPermissions = card(notificationPage, 14);
-        add(notificationPermissions, label("快捷控制与后台权限", 17, TEXT, true), 0);
+        add(notificationPermissions, label("快捷控制与后台权限", 16, TEXT, true), 0);
         backgroundPermissionButton = button("后台运行设置", false);
         backgroundPermissionButton.setOnClickListener(view -> showBackgroundRunHelp());
         add(notificationPermissions, backgroundPermissionButton, 12);
@@ -523,18 +515,14 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout webRtc = card(webRtcPage, 0);
         webRtcSwitch = new Switch(this);
         webRtcSwitch.setText("限制 WebRTC 连接");
-        webRtcSwitch.setTextColor(TEXT);
-        webRtcSwitch.setTextSize(16);
-        webRtcSwitch.setMinHeight(dp(48));
-        webRtcSwitch.setThumbTintList(bootSwitch.getThumbTintList());
-        webRtcSwitch.setTrackTintList(bootSwitch.getTrackTintList());
+        ui.styleSwitch(webRtcSwitch);
         webRtcSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!updatingSwitch) saveWebRtc(checked);
         });
         add(webRtc, webRtcSwitch, 0);
         webRtcSummary = label("", 13, MINT, false);
         add(webRtc, webRtcSummary, 8);
-        webRtcRulesButton = button("应用规则  ›", false);
+        webRtcRulesButton = button("应用规则", false);
         webRtcRulesButton.setOnClickListener(view -> {
             if (InstalledAppsAccess.needsRequest(this)) {
                 requestPermissions(new String[] {InstalledAppsAccess.RUNTIME_PERMISSION}, REQUEST_WEBRTC_APP_LIST);
@@ -552,14 +540,10 @@ public final class MainActivity extends ThemedActivity {
             12, MUTED, false), 8);
 
         LinearLayout keepAlive = card(keepAlivePage, 0);
-        add(keepAlive, label("后台连接保活", 17, TEXT, true), 0);
+        add(keepAlive, label("后台连接保活", 16, TEXT, true), 0);
         keepAliveSwitch = new Switch(this);
         keepAliveSwitch.setText("启用连接保活");
-        keepAliveSwitch.setTextColor(TEXT);
-        keepAliveSwitch.setTextSize(16);
-        keepAliveSwitch.setMinHeight(dp(48));
-        keepAliveSwitch.setThumbTintList(bootSwitch.getThumbTintList());
-        keepAliveSwitch.setTrackTintList(bootSwitch.getTrackTintList());
+        ui.styleSwitch(keepAliveSwitch);
         keepAliveSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (!updatingSwitch) saveKeepAlive(checked ? selectedKeepAliveLevel() : TcpKeepAlive.Mode.OFF);
         });
@@ -567,7 +551,7 @@ public final class MainActivity extends ThemedActivity {
         add(keepAlive, label("识别后台 TCP 长连接的失效状态，改善应用返回前台后的连接恢复。", 13, MUTED, false), 6);
         LinearLayout keepAliveExample = column();
         keepAliveExample.setPadding(dp(12), dp(12), dp(12), dp(12));
-        keepAliveExample.setBackground(shape(AppUi.tone(0xff102b28, 0xffe6f4ee), 12, false));
+        keepAliveExample.setBackground(ui.surface(ACCENT_SOFT, 14));
         add(keepAliveExample, label("使用示例", 12, MINT, true), 0);
         add(keepAliveExample, label("例如：Telegram 在后台停留后，返回时长时间“连接中”、消息刷新延迟。请先检查 Telegram 自身的自启动与后台省电限制；仍有失效连接时，再尝试均衡保活。", 13, TEXT, false), 6);
         add(keepAlive, keepAliveExample, 12);
@@ -581,14 +565,17 @@ public final class MainActivity extends ThemedActivity {
         keepAliveSummary = label("", 12, MUTED, false);
         add(keepAlive, keepAliveSummary, 8);
         keepAliveApplyButton = button("重连 TUN 使设置生效", false);
-        keepAliveApplyButton.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("重连以应用保活设置")
-            .setMessage("将短暂断开当前连接，并尝试恢复原来的节点选择。下载、通话等可能受到影响。")
-            .setNegativeButton("稍后", null).setPositiveButton("立即重连", (dialog, which) ->
-                mutate("保活设置已应用。", true, TcpKeepAlive::reconnect)).show());
+        keepAliveApplyButton.setOnClickListener(view -> {
+            AlertDialog confirm = new AlertDialog.Builder(this).setTitle("重连以应用保活设置")
+                .setMessage("将短暂断开当前连接，并尝试恢复原来的节点选择。下载、通话等可能受到影响。")
+                .setNegativeButton("稍后", null).setPositiveButton("立即重连", (dialog, which) ->
+                    mutate("保活设置已应用。", true, TcpKeepAlive::reconnect)).show();
+            BottomSheetHelper.styleAlert(confirm);
+        });
         add(keepAlive, keepAliveApplyButton, 10);
 
         LinearLayout moduleCard = card(modulePage, 0);
-        add(moduleCard, label("内置模块", 17, TEXT, true), 0);
+        add(moduleCard, label("内置模块", 16, TEXT, true), 0);
         moduleSummary = label("", 13, MUTED, false);
         add(moduleCard, moduleSummary, 8);
         moduleNotesButton = button("查看模块更新内容", false);
@@ -596,19 +583,25 @@ public final class MainActivity extends ThemedActivity {
         add(moduleCard, moduleNotesButton, 12);
         installButton = button("安装内置模块", true);
         installButton.setOnClickListener(view -> confirmInstall());
-        add(moduleCard, installButton, 18);
+        add(moduleCard, installButton, 14);
         exportButton = button("导出模块安装包", false);
         exportButton.setOnClickListener(view -> exportModule());
         add(moduleCard, exportButton, 10);
 
         aboutPage = page(content, 3);
         updateLauncherIcon();
-        messageText = label("", 12, AMBER, false);
-        messageText.setPadding(dp(18), dp(12), dp(18), dp(12));
-        messageText.setBackgroundColor(AppUi.tone(0xff302b22, 0xfffff0d6));
+
+        messageText = label("", 13, TEXT, false);
+        messageText.setPadding(dp(16), dp(12), dp(16), dp(12));
+        messageText.setBackground(ui.outlined(SURFACE_ELEVATED, 14, AMBER, dp(1)));
+        messageText.setElevation(dp(4));
         messageText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        messageText.setVisibility(View.GONE);
         messageText.setOnClickListener(view -> { main.removeCallbacks(dismissMessage); dismissMessage.run(); });
-        root.addView(messageText);
+        FrameLayout.LayoutParams toastParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        toastParams.setMargins(dp(16), 0, dp(16), dp(12));
+        content.addView(messageText, toastParams);
+
         addNavigation(root);
         try { bundledModule = BundledModule.info(this); }
         catch (IOException error) { showMessage("无法读取内置模块信息，现有模块仍可继续运行。"); }
@@ -631,7 +624,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void buildBackupSettings(LinearLayout backupPage) {
         LinearLayout backups = card(backupPage, 0);
-        add(backups, label("备份与恢复", 17, TEXT, true), 0);
+        add(backups, label("备份与恢复", 16, TEXT, true), 0);
         add(backups, label("备份配置、订阅、应用分流、自定义分流、分类、节点收藏及偏好。支持密码加密，恢复前可预览。", 13, MUTED, false), 8);
         backupExportButton = button("导出备份", false);
         backupExportButton.setOnClickListener(view -> showBackupExport());
@@ -646,92 +639,42 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void buildAbout(LinearLayout information) {
-        header(information, "关于", "软件信息与项目动态");
-        LinearLayout identity = card(information, 22);
-        LinearLayout identityRow = new LinearLayout(this);
-        identityRow.setGravity(Gravity.CENTER_VERTICAL);
-        aboutLogo = new ImageView(this);
-        aboutLogo.setBackground(shape(CARD, 16, false));
-        aboutLogo.setClipToOutline(true);
-        aboutLogo.setContentDescription("MinClash 图标");
-        identityRow.addView(aboutLogo, new LinearLayout.LayoutParams(dp(52), dp(52)));
-        updateLauncherIcon();
-        LinearLayout identityText = column();
-        add(identityText, label("MinClash", 23, TEXT, true), 0);
-        add(identityText, label("版本 " + appVersion() + " · Android Root TUN", 12, MUTED, false), 5);
-        LinearLayout.LayoutParams identityTextParams = new LinearLayout.LayoutParams(0, -2, 1);
-        identityTextParams.leftMargin = dp(14);
-        identityRow.addView(identityText, identityTextParams);
-        add(identity, identityRow, 0);
-        LinearLayout appUpdates = card(information, 14);
-        GradientDrawable updateBackground = new GradientDrawable();
-        updateBackground.setColor(AppUi.tone(0xff182c3a, 0xffe8f2fa));
-        updateBackground.setCornerRadius(dp(20));
-        updateBackground.setStroke(dp(1), AppUi.tone(0xff3b7088, 0xffa6c8db));
-        appUpdates.setBackground(updateBackground);
-        add(appUpdates, label("应用更新", 18, TEXT, true), 0);
-        add(appUpdates, label("检查新版本，在 App 内下载并安装。", 12, MUTED, false), 7);
-        checkAppUpdateButton = button("检查更新", true);
-        checkAppUpdateButton.setOnClickListener(view -> {
-            if (UpdateInstallReceiver.installing) return;
-            String version = appVersion();
-            if (background.updateCheck.start(BackgroundWork.DOWNLOADS, () -> AppUpdate.check(version))) {
-                showMessage("正在检查 App 更新…");
-                render();
-            }
-        });
-        add(appUpdates, checkAppUpdateButton, 12);
-
-        LinearLayout channelCard = card(information, 14);
-        GradientDrawable channelBackground = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[] {AppUi.tone(0xff183c36, 0xffdff4e9), AppUi.tone(0xff152b30, 0xffe9f5f7)});
-        channelBackground.setCornerRadius(dp(20));
-        channelBackground.setStroke(dp(1), AppUi.tone(0xff4f9c88, 0xff94cbb9));
-        channelCard.setBackground(channelBackground);
-        add(channelCard, label("项目频道", 12, MINT, true), 0);
-        add(channelCard, label("Telegram · @mbazhuan", 21, TEXT, true), 10);
-        add(channelCard, label("关注版本发布与项目动态", 13, MUTED, false), 7);
-        Button channel = button("打开 Telegram 频道  ↗", true);
-        channel.setOnClickListener(view -> openLink("https://t.me/mbazhuan"));
-        add(channelCard, channel, 16);
-
-        LinearLayout links = card(information, 14);
-        add(links, label("开源项目", 17, TEXT, true), 0);
-        add(links, label("givsk983 / MinClash · 源码与问题反馈", 12, MUTED, false), 8);
-        Button repository = button("GitHub 仓库  ↗", false);
-        repository.setOnClickListener(view -> openLink("https://github.com/givsk983/MinClash"));
-        add(links, repository, 12);
-
-        LinearLayout software = card(information, 14);
-        add(software, label("软件信息", 17, TEXT, true), 0);
-        add(software, label("代理内核    Mihomo v1.19.33\n运行环境    Android 9+ · ARM64\nRoot 支持   KernelSU / Magisk", 13, MUTED, false), 12);
-
-        LinearLayout diagnostics = card(information, 14);
-        add(diagnostics, label("诊断工具", 17, TEXT, true), 0);
-        add(diagnostics, label("检查 TUN 路由、代理出口与 HTTPS。分享版只包含必要的版本、探测结果和固定故障码。",
-            13, MUTED, false), 8);
-        refreshButton = button("检测环境", false);
-        refreshButton.setOnClickListener(view -> refresh());
-        logsButton = button("内核日志", false);
-        logsButton.setOnClickListener(view -> execute("", () -> Module.run(Module.Command.LOGS, null)));
-        buttonRow(diagnostics, refreshButton, logsButton, 14);
-        diagnosticsButton = button("生成诊断报告", false);
-        diagnosticsButton.setOnClickListener(view -> {
-            if (background.diagnostics.running()) {
-                if (background.diagnostics.cancel()) showMessage("已取消诊断。");
-            } else runDiagnostics(null);
-        });
-        add(diagnostics, diagnosticsButton, 14);
-        repairDnsButton = button("修复本机 DNS 配置", false);
-        repairDnsButton.setOnClickListener(view -> new AlertDialog.Builder(this)
-            .setTitle("修复本机 DNS 配置")
-            .setMessage("如果配置的 DNS 上游全部指向本机，将改用直连的公共加密 DNS。订阅、节点和分流规则会保留，运行中的 TUN 会短暂重连。")
-            .setNegativeButton("取消", null).setPositiveButton("修复", (dialog, which) ->
-                mutate("DNS 配置已修复。", true, () -> {
-                    if (!new RoutingStore(this).repairDns()) throw new IOException("当前配置没有需要修复的纯本机 DNS 上游。");
-                    return Module.status();
-                })).show());
-        add(diagnostics, repairDnsButton, 10);
+        AboutTabView about = new AboutTabView(this, information, appVersion(), LauncherIcon.current(this).drawable,
+            new AboutTabView.Callbacks() {
+                @Override public void onCheckAppUpdate() {
+                    if (UpdateInstallReceiver.installing) return;
+                    String version = appVersion();
+                    if (background.updateCheck.start(BackgroundWork.DOWNLOADS, () -> AppUpdate.check(version))) {
+                        showMessage("正在检查 App 更新…");
+                        render();
+                    }
+                }
+                @Override public void onOpenLink(String url) { openLink(url); }
+                @Override public void onRefreshEnvironment() { refresh(); }
+                @Override public void onOpenLogs() { execute("", () -> Module.run(Module.Command.LOGS, null)); }
+                @Override public void onRunDiagnostics() {
+                    if (background.diagnostics.running()) {
+                        if (background.diagnostics.cancel()) showMessage("已取消诊断。");
+                    } else runDiagnostics(null);
+                }
+                @Override public void onRepairDns() {
+                    AlertDialog confirm = new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("修复本机 DNS 配置")
+                        .setMessage("如果配置的 DNS 上游全部指向本机，将改用直连的公共加密 DNS。订阅、节点和分流规则会保留，运行中的 TUN 会短暂重连。")
+                        .setNegativeButton("取消", null).setPositiveButton("修复", (dialog, which) ->
+                            mutate("DNS 配置已修复。", true, () -> {
+                                if (!new RoutingStore(MainActivity.this).repairDns()) throw new IOException("当前配置没有需要修复的纯本机 DNS 上游。");
+                                return Module.status();
+                            })).show();
+                    BottomSheetHelper.styleAlert(confirm);
+                }
+            });
+        aboutLogo = about.aboutLogo;
+        checkAppUpdateButton = about.checkAppUpdateButton;
+        refreshButton = about.refreshButton;
+        logsButton = about.logsButton;
+        diagnosticsButton = about.diagnosticsButton;
+        repairDnsButton = about.repairDnsButton;
         renderAbout();
     }
 
@@ -756,7 +699,7 @@ public final class MainActivity extends ThemedActivity {
             if (isActive()) fastStatusUntil = SystemClock.elapsedRealtime() + 8000;
             ProxyNotificationService.connectionChanged(this);
             resetNetworkChecks();
-            scheduleLatency(1000);
+            scheduleLatency(300);
             requestStatusRefresh();
         });
         confirmNextLatency = true;
@@ -768,7 +711,39 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private boolean notificationEnabled() {
-        return ProxyNotificationService.enabled(this);
+        return cachedNotificationEnabled;
+    }
+
+    private void refreshNotificationPreference() {
+        Context appContext = getApplicationContext();
+        worker.execute(() -> {
+            boolean enabled = ProxyNotificationService.enabled(appContext);
+            main.post(() -> {
+                if (isDestroyed()) return;
+                if (cachedNotificationEnabled != enabled) {
+                    cachedNotificationEnabled = enabled;
+                    render();
+                }
+            });
+        });
+    }
+
+    private void sweepStaleCacheFiles() {
+        Context appContext = getApplicationContext();
+        worker.execute(() -> {
+            java.io.File cache = appContext.getCacheDir();
+            java.io.File[] files = cache == null ? null : cache.listFiles();
+            if (files == null) return;
+            long cutoff = System.currentTimeMillis() - 10 * 60_000L;
+            for (java.io.File file : files) {
+                String name = file.getName();
+                if (((name.startsWith("minclash-module-") && name.endsWith(".zip"))
+                    || (name.startsWith("minclash-update-") && name.endsWith(".apk")))
+                    && file.lastModified() < cutoff) {
+                    file.delete();
+                }
+            }
+        });
     }
 
     private void toggleNotificationControl() {
@@ -777,6 +752,7 @@ public final class MainActivity extends ThemedActivity {
                 showMessage("无法保存通知设置，请重试。");
                 return;
             }
+            cachedNotificationEnabled = false;
             ProxyNotificationService.sync(this, false);
             render();
         } else if (Build.VERSION.SDK_INT >= 33
@@ -797,6 +773,7 @@ public final class MainActivity extends ThemedActivity {
             showMessage("无法保存通知设置，请重试。");
             return;
         }
+        cachedNotificationEnabled = true;
         render();
         if (!Settings.canDrawOverlays(this)) showOverlayPermissionHelp(true);
     }
@@ -876,7 +853,8 @@ public final class MainActivity extends ThemedActivity {
                 }
             });
         }
-        dialog.show();
+        AlertDialog shown = dialog.show();
+        BottomSheetHelper.styleAlert(shown);
     }
 
     private void showBackgroundRunHelp() {
@@ -895,7 +873,8 @@ public final class MainActivity extends ThemedActivity {
         } else {
             help.setPositiveButton("应用信息", (dialog, which) -> openBackgroundSettings(false));
         }
-        help.show();
+        AlertDialog shown = help.show();
+        BottomSheetHelper.styleAlert(shown);
     }
 
     private void openBackgroundSettings(boolean autostart) {
@@ -951,7 +930,15 @@ public final class MainActivity extends ThemedActivity {
             worker.execute(this::refreshSubscriptionCatalog);
         }
         background.observe(main::post, this::deliverBackgroundResults);
+        if (UpdateInstallReceiver.installing) {
+            try {
+                if (getPackageManager().getPackageInstaller().getMySessions().isEmpty()) {
+                    UpdateInstallReceiver.installing = false;
+                }
+            } catch (RuntimeException ignored) { }
+        }
         UpdateInstallReceiver.listen(this::onUpdateInstallResult);
+        refreshNotificationPreference();
         if (appPreferences().getBoolean("connected", false)) requestStatusRefresh();
         render();
         Intent intent = getIntent();
@@ -986,66 +973,28 @@ public final class MainActivity extends ThemedActivity {
         if (backgroundDialog != null) backgroundDialog.dismiss();
         if (!isChangingConfigurations()) background.diagnostics.cancel();
         background.stopObserving();
-        main.removeCallbacks(poll);
-        main.removeCallbacks(pollLatency);
-        main.removeCallbacks(dismissMessage);
+        main.removeCallbacksAndMessages(null);
         routingIcons.close();
         networkWorker.shutdownNow();
         super.onDestroy();
     }
 
     private void addConnectionCard(LinearLayout overview) {
-        LinearLayout dashboard = column();
-        connectionCard = dashboard;
-        dashboard.setPadding(dp(16), dp(14), dp(16), dp(14));
-        GradientDrawable connected = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[] {AppUi.tone(0xff203a35, 0xffe2f3ec), CARD});
-        connected.setCornerRadius(dp(20));
-        connected.setStroke(dp(1), AppUi.tone(0xff386057, 0xffc2ded1));
-        StateListDrawable surface = new StateListDrawable();
-        surface.addState(new int[] {android.R.attr.state_activated}, connected);
-        surface.addState(new int[] {}, shape(CARD, 20, true));
-        dashboard.setBackground(surface);
-
-        LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        connectionDot = shape(MUTED, 8, false);
-        connectionDot.setBounds(0, 0, dp(8), dp(8));
-        stateText = label("准备连接", 21, TEXT, true);
-        stateText.setCompoundDrawablesRelative(connectionDot, null, null, null);
-        stateText.setCompoundDrawablePadding(dp(8));
-        stateText.setAccessibilityHeading(true);
-        stateText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        heading.addView(stateText, new LinearLayout.LayoutParams(0, -2, 1));
-
-        toggle = button("检测环境", true);
-        toggle.setTextSize(13);
-        toggle.setMinHeight(dp(48));
-        toggle.setOnClickListener(view -> toggleTun());
-        var configuration = getResources().getConfiguration();
-        boolean stack = configuration.screenWidthDp < 360 || configuration.fontScale >= 1.3f;
-        if (!stack) {
-            LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);
-            action.setMarginStart(dp(8));
-            heading.addView(toggle, action);
-        }
-        add(dashboard, heading, 0);
-        detailText = label("先检测环境，再导入你的配置。", 13, MUTED, false);
-        add(dashboard, detailText, 6);
-        if (stack) add(dashboard, toggle, 12);
-        add(overview, dashboard, 10);
+        connectionHeroCard = new ConnectionHeroCard(this, this::toggleTun);
+        add(overview, connectionHeroCard, 6);
     }
 
     private void toggleTun() {
         if (status == null) { refresh(); return; }
         if (!status.installed()) { selectPage(2); return; }
         boolean stop = isActive();
+        Context appContext = getApplicationContext();
         mutate("", true, () -> {
             Module.Status current = Module.status();
             if (stop != current.active()) return current;
             if (!stop) {
-                if (RoutingMutations.recoverPending(this)) refreshSubscriptionCatalog();
-                ExperimentalFeatures.reconcile(this, Module.status());
+                if (RoutingMutations.recoverPending(appContext)) refreshSubscriptionCatalog();
+                ExperimentalFeatures.reconcile(appContext, Module.status());
             }
             Module.run(stop ? Module.Command.STOP : Module.Command.START, null);
             if (stop) refreshSubscriptionCatalog();
@@ -1054,48 +1003,11 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void addNetworkCheckCard(LinearLayout overview) {
-        LinearLayout checks = column();
-        checks.setBackground(new AppUi(this).overviewCardSurface());
-        checks.setPadding(dp(14), 0, dp(14), dp(12));
-
-        LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label("连接延迟 ›", 15, TEXT, true);
-        title.setAccessibilityHeading(true);
-        title.setContentDescription("连接延迟，打开封锁测试");
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setMinHeight(dp(48));
-        title.setFocusable(true);
-        title.setOnClickListener(view -> startActivity(new Intent(this, ServiceCheckActivity.class)));
-        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        networkCheckAction = label("重新测试 ›", 12, MUTED, false);
-        networkCheckAction.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        networkCheckAction.setMinHeight(dp(48));
-        networkCheckAction.setPaddingRelative(dp(8), 0, 0, 0);
-        networkCheckAction.setFocusable(true);
-        networkCheckAction.setOnClickListener(view -> checkNetwork(true));
-        heading.addView(networkCheckAction);
-        add(checks, heading, 0);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setBaselineAligned(false);
-        for (NetworkCheck target : new NetworkCheck[] {NetworkCheck.GOOGLE, NetworkCheck.CLOUDFLARE, NetworkCheck.BAIDU}) {
-            LinearLayout site = column();
-            TextView name = label(target == NetworkCheck.BAIDU ? "百度 · 直连" : target.label, 12, MUTED, false);
-            name.setIncludeFontPadding(true);
-            add(site, name, 0);
-            TextView result = label("—", 15, MUTED, true);
-            result.setFontFeatureSettings("tnum");
-            add(site, result, 3);
-            row.addView(site, new LinearLayout.LayoutParams(0, -2, 1));
-            networkResults[target.ordinal()] = result;
-        }
-        add(checks, row, 2);
-        networkWarning = label("", 12, AMBER, false);
-        networkWarning.setVisibility(View.GONE);
-        networkWarning.setOnClickListener(view -> selectPage(3));
-        add(checks, networkWarning, 8);
-        add(overview, checks, 16);
+        networkCheckCard = new NetworkCheckCard(this,
+            () -> startActivity(new Intent(this, ServiceCheckActivity.class)),
+            () -> checkNetwork(true),
+            () -> selectPage(3));
+        add(overview, networkCheckCard, 12);
     }
 
     private void scheduleLatency(long delay) {
@@ -1112,7 +1024,7 @@ public final class MainActivity extends ThemedActivity {
         if (!hasProxyControl(status)) return;
         main.removeCallbacks(pollLatency);
         int generation = ++networkCheckGeneration;
-        networkChecksPending = networkResults.length;
+        networkChecksPending = NetworkCheck.values().length;
         googleReachable = false;
         cloudflareReachable = false;
         nodeLatencyAvailable = false;
@@ -1120,7 +1032,7 @@ public final class MainActivity extends ThemedActivity {
         if (confirm) confirmNextLatency = false;
         updateNetworkCheckAction();
         for (NetworkCheck target : NetworkCheck.values()) {
-            if (manual || networkResults[target.ordinal()].getText().toString().equals("—")) {
+            if (manual || networkCheckCard.currentText(target).equals("—")) {
                 showNetworkResult(target, "测速中", MUTED);
             }
         }
@@ -1183,16 +1095,15 @@ public final class MainActivity extends ThemedActivity {
         boolean reachable = delay > 0;
         if (target == NetworkCheck.GOOGLE) googleReachable = reachable;
         if (target == NetworkCheck.CLOUDFLARE) cloudflareReachable = reachable;
-        showNetworkResult(target, reachable ? delay + " ms" : delay < 0 ? "—" : "失败",
-            reachable ? TEXT : delay < 0 ? MUTED : AMBER);
+        int color = !reachable ? (delay < 0 ? MUTED : AMBER) : delay < 200 ? MINT : delay < 500 ? AMBER : RED;
+        showNetworkResult(target, reachable ? delay + " ms" : delay < 0 ? "—" : "失败", color);
         if (--networkChecksPending == 0) {
             updateNetworkCheckAction();
             boolean foreignUnavailable = nodeLatencyAvailable && !googleReachable && !cloudflareReachable;
             if (hasProxyControl(status) && foreignUnavailable) {
-                networkWarning.setText("节点的 Google 和 Cloudflare 测速均未通过 · 查看诊断  →");
-                networkWarning.setVisibility(View.VISIBLE);
+                networkCheckCard.showWarning("节点的 Google 和 Cloudflare 测速均未通过 · 点此查看诊断");
             } else {
-                networkWarning.setVisibility(View.GONE);
+                networkCheckCard.showWarning("");
             }
             scheduleLatency(foreignUnavailable ? 30_000 : 60_000);
         }
@@ -1202,31 +1113,27 @@ public final class MainActivity extends ThemedActivity {
         networkCheckGeneration++;
         networkChecksPending = 0;
         confirmNextLatency = true;
-        networkWarning.setVisibility(View.GONE);
+        networkCheckCard.showWarning("");
         for (NetworkCheck target : NetworkCheck.values()) showNetworkResult(target, "—", MUTED);
         updateNetworkCheckAction();
     }
 
     private void updateNetworkCheckAction() {
         boolean available = hasProxyControl(status);
-        networkCheckAction.setEnabled(available && !busy && networkChecksPending == 0);
-        networkCheckAction.setVisibility(available ? View.VISIBLE : View.GONE);
-        String action = networkChecksPending == 0 ? "重新测试 ›" : "测速中";
-        if (!action.contentEquals(networkCheckAction.getText())) networkCheckAction.setText(action);
+        networkCheckCard.updateAction(available && !busy && networkChecksPending == 0, networkChecksPending != 0);
     }
 
     private void showNetworkResult(NetworkCheck target, String value, int color) {
-        TextView result = networkResults[target.ordinal()];
-        result.setText(value);
-        result.setTextColor(color);
+        networkCheckCard.showResult(target, value, color);
     }
 
     private void refresh() {
+        Context appContext = getApplicationContext();
         mutate("", () -> {
             Module.Status current = Module.status();
             try {
-                if (RoutingMutations.recoverPending(this)) current = Module.status();
-                return ExperimentalFeatures.reconcile(this, current);
+                if (RoutingMutations.recoverPending(appContext)) current = Module.status();
+                return ExperimentalFeatures.reconcile(appContext, current);
             }
             catch (Exception error) {
                 main.post(() -> {
@@ -1254,9 +1161,10 @@ public final class MainActivity extends ThemedActivity {
         polling = true;
         boolean fastRefresh = SystemClock.elapsedRealtime() < fastStatusUntil;
         boolean overview = selectedPage == 0;
+        Context appContext = getApplicationContext();
         worker.execute(() -> {
             try {
-                Module.Status updated = fastRefresh ? Module.status() : RuntimeStatusCache.read(this);
+                Module.Status updated = fastRefresh ? Module.status() : RuntimeStatusCache.read(appContext);
                 Controller.Overview summary = overview ? readProxySummary(updated) : null;
                 main.post(() -> {
                     if (isDestroyed()) return;
@@ -1316,16 +1224,17 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void refreshSubscriptionCatalog() {
+        Context appContext = getApplicationContext();
         try {
             record CatalogView(SubscriptionCatalog.Snapshot subscriptions, List<RoutingStore.LocalProfile> locals,
                                RoutingStore.PrivateNodesSettings privateNodes) {}
-            CatalogView loaded = RoutingMutations.run(this, () -> {
-                RoutingMutations.recoverPending(this);
-                RoutingStore routing = new RoutingStore(this);
+            CatalogView loaded = RoutingMutations.run(appContext, () -> {
+                RoutingMutations.recoverPending(appContext);
+                RoutingStore routing = new RoutingStore(appContext);
                 SubscriptionCatalog.Snapshot catalog = subscriptionCatalog.load();
                 return new CatalogView(catalog, routing.localProfileEntries(), routing.privateNodesSettings(catalog.activeAddress()));
             });
-            SubscriptionReminders.reconcile(getApplicationContext(), loaded.subscriptions());
+            SubscriptionReminders.reconcile(appContext, loaded.subscriptions());
             main.post(() -> {
                 if (isDestroyed()) return;
                 subscriptions = loaded.subscriptions();
@@ -1350,7 +1259,7 @@ public final class MainActivity extends ThemedActivity {
     private void showRoutingRecoveryConflict() {
         if (!visible || recoveryConflictShown) return;
         recoveryConflictShown = true;
-        new AlertDialog.Builder(this).setTitle("配置已被其他操作修改")
+        AlertDialog conflict = new AlertDialog.Builder(this).setTitle("配置已被其他操作修改")
             .setMessage("可以结束上次配置变更的恢复，保留手机上的现有配置。App 里的规则可能和模块不同，后续导入或订阅更新将按 App 规则重新生成配置。")
             .setNegativeButton("稍后", null)
             .setPositiveButton("保留现有配置", (dialog, which) ->
@@ -1360,6 +1269,7 @@ public final class MainActivity extends ThemedActivity {
                     return Module.status();
                 }))
             .show();
+        BottomSheetHelper.styleAlert(conflict);
     }
 
     private String appVersion() {
@@ -1379,13 +1289,16 @@ public final class MainActivity extends ThemedActivity {
             showMessage("当前已是最新版本 " + appVersion() + "。");
             return;
         }
-        backgroundDialog = new AlertDialog.Builder(this).setTitle("发现新版 MinClash " + release.version())
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "发现新版 MinClash " + release.version(), "可在 App 内下载并安装"))
             .setMessage(release.notes().isEmpty() ? "下载完成后，由 Android 确认安装。" : release.notes())
-            .setNegativeButton("稍后", (dialog, which) -> dismissBackgroundResult(background.updateCheck))
-            .setPositiveButton("下载并安装", (dialog, which) -> {
+            .setNegativeButton("稍后", (d, which) -> dismissBackgroundResult(background.updateCheck))
+            .setPositiveButton("下载并安装", (d, which) -> {
                 dismissBackgroundResult(background.updateCheck);
                 startAppUpdate(release);
-            }).setOnCancelListener(dialog -> dismissBackgroundResult(background.updateCheck)).show();
+            }).setOnCancelListener(d -> dismissBackgroundResult(background.updateCheck)).show();
+        BottomSheetHelper.styleAlert(dialog);
+        backgroundDialog = dialog;
     }
 
     private void startAppUpdate(AppUpdate.Release release) {
@@ -1442,7 +1355,9 @@ public final class MainActivity extends ThemedActivity {
                 runDiagnostics(failure);
             });
         }
-        backgroundDialog = dialog.show();
+        AlertDialog shown = dialog.show();
+        BottomSheetHelper.styleAlert(shown);
+        backgroundDialog = shown;
         return true;
     }
 
@@ -1498,7 +1413,7 @@ public final class MainActivity extends ThemedActivity {
                     showMessage("请在系统安装界面确认更新。");
                     startActivity(confirmation);
                     return;
-                } catch (android.content.ActivityNotFoundException ignored) { }
+                } catch (android.content.ActivityNotFoundException | SecurityException ignored) { }
             }
             UpdateInstallReceiver.installing = false;
             showMessage("无法打开 Android 安装界面。");
@@ -1522,9 +1437,12 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showModuleReleaseNotes() {
-        trackManagement(new AlertDialog.Builder(this).setTitle("模块更新内容")
+        AlertDialog shown = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "模块更新内容", null))
             .setMessage(moduleReleaseNotes.message(bundledModule, status))
-            .setPositiveButton("关闭", null).show());
+            .setPositiveButton("关闭", null).show();
+        BottomSheetHelper.asBottomSheet(shown);
+        trackManagement(shown);
     }
 
     private void confirmInstall() {
@@ -1534,7 +1452,7 @@ public final class MainActivity extends ThemedActivity {
             ? "将待生效的 " + status.pendingVersion + " 更新为内置模块 " + bundledModule.version()
                 + "。安装完成后，重启一次即可启用新版。"
             : "通过 Root 管理器安装模块，保留已有配置。安装完成后，请手动重启手机使其生效。";
-        trackManagement(new AlertDialog.Builder(this).setTitle(update ? "确认更新模块" : "确认安装模块")
+        AlertDialog shown = new AlertDialog.Builder(this).setTitle(update ? "确认更新模块" : "确认安装模块")
             .setMessage(installExplanation + "\n\n" + moduleReleaseNotes.message(bundledModule, status))
             .setNegativeButton("取消", null).setPositiveButton(update ? "更新" : "安装", (dialog, which) -> {
                 showMessage("正在安装内置模块，请稍候…");
@@ -1555,7 +1473,9 @@ public final class MainActivity extends ThemedActivity {
                     }
                     return after;
                 });
-            }).show());
+            }).show();
+        BottomSheetHelper.styleAlert(shown);
+        trackManagement(shown);
     }
 
     private void exportModule() {
@@ -1573,9 +1493,9 @@ public final class MainActivity extends ThemedActivity {
             promptSubscription();
             return;
         }
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("管理订阅")
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "管理订阅", "点击订阅切换、更新或配置规则"))
             .setNegativeButton("关闭", null).setPositiveButton("添加订阅", (view, which) -> promptSubscription());
-        AppUi ui = new AppUi(this);
         AppUi.Summaries adapter = ui.new Summaries();
         List<AppUi.Summary> rows = new ArrayList<>();
         for (int i = 0; i < entries.size(); i++) {
@@ -1585,10 +1505,15 @@ public final class MainActivity extends ThemedActivity {
             rows.add(new AppUi.Summary(entry.name(), update + "\n" + usage,
                 entry.address().equals(subscriptions.activeAddress()) ? "当前使用" : "", i));
         }
-        adapter.set(rows); dialog.setAdapter(adapter, (view, index) -> {
-            AppUi.Summary row = adapter.getItem(index); if (row != null) showSubscriptionActions(entries.get(row.sourceIndex()));
+        adapter.set(rows);
+        dialog.setAdapter(adapter, (view, index) -> {
+            AppUi.Summary row = adapter.getItem(index);
+            if (row != null) showSubscriptionActions(entries.get(row.sourceIndex()));
         });
-        AlertDialog shown = dialog.show(); trackManagement(shown); ui.styleList(shown);
+        AlertDialog shown = dialog.show();
+        trackManagement(shown);
+        ui.styleList(shown);
+        BottomSheetHelper.asBottomSheet(shown);
     }
 
     private void trackManagement(AlertDialog dialog) {
@@ -1598,6 +1523,7 @@ public final class MainActivity extends ThemedActivity {
     private void trackManagement(AlertDialog dialog, Runnable onDismiss) {
         if (managementDialog != null && managementDialog != dialog) managementDialog.dismiss();
         managementDialog = dialog;
+        trackDialog(dialog);
         dialog.setOnDismissListener(view -> {
             if (managementDialog == dialog) managementDialog = null;
             onDismiss.run();
@@ -1622,7 +1548,7 @@ public final class MainActivity extends ThemedActivity {
         actions.add("重命名");
         actions.add("流量与有效期");
         if (!active) actions.add("删除");
-        trackManagement(new AlertDialog.Builder(this).setTitle(entry.name())
+        AlertDialog actionsDialog = new AlertDialog.Builder(this).setTitle(entry.name())
             .setItems(actions.toArray(new String[0]), (dialog, index) -> {
                 String action = actions.get(index);
                 switch (action) {
@@ -1631,12 +1557,18 @@ public final class MainActivity extends ThemedActivity {
                     case "应用分流" -> openAppRouting(target);
                     case "流量与有效期" -> showUsage(entry);
                     case "重命名" -> renameSubscription(entry);
-                    case "删除" -> trackManagement(new AlertDialog.Builder(this).setTitle("删除订阅")
-                         .setMessage("删除「" + entry.name() + "」及其私人节点和个人规则？")
-                        .setNegativeButton("取消", null).setPositiveButton("删除", (view, which) -> deleteSubscription(entry)).show());
+                    case "删除" -> {
+                        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除订阅")
+                            .setMessage("删除「" + entry.name() + "」及其私人节点和个人规则？")
+                            .setNegativeButton("取消", null).setPositiveButton("删除", (view, which) -> deleteSubscription(entry)).show();
+                        BottomSheetHelper.styleAlert(confirm);
+                        trackManagement(confirm);
+                    }
                     default -> activateSubscription(entry, !active && !action.equals(download));
                 }
-            }).setNegativeButton("返回", (dialog, which) -> showSubscriptions()).show());
+            }).setNegativeButton("返回", (dialog, which) -> showSubscriptions()).show();
+        trackManagement(actionsDialog);
+        BottomSheetHelper.asBottomSheet(actionsDialog);
     }
 
     private void openPrivateNodes(SubscriptionCatalog.Entry entry, ProfileRulesTarget target) {
@@ -1647,9 +1579,7 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout controls = card(page, 0);
         privateNodesSwitch = new Switch(this);
         privateNodesSwitch.setText("启用私人节点");
-        privateNodesSwitch.setTextColor(TEXT);
-        privateNodesSwitch.setTextSize(16);
-        privateNodesSwitch.setMinHeight(dp(48));
+        ui.styleSwitch(privateNodesSwitch);
         privateNodesSwitch.setOnCheckedChangeListener((view, enabled) -> {
             if (updatingSwitch || busy || subscriptions == null || privateNodesSettings == null
                 || enabled == privateNodesSettings.enabled()) return;
@@ -1677,7 +1607,7 @@ public final class MainActivity extends ThemedActivity {
             13, MUTED, false), 10);
 
         LinearLayout guide = card(page, 14);
-        add(guide, label("怎么让一个应用走私人节点？", 17, TEXT, true), 0);
+        add(guide, label("怎么让一个应用走私人节点？", 16, TEXT, true), 0);
         add(guide, label("节点是你购买的代理。添加后，「私人出口」会把这些节点放在一个列表里，方便你手动选一个。",
             13, MUTED, false), 8);
         add(guide, label("开启开关，再点「编辑当前订阅的私人节点」。粘贴服务商提供的 Mihomo / Clash 节点 YAML，例如配置文件中 proxies 开头的节点列表。",
@@ -1686,7 +1616,7 @@ public final class MainActivity extends ThemedActivity {
             12, MUTED, false);
         example.setTypeface(android.graphics.Typeface.MONOSPACE);
         example.setPadding(dp(12), dp(10), dp(12), dp(10));
-        example.setBackground(shape(BG, 10, true));
+        example.setBackground(ui.outlined(SURFACE_ALT, 12, BORDER, dp(1)));
         add(guide, example, 8);
         add(guide, label("上面只演示格式。请粘贴服务商给你的完整节点内容。", 12, MUTED, false), 6);
         add(guide, label("在「概览」启动 TUN，切到规则模式。打开「代理组与节点 → 私人出口」，选中你想用的节点。",
@@ -1700,9 +1630,8 @@ public final class MainActivity extends ThemedActivity {
     private void showPrivateNodes(PrivateNodesScreen screen) {
         LinearLayout form = column();
         form.setPadding(dp(20), dp(8), dp(20), dp(12));
-        add(form, label(screen.entry().name(), 15, TEXT, true), 0);
         add(form, label("粘贴 Mihomo 节点 YAML。订阅刷新后仍会保留，可在应用分流中选择「私人出口」。清空后保存可移除节点。",
-            13, MUTED, false), 8);
+            13, MUTED, false), 0);
         if (!screen.profile().state().privateNodesEnabled()) {
             add(form, label("保存后，可在「设置 → 私人节点」为当前订阅开启。", 13, MUTED, false), 8);
         }
@@ -1722,10 +1651,12 @@ public final class MainActivity extends ThemedActivity {
         add(form, feedback, 8);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("私人节点").setView(scroll)
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "私人节点", screen.entry().name()))
+            .setView(scroll)
             .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         dialog.show();
+        BottomSheetHelper.asBottomSheet(dialog);
         trackManagement(dialog);
         Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         save.setOnClickListener(view -> {
@@ -1764,8 +1695,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private AlertDialog usageDialog(SubscriptionCatalog.Entry entry, SubscriptionUsage usage, Runnable dismiss) {
-        AppUi ui = new AppUi(this);
-        LinearLayout form = ui.column(); form.setPadding(dp(20), dp(8), dp(20), dp(8));
+        LinearLayout form = ui.column(); form.setPadding(dp(20), dp(6), dp(20), dp(8));
         SubscriptionCard card = new SubscriptionCard(this, null, null, null);
         boolean current = subscriptions != null && entry.address().equals(subscriptions.activeAddress());
         card.bind(entry, usage, appPreferences(), System.currentTimeMillis(), false, current);
@@ -1775,16 +1705,21 @@ public final class MainActivity extends ThemedActivity {
             retry = ui.button(current ? "重试更新订阅" : "重试下载并切换");
             ui.add(form, retry, 10);
         }
-        ui.add(form, ui.label("上传  " + SubscriptionUsage.bytes(usage.upload())
-            + "\n下载  " + SubscriptionUsage.bytes(usage.download()), 14, TEXT, false), 14);
+        TextView transfer = ui.label("上传  " + SubscriptionUsage.bytes(usage.upload())
+            + "\n下载  " + SubscriptionUsage.bytes(usage.download()), 13, TEXT, false);
+        ui.tnum(transfer);
+        ui.add(form, transfer, 14);
         ui.add(form, ui.label(usage.checkedAt() == 0 ? "点击刷新读取服务商用量，不会切换订阅或应用配置。"
-            : "服务商返回的最近一次快照，不是实时流量。缺失字段明确标注；总额 0 不推断是否不限量。", 11, MUTED, false), 12);
+            : "服务商返回的最近一次快照，不是实时流量。缺失字段明确标注；总额 0 不推断是否不限量。", 11, MUTED, false), 10);
         ScrollView scroll = new ScrollView(this); scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("流量与有效期").setView(scroll)
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "流量与有效期", entry.name()))
+            .setView(scroll)
             .setNegativeButton("关闭", (view, which) -> { if (dismiss != null) dismiss.run(); })
             .setOnCancelListener(view -> { if (dismiss != null) dismiss.run(); })
             .setNeutralButton("显示与提醒", (view, which) -> { if (dismiss != null) dismiss.run(); showSubscriptionSettings(); })
             .setPositiveButton("刷新用量", (view, which) -> { if (dismiss != null) dismiss.run(); refreshUsage(entry); }).show();
+        BottomSheetHelper.asBottomSheet(dialog);
         if (retry != null) retry.setOnClickListener(view -> {
             if (dismiss != null) dismiss.run();
             dialog.dismiss();
@@ -1828,10 +1763,11 @@ public final class MainActivity extends ThemedActivity {
         input.setHint(hint);
         input.setSingleLine(true);
         input.setTextColor(TEXT);
-        input.setHintTextColor(MUTED);
+        input.setHintTextColor(SUBTLE);
         input.setTextSize(14);
-        input.setPadding(dp(14), dp(14), dp(14), dp(14));
-        input.setBackground(shape(BG, 12, true));
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setMinHeight(dp(48));
+        input.setBackground(ui.inputSurface());
         input.setInputType(inputType);
         input.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         return input;
@@ -1840,7 +1776,6 @@ public final class MainActivity extends ThemedActivity {
     private void promptSubscription() {
         EditText nameInput = subscriptionInput("订阅名称（留空自动识别）", InputType.TYPE_CLASS_TEXT);
         EditText input = subscriptionInput("https://", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setMinHeight(dp(50));
         Button paste = button("粘贴", false);
         paste.setContentDescription("粘贴订阅链接");
         paste.setOnClickListener(view -> pasteSubscriptionLink(input));
@@ -1851,15 +1786,17 @@ public final class MainActivity extends ThemedActivity {
         pasteLayout.setMarginStart(dp(8));
         linkRow.addView(paste, pasteLayout);
         LinearLayout content = column();
-        content.setPadding(dp(20), dp(4), dp(20), 0);
-        add(content, linkRow, 0);
+        content.setPadding(dp(20), dp(4), dp(20), dp(4));
+        add(content, label("粘贴机场提供的 HTTPS 格式 Clash / Mihomo 订阅链接。\n" + Subscription.PROXY_HINT, 13, MUTED, false), 0);
+        add(content, linkRow, 12);
         add(content, nameInput, 10);
         boolean canActivate = canPreviewProfile();
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("添加订阅")
-            .setMessage("粘贴机场提供的 HTTPS 格式 Clash / Mihomo 订阅链接。\n" + Subscription.PROXY_HINT)
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "添加订阅", "导入 Clash / Mihomo 订阅"))
             .setView(content).setNegativeButton("取消", null).setPositiveButton(canActivate ? "保存并启用" : "保存", null);
         if (canActivate) builder.setNeutralButton("仅保存", null);
         AlertDialog dialog = builder.show();
+        BottomSheetHelper.asBottomSheet(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> addSubscription(dialog, nameInput, input, canActivate));
         trackManagement(dialog);
         if (canActivate) dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
@@ -1945,8 +1882,10 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout content = column();
         content.setPadding(dp(20), dp(4), dp(20), 0);
         add(content, input, 0);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("重命名订阅")
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "重命名订阅", entry.name()))
             .setView(content).setNegativeButton("取消", null).setPositiveButton("保存", null).show();
+        BottomSheetHelper.asBottomSheet(dialog);
         trackManagement(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String name = input.getText().toString().trim();
@@ -2098,12 +2037,11 @@ public final class MainActivity extends ThemedActivity {
             boolean copied = background.copiedPreviewRules;
             Button copy = button(copied ? "使用新配置自带的规则" : "从当前配置复制个人规则", false);
             copy.setOnClickListener(view -> {
-                try {
-                    RoutingStore.State from = copied ? result.changes().rules() : result.copyFrom();
-                    SubscriptionPreview next = preview.withRules(preview.rules().withApplications(from.applications()).withRules(from.rules()));
-                    background.copiedPreviewRules = !copied;
-                    updateProfilePreview(result, next);
-                } catch (IOException error) { showMessage(error.getMessage()); }
+                RoutingStore.State from = copied ? result.changes().rules() : result.copyFrom();
+                runPreviewEdit(result,
+                    () -> preview.withRules(preview.rules().withApplications(from.applications()).withRules(from.rules())),
+                    () -> background.copiedPreviewRules = !copied,
+                    error -> showMessage(error.getMessage()));
             });
             add(form, copy, result.profileNotice().isEmpty() ? 0 : 8);
             if (copied) add(form, label("已复制 " + preview.rules().applications().size() + " 项应用分流和 "
@@ -2141,10 +2079,11 @@ public final class MainActivity extends ThemedActivity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         AlertDialog shown = new AlertDialog.Builder(this)
-            .setTitle((local ? "本地配置预览 · " : "订阅变更预览 · ") + preview.entry().name())
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, (local ? "本地配置预览" : "订阅变更预览"), preview.entry().name()))
             .setView(scroll).setNegativeButton("取消", (view, which) -> dismissBackgroundResult(background.preview))
             .setPositiveButton("应用配置", null)
             .setOnCancelListener(view -> dismissBackgroundResult(background.preview)).show();
+        BottomSheetHelper.asBottomSheet(shown);
         backgroundDialog = shown;
         Button apply = shown.getButton(AlertDialog.BUTTON_POSITIVE);
         apply.setEnabled(!preview.conflicts() && !preview.proxyDnsConflict() && missingProtection.isEmpty());
@@ -2160,19 +2099,50 @@ public final class MainActivity extends ThemedActivity {
         });
     }
 
+    private boolean previewActive(BackgroundWork.ProfilePreview result) {
+        RetainedTask.Outcome<BackgroundWork.ProfilePreview> outcome = background.preview.outcome();
+        return !isDestroyed() && outcome != null && outcome.value() == result;
+    }
+
+    private void runPreviewEdit(BackgroundWork.ProfilePreview result, java.util.concurrent.Callable<SubscriptionPreview> edit,
+                                Runnable onSuccess, java.util.function.Consumer<IOException> onError) {
+        if (previewEditing || isDestroyed()) return;
+        previewEditing = true;
+        worker.execute(() -> {
+            try {
+                SubscriptionPreview next = edit.call();
+                main.post(() -> {
+                    previewEditing = false;
+                    if (!previewActive(result)) return;
+                    if (onSuccess != null) onSuccess.run();
+                    updateProfilePreview(result, next);
+                });
+            } catch (IOException error) {
+                main.post(() -> {
+                    previewEditing = false;
+                    if (!isDestroyed()) onError.accept(error);
+                });
+            } catch (Exception error) {
+                main.post(() -> previewEditing = false);
+            }
+        });
+    }
+
     private void choosePreviewProxyDns(BackgroundWork.ProfilePreview result, SubscriptionPreview preview) {
         List<String> targets = new ArrayList<>();
         targets.add("");
         targets.addAll(preview.proxyDnsTargets());
         String[] labels = targets.toArray(String[]::new);
         labels[0] = "跟随原配置";
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("DNS 查询出口")
+        AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle("DNS 查询出口")
             .setSingleChoiceItems(labels, targets.indexOf(preview.rules().proxyDnsTarget()), (view, index) -> {
                 view.dismiss();
-                try { updateProfilePreview(result, preview.withRules(preview.rules().withProxyDns(targets.get(index)))); }
-                catch (IOException error) { showMessage(error.getMessage()); }
-            }).setNegativeButton("取消", null).show();
-        new AppUi(this).styleList(dialog);
+                String target = targets.get(index);
+                runPreviewEdit(result, () -> preview.withRules(preview.rules().withProxyDns(target)),
+                    null, error -> showMessage(error.getMessage()));
+            }).setNegativeButton("取消", null).show());
+        ui.styleList(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private void updateProfilePreview(BackgroundWork.ProfilePreview result, SubscriptionPreview edited) {
@@ -2187,9 +2157,11 @@ public final class MainActivity extends ThemedActivity {
             chooseReplacement(result, preview, missing.get(0));
             return;
         }
-        trackManagement(new AlertDialog.Builder(this).setTitle("选择要更换的旧出口")
+        AlertDialog shown = new AlertDialog.Builder(this).setTitle("选择要更换的旧出口")
             .setItems(missing.toArray(new String[0]), (dialog, which) -> chooseReplacement(result, preview, missing.get(which)))
-            .setNegativeButton("返回预览", null).show());
+            .setNegativeButton("返回预览", null).show();
+        BottomSheetHelper.asBottomSheet(shown);
+        trackManagement(shown);
     }
 
     private void chooseReplacement(BackgroundWork.ProfilePreview result, SubscriptionPreview preview, String oldTarget) {
@@ -2199,11 +2171,14 @@ public final class MainActivity extends ThemedActivity {
             case "REJECT" -> "拒绝连接（REJECT）";
             default -> target;
         }).toArray(String[]::new);
-        trackManagement(new AlertDialog.Builder(this).setTitle("「" + oldTarget + "」的替代出口")
+        AlertDialog shown = new AlertDialog.Builder(this).setTitle("「" + oldTarget + "」的替代出口")
             .setItems(names, (dialog, which) -> {
-                try { updateProfilePreview(result, preview.replaceTarget(oldTarget, targets.get(which))); }
-                catch (IOException error) { showMessage(error.getMessage()); }
-            }).setNegativeButton("返回预览", null).show());
+                String target = targets.get(which);
+                runPreviewEdit(result, () -> preview.replaceTarget(oldTarget, target),
+                    null, error -> showMessage(error.getMessage()));
+            }).setNegativeButton("返回预览", null).show();
+        BottomSheetHelper.asBottomSheet(shown);
+        trackManagement(shown);
     }
 
     private void chooseProtectionTarget(BackgroundWork.ProfilePreview result, SubscriptionPreview preview, List<String> missing) {
@@ -2211,28 +2186,49 @@ public final class MainActivity extends ThemedActivity {
             chooseProtectionReplacement(result, preview, missing.get(0));
             return;
         }
-        trackManagement(new AlertDialog.Builder(this).setTitle("选择需要更换的保护出口")
+        AlertDialog shown = new AlertDialog.Builder(this).setTitle("选择需要更换的保护出口")
             .setItems(missing.toArray(String[]::new), (dialog, index) -> chooseProtectionReplacement(result, preview, missing.get(index)))
-            .setNegativeButton("返回预览", null).show());
+            .setNegativeButton("返回预览", null).show();
+        BottomSheetHelper.asBottomSheet(shown);
+        trackManagement(shown);
     }
 
     private void chooseProtectionReplacement(BackgroundWork.ProfilePreview result, SubscriptionPreview preview, String alias) {
-        try {
-            List<String> targets = preview.protectionReplacementTargets(alias);
-            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("为「" + alias + "」选择代理组")
-                .setNegativeButton("返回预览", null);
-            if (targets.isEmpty()) dialog.setMessage("新配置中没有可用于此保护出口的代理组。");
-            else dialog.setItems(targets.toArray(String[]::new), (view, index) -> {
-                try { updateProfilePreview(result, preview.withProtectionAlias(alias, targets.get(index))); }
-                catch (IOException error) { showProtectionPreviewError(error); }
-            });
-            trackManagement(dialog.show());
-        } catch (IOException error) { showProtectionPreviewError(error); }
+        if (previewEditing || isDestroyed()) return;
+        previewEditing = true;
+        worker.execute(() -> {
+            try {
+                List<String> targets = preview.protectionReplacementTargets(alias);
+                main.post(() -> {
+                    previewEditing = false;
+                    if (!previewActive(result)) return;
+                    AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("为「" + alias + "」选择代理组")
+                        .setNegativeButton("返回预览", null);
+                    if (targets.isEmpty()) dialog.setMessage("新配置中没有可用于此保护出口的代理组。");
+                    else dialog.setItems(targets.toArray(String[]::new), (view, index) -> {
+                        String target = targets.get(index);
+                        runPreviewEdit(result, () -> preview.withProtectionAlias(alias, target),
+                            null, this::showProtectionPreviewError);
+                    });
+                    AlertDialog shown = dialog.show();
+                    if (targets.isEmpty()) BottomSheetHelper.styleAlert(shown);
+                    else BottomSheetHelper.asBottomSheet(shown);
+                    trackManagement(shown);
+                });
+            } catch (IOException error) {
+                main.post(() -> {
+                    previewEditing = false;
+                    if (!isDestroyed()) showProtectionPreviewError(error);
+                });
+            }
+        });
     }
 
     private void showProtectionPreviewError(IOException error) {
-        trackManagement(new AlertDialog.Builder(this).setTitle("无法设置保护出口")
-            .setMessage(error.getMessage()).setPositiveButton("返回预览", null).show());
+        AlertDialog shown = new AlertDialog.Builder(this).setTitle("无法设置保护出口")
+            .setMessage(error.getMessage()).setPositiveButton("返回预览", null).show();
+        BottomSheetHelper.styleAlert(shown);
+        trackManagement(shown);
     }
 
     private void requireProfilePreviewCurrent(SubscriptionPreview preview) throws Exception {
@@ -2272,17 +2268,20 @@ public final class MainActivity extends ThemedActivity {
     private void showLocalProfiles() {
         List<RoutingStore.LocalProfile> entries = localProfiles;
         String[] names = entries.stream().map(entry -> entry.name() + (entry.active() ? " · 当前使用" : "")).toArray(String[]::new);
-        trackManagement(new AlertDialog.Builder(this).setTitle("管理本地配置")
-            .setItems(names, (dialog, which) -> showLocalProfileActions(entries.get(which)))
-            .setNegativeButton("关闭", null).show());
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "管理本地配置", "点击配置进行切换或规则编辑"))
+            .setItems(names, (d, which) -> showLocalProfileActions(entries.get(which)))
+            .setNegativeButton("关闭", null).show();
+        trackManagement(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private void showLocalProfileActions(RoutingStore.LocalProfile entry) {
         ProfileRulesTarget target = new ProfileRulesTarget(entry.name(), entry.id(), false);
         String[] actions = entry.active() ? new String[] {"管理 YAML 规则", "应用分流", "替换 YAML"}
             : new String[] {"切换到此配置", "管理 YAML 规则", "应用分流", "替换 YAML 并使用", "删除"};
-        trackManagement(new AlertDialog.Builder(this).setTitle(entry.name())
-            .setItems(actions, (dialog, which) -> {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(entry.name())
+            .setItems(actions, (d, which) -> {
                 switch (actions[which]) {
                     case "切换到此配置" -> previewLocalProfile(null, entry.id());
                     case "管理 YAML 规则" -> openYamlRules(target);
@@ -2290,18 +2289,22 @@ public final class MainActivity extends ThemedActivity {
                     case "删除" -> confirmDeleteLocalProfile(entry);
                     default -> pickProfile(entry.id());
                 }
-            }).setNegativeButton("返回", (dialog, which) -> showLocalProfiles()).show());
+            }).setNegativeButton("返回", (d, which) -> showLocalProfiles()).show();
+        trackManagement(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private void confirmDeleteLocalProfile(RoutingStore.LocalProfile entry) {
-        trackManagement(new AlertDialog.Builder(this).setTitle("删除本地配置")
+        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除本地配置")
             .setMessage("删除「" + entry.name() + "」及其个人规则？")
             .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) -> mutate("已删除本地配置。", () -> {
                 RoutingMutations.recoverPending(this);
                 new RoutingStore(this).deleteLocalProfile(entry.id());
                 refreshSubscriptionCatalog();
                 return null;
-            })).show());
+            })).show();
+        BottomSheetHelper.styleAlert(confirm);
+        trackManagement(confirm);
     }
 
     private void pickProfile(String replacementId) {
@@ -2468,7 +2471,7 @@ public final class MainActivity extends ThemedActivity {
         add(form, label("包含订阅链接与节点凭据。建议设置密码；密码不会保存，遗忘后无法解密。", 13, MUTED, false), 0);
         Switch encrypted = new Switch(this);
         encrypted.setText("使用密码加密");
-        encrypted.setTextColor(TEXT);
+        ui.styleSwitch(encrypted);
         encrypted.setChecked(true);
         add(form, encrypted, 10);
         EditText password = backupPassword("密码（至少 8 个字符）");
@@ -2476,6 +2479,8 @@ public final class MainActivity extends ThemedActivity {
         add(form, password, 8);
         add(form, confirmation, 8);
         TextView plainHint = label("未加密备份会直接包含订阅链接与节点凭据，请妥善保管。", 12, AMBER, false);
+        plainHint.setPadding(dp(12), dp(10), dp(12), dp(10));
+        plainHint.setBackground(ui.surface(AMBER_SOFT, 12));
         plainHint.setVisibility(View.GONE);
         add(form, plainHint, 8);
         encrypted.setOnCheckedChangeListener((view, checked) -> {
@@ -2485,8 +2490,11 @@ public final class MainActivity extends ThemedActivity {
         });
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导出备份").setView(scroll)
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "导出备份", "将配置与规则打包为 .mcbak 文件"))
+            .setView(scroll)
             .setNegativeButton("取消", null).setPositiveButton("选择保存位置", null).show();
+        BottomSheetHelper.asBottomSheet(dialog);
         backupPasswordDialog = dialog;
         dialog.setOnDismissListener(view -> {
             password.getText().clear();
@@ -2512,8 +2520,6 @@ public final class MainActivity extends ThemedActivity {
                         return new BackupStore(context).capture(version);
                     })).get();
                     byte[] bytes = BackupArchive.encode(snapshot, secret);
-                    // Exercise the same validation path before offering the file for export.
-                    BackupArchive.decode(bytes, secret);
                     return new BackgroundWork.BackupExport(bytes);
                 } finally { java.util.Arrays.fill(secret, '\0'); }
             })) java.util.Arrays.fill(secret, '\0');
@@ -2553,10 +2559,13 @@ public final class MainActivity extends ThemedActivity {
             add(form, label(locked.incorrect() ? "密码不正确，或文件已损坏。可重新输入密码。" : "此备份已加密，请输入导出时设置的密码。", 13, MUTED, false), 0);
             EditText password = backupPassword("备份密码");
             add(form, password, 10);
-            AlertDialog dialog = new AlertDialog.Builder(this).setTitle("解密备份").setView(form)
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                .setCustomTitle(BottomSheetHelper.sheetHeader(this, "解密备份", "输入导出时设置的密码"))
+                .setView(form)
                 .setNegativeButton("取消", (view, which) -> dismissBackgroundResult(background.backup))
                 .setOnCancelListener(view -> dismissBackgroundResult(background.backup))
                 .setPositiveButton("解密并预览", null).show();
+            BottomSheetHelper.asBottomSheet(dialog);
             backgroundDialog = dialog;
             dialog.setOnDismissListener(view -> password.getText().clear());
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -2601,6 +2610,7 @@ public final class MainActivity extends ThemedActivity {
                 .setOnCancelListener(view -> dismissBackgroundResult(background.backup))
                 .setNeutralButton("停止 TUN", null)
                 .setPositiveButton("替换并恢复", null).show();
+            BottomSheetHelper.asBottomSheet(dialog);
             backgroundDialog = dialog;
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
                 if (busy || status == null || !status.active()) return;
@@ -2715,12 +2725,13 @@ public final class MainActivity extends ThemedActivity {
         apps.sort(Comparator.comparing((AppRouting.Entry app) -> !selected.contains(app.packageName()))
             .thenComparing(AppRouting.Entry::label, collator).thenComparing(AppRouting.Entry::packageName));
 
-        AppUi ui = new AppUi(this);
         LinearLayout heading = column();
-        heading.setPadding(dp(20), dp(16), dp(20), dp(10));
-        add(heading, label("WebRTC 应用规则", 20, TEXT, true), 0);
-        EditText search = ui.search("搜索应用名称或包名");
-        add(heading, search, 10);
+        heading.setPadding(dp(20), 0, dp(20), dp(10));
+        heading.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
+        add(heading, ui.title("WebRTC 应用规则", 20), 4);
+        AppUi.SearchBar searchBar = ui.searchBar("搜索应用名称或包名");
+        EditText search = searchBar.input();
+        add(heading, searchBar.container(), 12);
         TextView count = label("", 12, MUTED, false);
         add(heading, count, 8);
         AppUi.Summaries adapter = ui.new Summaries();
@@ -2728,6 +2739,7 @@ public final class MainActivity extends ThemedActivity {
             .setAdapter(adapter, null).setNegativeButton("取消", null).setPositiveButton("保存规则", null).show();
         trackManagement(dialog);
         ui.styleList(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
         enableSearchKeyboard(dialog);
         Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Runnable filter = () -> {
@@ -2815,59 +2827,122 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showAppearance() {
-        new AlertDialog.Builder(this).setTitle("外观")
-            .setItems(new String[] {"颜色模式 · " + AppUi.ColorMode.current(this).label, "桌面图标"},
-                (dialog, index) -> { if (index == 0) showColorMode(); else showLauncherIcons(); })
-            .setNegativeButton("关闭", null).show();
-    }
+        LinearLayout body = column();
+        body.setPadding(dp(20), dp(4), dp(20), dp(12));
 
-    private void showColorMode() {
-        AppUi.ColorMode current = AppUi.ColorMode.current(this);
+        add(body, ui.sectionTitle("颜色模式"), 0);
         AppUi.ColorMode[] modes = AppUi.ColorMode.values();
-        String[] labels = new String[modes.length];
-        for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label;
-        new AlertDialog.Builder(this).setTitle("颜色模式")
-            .setSingleChoiceItems(labels, current.ordinal(),
-                (dialog, index) -> {
-                    dialog.dismiss();
-                    if (modes[index] == current) return;
-                    boolean wasLight = AppUi.isLight(this);
-                    appPreferences().edit().putString(AppUi.ColorMode.PREFERENCE, modes[index].value).apply();
-                    if (wasLight != AppUi.isLight(this)) recreate();
-                    else updateLauncherIcon();
-                }).setNegativeButton("取消", null).show();
-    }
-
-    private void showLauncherIcons() {
-        LauncherIcon[] icons = LauncherIcon.values();
-        LauncherIcon current = LauncherIcon.current(this);
-        AlertDialog.Builder picker = new AlertDialog.Builder(this).setTitle("桌面图标");
-        ArrayAdapter<LauncherIcon> previews = new ArrayAdapter<>(picker.getContext(),
-            android.R.layout.simple_list_item_single_choice, icons) {
-            @Override public View getView(int index, View reusable, ViewGroup parent) {
-                CheckedTextView row = (CheckedTextView) super.getView(index, reusable, parent);
-                LauncherIcon icon = icons[index];
-                Drawable thumbnail = getContext().getDrawable(icon.drawable);
-                thumbnail.setBounds(0, 0, dp(44), dp(44));
-                row.setText(icon.label);
-                row.setCompoundDrawablesRelative(thumbnail, null, null, null);
-                row.setCompoundDrawablePadding(dp(12));
-                row.setMinHeight(dp(60));
-                return row;
+        AppUi.ColorMode[] selectedMode = {AppUi.ColorMode.current(this)};
+        LinearLayout modeTrack = ui.row();
+        modeTrack.setPadding(dp(4), dp(4), dp(4), dp(4));
+        modeTrack.setBackground(ui.surface(SURFACE_ALT, 15));
+        TextView[] modeCells = new TextView[modes.length];
+        Runnable renderModes = () -> {
+            for (int i = 0; i < modes.length; i++) {
+                boolean active = modes[i] == selectedMode[0];
+                modeCells[i].setSelected(active);
+                modeCells[i].setTextColor(active ? MINT : MUTED);
+                modeCells[i].setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+                modeCells[i].setBackground(active ? ui.outlined(AppUi.isLightMode() ? CARD : ACCENT_SOFT, 11, MINT, dp(1)) : null);
             }
         };
-        picker.setSingleChoiceItems(previews, current.ordinal(), (dialog, index) -> {
-            dialog.dismiss();
-            LauncherIcon selected = icons[index];
-            try {
-                selected.select(this);
-                showMessage("已选择" + selected.label + "图标，回到桌面查看。");
-            } catch (IllegalArgumentException | SecurityException error) {
-                android.util.Log.w("MinClash", "Unable to change launcher icon", error);
-                showMessage("切换桌面图标失败，请重试。");
+
+        AlertDialog[] holder = new AlertDialog[1];
+        for (int i = 0; i < modes.length; i++) {
+            AppUi.ColorMode mode = modes[i];
+            TextView cell = ui.line(13, MUTED, false);
+            cell.setText(mode.label);
+            cell.setGravity(Gravity.CENTER);
+            cell.setMinHeight(dp(42));
+            cell.setFocusable(true);
+            cell.setOnClickListener(view -> {
+                if (mode == selectedMode[0]) return;
+                boolean wasLight = AppUi.isLight(this);
+                selectedMode[0] = mode;
+                AppUi.ColorMode.save(this, mode);
+                if (wasLight != AppUi.isLight(this)) {
+                    if (holder[0] != null) holder[0].dismiss();
+                    recreate();
+                } else {
+                    renderModes.run();
+                    updateLauncherIcon();
+                }
+            });
+            modeCells[i] = cell;
+            modeTrack.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        renderModes.run();
+        add(body, modeTrack, 8);
+
+        add(body, ui.sectionTitle("桌面图标"), 18);
+        LauncherIcon[] icons = LauncherIcon.values();
+        LauncherIcon[] selectedIcon = {LauncherIcon.current(this)};
+        LinearLayout iconGrid = new LinearLayout(this);
+        iconGrid.setOrientation(LinearLayout.HORIZONTAL);
+        FrameLayout[] iconRings = new FrameLayout[icons.length];
+        TextView[] iconLabels = new TextView[icons.length];
+        LinearLayout[] iconItems = new LinearLayout[icons.length];
+        Runnable renderIcons = () -> {
+            for (int i = 0; i < icons.length; i++) {
+                boolean active = icons[i] == selectedIcon[0];
+                iconItems[i].setSelected(active);
+                iconRings[i].setBackground(ui.outlined(SURFACE_ALT, 16, active ? MINT : BORDER, dp(active ? 2 : 1)));
+                iconLabels[i].setTextColor(active ? MINT : MUTED);
+                iconLabels[i].setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
             }
-            updateLauncherIcon();
-        }).setNegativeButton("取消", null).show();
+        };
+        for (int i = 0; i < icons.length; i++) {
+            LauncherIcon icon = icons[i];
+            LinearLayout item = column();
+            iconItems[i] = item;
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setPadding(dp(2), dp(6), dp(2), dp(6));
+            item.setFocusable(true);
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), null, ui.surface(Color.WHITE, 14)));
+
+            FrameLayout ring = new FrameLayout(this);
+            ring.setPadding(dp(3), dp(3), dp(3), dp(3));
+            ImageView preview = new ImageView(this);
+            preview.setImageResource(icon.drawable);
+            preview.setBackground(ui.surface(SURFACE_ALT, 12));
+            preview.setClipToOutline(true);
+            preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            ring.addView(preview, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+            iconRings[i] = ring;
+            item.addView(ring, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+            TextView name = ui.line(11, MUTED, false);
+            name.setText(icon.label);
+            name.setGravity(Gravity.CENTER);
+            iconLabels[i] = name;
+            add(item, name, 6);
+
+            item.setOnClickListener(view -> {
+                if (icon == selectedIcon[0]) return;
+                try {
+                    icon.select(this);
+                    selectedIcon[0] = icon;
+                    renderIcons.run();
+                    showMessage("已选择" + icon.label + "图标，回到桌面查看。");
+                } catch (IllegalArgumentException | SecurityException error) {
+                    android.util.Log.w("MinClash", "Unable to change launcher icon", error);
+                    showMessage("切换桌面图标失败，请重试。");
+                }
+                updateLauncherIcon();
+            });
+            iconGrid.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        renderIcons.run();
+        add(body, iconGrid, 10);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "外观", "切换深浅主题与桌面应用图标"))
+            .setView(scroll).setNegativeButton("关闭", null).show();
+        holder[0] = dialog;
+        BottomSheetHelper.asBottomSheet(dialog);
+        trackManagement(dialog);
     }
 
     private void changeProxyMode(Controller.Mode mode) {
@@ -2880,8 +2955,9 @@ public final class MainActivity extends ThemedActivity {
 
     private void showGroups(List<Controller.Group> groups) {
         if (groups.isEmpty()) {
-            new AlertDialog.Builder(this).setTitle("代理组与节点")
-                .setMessage("当前配置没有可手动选择的代理组。").setPositiveButton("关闭", null).show();
+            AlertDialog empty = trackDialog(new AlertDialog.Builder(this).setTitle("代理组与节点")
+                .setMessage("当前配置没有可手动选择的代理组。").setPositiveButton("关闭", null).show());
+            BottomSheetHelper.styleAlert(empty);
             return;
         }
         List<Controller.Group> ordered = new ArrayList<>(groups);
@@ -2950,20 +3026,15 @@ public final class MainActivity extends ThemedActivity {
                                 java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
         if (policyDialog != null) policyDialog.dismiss();
         LinearLayout header = column();
-        header.setPadding(dp(20), dp(20), dp(20), dp(8));
-        add(header, label(title, 20, TEXT, true), 0);
-        add(header, label(subtitle, 12, MUTED, false), 8);
+        header.setPadding(dp(20), 0, dp(20), dp(10));
+        header.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
+        add(header, ui.title(title, 20), 4);
+        add(header, label(subtitle, 12, MUTED, false), 6);
         PolicyAdapter adapter = new PolicyAdapter(items, testName, nodePicker, provider);
         if (nodePicker) adapter.addControls(header);
-        EditText search = new EditText(this);
-        search.setSingleLine(true);
-        search.setTextColor(TEXT);
-        search.setHintTextColor(MUTED);
-        search.setTextSize(14);
-        search.setHint(hint);
-        search.setPadding(dp(14), dp(12), dp(14), dp(12));
-        search.setBackground(shape(BG, 12, true));
-        add(header, search, 14);
+        AppUi.SearchBar searchBar = ui.searchBar(hint);
+        EditText search = searchBar.input();
+        add(header, searchBar.container(), 12);
         adapter.filter("");
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -2984,17 +3055,18 @@ public final class MainActivity extends ThemedActivity {
             if (policyDialog == dialog) policyDialog = null;
         });
         dialog.getListView().setDivider(null);
-        dialog.getListView().setPadding(dp(10), dp(4), dp(10), dp(6));
+        dialog.getListView().setPadding(dp(12), dp(4), dp(12), dp(8));
         dialog.getListView().setClipToPadding(false);
         dialog.getListView().setOnItemClickListener((parent, view, index, id) -> {
             if (adapter.configGeneration != RoutingStore.generation()) { adapter.refreshItems(); return; }
             PolicyItem item = adapter.getItem(index);
             if (item != null && item.index() >= 0 && !busy) onPick.accept(dialog, item.index());
         });
+        BottomSheetHelper.asBottomSheet(dialog);
         enableSearchKeyboard(dialog);
     }
 
-    private record PolicyRow(LinearLayout card, TextView title, TextView detail, TextView favorite, TextView badge, TextView arrow) {}
+    private record PolicyRow(LinearLayout card, TextView title, TextView detail, ImageView favorite, TextView badge, ImageView arrow) {}
 
     private final class PolicyAdapter extends BaseAdapter {
         private final List<PolicyItem> entries = new ArrayList<>();
@@ -3030,43 +3102,51 @@ public final class MainActivity extends ThemedActivity {
 
         void addControls(LinearLayout header) {
             LinearLayout controls = new LinearLayout(MainActivity.this);
-            batchButton = pickerControl("测本组");
+            batchButton = pickerControl("测本组", false);
             batchButton.setOnClickListener(view -> {
                 if (measurement.running()) tests.cancel();
                 else if (!busy) tests.start(names);
             });
-            Button order = pickerControl(sortByDelay ? "延迟排序 ✓" : "延迟排序");
+            Button order = pickerControl("延迟排序", sortByDelay);
             order.setOnClickListener(view -> {
                 sortByDelay = !sortByDelay;
                 appPreferences().edit().putBoolean("node_sort_delay", sortByDelay).apply();
-                order.setText(sortByDelay ? "延迟排序 ✓" : "延迟排序");
+                stylePickerChip(order, sortByDelay);
                 refreshItems();
             });
-            Button hide = pickerControl(hideFailed ? "隐藏失败 ✓" : "隐藏失败");
+            Button hide = pickerControl("隐藏失败", hideFailed);
             hide.setOnClickListener(view -> {
                 hideFailed = !hideFailed;
                 appPreferences().edit().putBoolean("node_hide_failed", hideFailed).apply();
-                hide.setText(hideFailed ? "隐藏失败 ✓" : "隐藏失败");
+                stylePickerChip(hide, hideFailed);
                 refreshItems();
             });
             for (Button control : new Button[] {batchButton, order, hide}) {
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(44), 1);
-                if (controls.getChildCount() > 0) params.leftMargin = dp(5);
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(40), 1);
+                if (controls.getChildCount() > 0) params.setMarginStart(dp(8));
                 controls.addView(control, params);
             }
             add(header, controls, 12);
-            progress = label("Google 204 延迟 · 点 ☆ 收藏并置顶", 11, MUTED, false);
-            add(header, progress, 6);
+            progress = label("Google 204 延迟 · 点击星标收藏并置顶", 11, MUTED, false);
+            add(header, progress, 8);
         }
 
-        private Button pickerControl(String title) {
+        private Button pickerControl(String title, boolean active) {
             Button control = button(title, false);
-            control.setTextSize(11);
-            control.setPadding(dp(2), 0, dp(2), 0);
-            control.setMinimumWidth(0);
-            control.setMinWidth(0);
+            control.setTextSize(12);
+            control.setMinHeight(dp(40));
+            control.setMinimumHeight(dp(40));
+            control.setPadding(dp(6), 0, dp(6), 0);
             control.setSingleLine(true);
+            stylePickerChip(control, active);
             return control;
+        }
+
+        private void stylePickerChip(Button control, boolean active) {
+            control.setSelected(active);
+            control.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                active ? ui.outlined(ACCENT_SOFT, 12, MINT, dp(1)) : ui.surface(SURFACE_ALT, 12), null));
+            control.setTextColor(active ? MINT : TEXT);
         }
 
         private void measure(int index) {
@@ -3136,8 +3216,8 @@ public final class MainActivity extends ThemedActivity {
                 return empty;
             }
             if (item.index() < 0) {
-                TextView heading = label(item.title(), 12, MUTED, true);
-                heading.setPadding(dp(10), dp(10), dp(10), dp(4));
+                TextView heading = ui.sectionTitle(item.title());
+                heading.setPadding(dp(8), dp(12), dp(8), dp(4));
                 heading.setAccessibilityHeading(true);
                 return heading;
             }
@@ -3148,10 +3228,10 @@ public final class MainActivity extends ThemedActivity {
                 holder = existing;
             } else {
                 row = column();
-                row.setPadding(dp(6), dp(4), dp(6), dp(4));
+                row.setPadding(dp(4), dp(4), dp(4), dp(4));
                 LinearLayout card = new LinearLayout(MainActivity.this);
                 card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(14), dp(14), dp(14), dp(14));
+                card.setPadding(dp(14), dp(13), dp(12), dp(13));
                 card.setDuplicateParentStateEnabled(true);
                 LinearLayout details = column();
                 card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
@@ -3162,21 +3242,26 @@ public final class MainActivity extends ThemedActivity {
                 TextView detail = label("", 11, MUTED, false);
                 detail.setMaxLines(2);
                 detail.setEllipsize(TextUtils.TruncateAt.END);
-                add(details, detail, 6);
-                TextView favorite = label("", 22, MINT, false);
-                favorite.setGravity(Gravity.CENTER);
-                card.addView(favorite, new LinearLayout.LayoutParams(dp(40), dp(48)));
+                add(details, detail, 5);
+                ImageView favorite = new ImageView(MainActivity.this);
+                favorite.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                favorite.setPadding(dp(10), dp(12), dp(10), dp(12));
+                favorite.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_NEUTRAL), null, ui.surface(Color.WHITE, 20)));
+                card.addView(favorite, new LinearLayout.LayoutParams(dp(40), dp(44)));
                 TextView badge = label("", 11, MINT, true);
+                ui.tnum(badge);
                 badge.setSingleLine(true);
                 badge.setGravity(Gravity.CENTER);
-                badge.setMinHeight(dp(48));
-                badge.setPadding(dp(9), dp(6), dp(9), dp(6));
+                badge.setMinHeight(dp(32));
+                badge.setPadding(dp(10), dp(6), dp(10), dp(6));
                 LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-2, -2);
-                badgeParams.leftMargin = dp(4);
+                badgeParams.setMarginStart(dp(6));
                 card.addView(badge, badgeParams);
-                TextView arrow = label("", 20, MUTED, false);
-                LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(-2, -2);
-                arrowParams.leftMargin = dp(9);
+                ImageView arrow = new ImageView(MainActivity.this);
+                arrow.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(dp(16), dp(16));
+                arrowParams.setMarginStart(dp(8));
                 card.addView(arrow, arrowParams);
                 add(row, card, 0);
                 holder = new PolicyRow(card, name, detail, favorite, badge, arrow);
@@ -3189,8 +3274,12 @@ public final class MainActivity extends ThemedActivity {
             boolean measurable = testable || name.equals("DIRECT");
             boolean favorite = favorites.contains(name);
             holder.favorite().setVisibility(nodePicker && testable ? View.VISIBLE : View.GONE);
-            holder.favorite().setText(favorite ? "★" : "☆");
-            holder.favorite().setTextColor(favorite ? AMBER : MUTED);
+            Drawable star = getDrawable(favorite ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
+            if (star != null) {
+                star = star.mutate();
+                star.setTint(favorite ? AMBER : SUBTLE);
+                holder.favorite().setImageDrawable(star);
+            }
             holder.favorite().setContentDescription((favorite ? "取消收藏 " : "收藏 ") + item.title());
             holder.favorite().setOnClickListener(view -> {
                 if (!favorites.add(name)) favorites.remove(name);
@@ -3198,19 +3287,57 @@ public final class MainActivity extends ThemedActivity {
                 refreshItems();
             });
             Integer delay = measurement.delays().get(name);
-            holder.badge().setText(!measurable ? "—" : measurement.pending().contains(name) ? "…"
-                : delay == null ? "测速" : delay > 0 ? delay + " ms" : "失败");
-            holder.badge().setVisibility(View.VISIBLE);
-            holder.badge().setContentDescription(item.title() + " · Google 204 延迟测速 · " + holder.badge().getText());
-            holder.badge().setEnabled(measurable && !measurement.running());
-            holder.badge().setOnClickListener(view -> measure(item.index()));
-            boolean accent = item.selected() || item.badge().equals("直连") || item.badge().equals("自动");
-            holder.badge().setTextColor(accent ? MINT : MUTED);
-            holder.badge().setBackground(shape(accent ? AppUi.tone(0xff25473e, 0xffd3ecdf) : AppUi.tone(0xff2a3946, 0xffe5ebef), 9, false));
-            holder.card().setBackground(new RippleDrawable(ColorStateList.valueOf(0x2279e7c9),
-                shape(item.selected() ? AppUi.tone(0xff213b37, 0xffe2f2ea) : AppUi.tone(0xff1f2d39, 0xfff0f4f7), 14, item.selected()), null));
-            holder.arrow().setText(item.navigates() ? "›" : item.selected() ? "✓" : "○");
-            holder.arrow().setTextColor(item.selected() ? MINT : MUTED);
+            if (!measurable) {
+                holder.badge().setText(item.badge());
+                holder.badge().setVisibility(item.badge().isEmpty() ? View.GONE : View.VISIBLE);
+                holder.badge().setContentDescription(item.badge());
+                holder.badge().setEnabled(false);
+                holder.badge().setClickable(false);
+                holder.badge().setOnClickListener(null);
+            } else {
+                holder.badge().setText(measurement.pending().contains(name) ? "…"
+                    : delay == null ? "测速" : delay > 0 ? delay + " ms" : "失败");
+                holder.badge().setVisibility(View.VISIBLE);
+                holder.badge().setContentDescription(item.title() + " · Google 204 延迟测速 · " + holder.badge().getText());
+                holder.badge().setEnabled(!measurement.running());
+                holder.badge().setClickable(true);
+                holder.badge().setOnClickListener(view -> measure(item.index()));
+            }
+            int badgeTextColor;
+            int badgeBgColor;
+            if (!measurable || measurement.pending().contains(name) || delay == null) {
+                boolean accent = item.selected() || item.badge().equals("直连") || item.badge().equals("自动");
+                badgeTextColor = accent ? MINT : MUTED;
+                badgeBgColor = accent ? ACCENT_SOFT : SURFACE_ELEVATED;
+            } else if (delay <= 0) {
+                badgeTextColor = RED;
+                badgeBgColor = RED_SOFT;
+            } else if (delay < 200) {
+                badgeTextColor = MINT;
+                badgeBgColor = ACCENT_SOFT;
+            } else if (delay < 500) {
+                badgeTextColor = AMBER;
+                badgeBgColor = AMBER_SOFT;
+            } else {
+                badgeTextColor = RED;
+                badgeBgColor = RED_SOFT;
+            }
+            holder.badge().setTextColor(badgeTextColor);
+            holder.badge().setBackground(ui.surface(badgeBgColor, 100));
+            holder.card().setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                ui.outlined(item.selected() ? ACCENT_SOFT : SURFACE_ALT, 16,
+                    item.selected() ? MINT : BORDER, dp(1)), null));
+            if (item.navigates() || item.selected()) {
+                Drawable icon = getDrawable(item.navigates() ? R.drawable.ic_chevron_right : R.drawable.ic_check);
+                if (icon != null) {
+                    icon = icon.mutate();
+                    icon.setTint(item.selected() ? MINT : SUBTLE);
+                    holder.arrow().setImageDrawable(icon);
+                }
+                holder.arrow().setVisibility(View.VISIBLE);
+            } else {
+                holder.arrow().setVisibility(View.INVISIBLE);
+            }
             return row;
         }
     }
@@ -3352,9 +3479,10 @@ public final class MainActivity extends ThemedActivity {
             return;
         }
         TextView title = routingTitle(true);
-        title.setPaddingRelative(dp(20), 0, dp(20), 0);
+        title.setPaddingRelative(dp(20), dp(12), dp(20), 0);
         AlertDialog loading = new AlertDialog.Builder(this).setCustomTitle(title)
             .setMessage("正在读取应用和出口…").setNegativeButton("关闭", null).show();
+        BottomSheetHelper.styleAlert(loading);
         title.setOnClickListener(view -> {
             if (busy) return;
             loading.dismiss();
@@ -3399,7 +3527,7 @@ public final class MainActivity extends ThemedActivity {
             AppIconLoader.Result icon = routingIcons.get(app.packageName());
             return icon != null && icon.bitmap() == null;
         });
-        new AlertDialog.Builder(this).setTitle("应用列表与图标权限")
+        AlertDialog permDialog = new AlertDialog.Builder(this).setTitle("应用列表与图标权限")
             .setMessage("查询已安装应用：" + query + "\n\n系统动态权限：" + runtime + "\n\n应用图标：" + iconSummary(screen)
                 + "\n\n系统“应用权限”页主要展示可动态申请的权限，“未请求任何权限”不代表查询权限未声明。"
                 + "\n\n图标读取失败也可能是应用被隐藏、已卸载或资源不可用；这里会按实际结果提示。")
@@ -3414,6 +3542,7 @@ public final class MainActivity extends ThemedActivity {
                 else if (rootOption) enableRootRouting(target);
                 else refreshAppRouting(appPreferences().getBoolean(ROOT_INVENTORY, false), target);
             }).show();
+        BottomSheetHelper.styleAlert(permDialog);
     }
 
     private void showAppRouting(AppRouting.Screen screen) {
@@ -3437,42 +3566,61 @@ public final class MainActivity extends ThemedActivity {
                 .setNeutralButton("应用设置", (dialog, which) -> openAppRoutingSettings(target))
                 .setPositiveButton("用 Root 读取", (dialog, which) -> enableRootRouting(target)).show();
             if (target == null) title.setOnClickListener(view -> openPersonalRules(unavailable));
+            BottomSheetHelper.styleAlert(unavailable);
             trackManagement(unavailable);
             return;
         }
         LinearLayout content = column();
         AlertDialog[] listDialog = new AlertDialog[1];
-        content.setPadding(dp(20), dp(18), dp(20), dp(8));
+        Runnable[] switchToPersonal = new Runnable[1];
+        content.setPadding(dp(20), 0, dp(20), dp(8));
+        content.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
         LinearLayout heading = new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = target == null ? routingTitle(true) : label("应用分流", 20, TEXT, true);
-        title.setAccessibilityHeading(true);
-        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        View titleView;
+        TextView titleForEnable = null;
+        if (target == null) {
+            titleView = routingSwitcher(true, () -> {
+                if (!busy && switchToPersonal[0] != null) switchToPersonal[0].run();
+            });
+            heading.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1));
+        } else {
+            titleForEnable = ui.title("应用分流", 20);
+            titleForEnable.setAccessibilityHeading(true);
+            titleView = titleForEnable;
+            heading.addView(titleForEnable, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         Button permission = button("权限", false);
         permission.setTextSize(12);
-        permission.setMinHeight(dp(32));
-        permission.setPadding(dp(10), dp(6), dp(10), dp(6));
+        permission.setMinHeight(dp(36));
+        permission.setMinimumHeight(dp(36));
+        permission.setPadding(dp(12), dp(6), dp(12), dp(6));
         permission.setOnClickListener(view -> showAppPermissions(screen, listDialog[0], target));
         LinearLayout.LayoutParams permissionParams = new LinearLayout.LayoutParams(-2, -2);
-        permissionParams.rightMargin = dp(6);
+        permissionParams.setMarginStart(dp(8));
+        permissionParams.setMarginEnd(dp(6));
         heading.addView(permission, permissionParams);
         Button info = button("说明", false);
         info.setTextSize(12);
-        info.setMinHeight(dp(32));
+        info.setMinHeight(dp(36));
+        info.setMinimumHeight(dp(36));
         info.setPadding(dp(12), dp(6), dp(12), dp(6));
-        info.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("应用分流说明")
-            .setMessage("• 个人选择优先于订阅规则，仅在规则模式下生效。\n\n"
-                + (ExperimentalFeatures.enabled(this) ? "• “直连”仍经过 TUN；“绕过 TUN”让应用自己的 TCP／UDP 直接使用手机网络，在所有模式下生效。只能选择普通且独立 UID 的应用，同包名的其他 Android 资料也会一并绕过。\n\n"
-                + "• 有绕过应用时，DNS 改为返回真实 IP，防止虚拟 IP 导致游戏断网；系统代发的 DNS 仍可能经过 TUN。不能同时启用域名查询保护，也不能绕过已受防泄漏保护的应用。\n\n"
-                + "• 修改绕过设置会短暂重建 TUN，保存后请重新打开游戏；游戏卸载重装后，可在应用分流列表点击“重新应用绕过”，再保存并应用，或重启 TUN。\n\n" : "")
-                + "• 选择“跟随订阅规则”可移除个人设置。普通分流热更新后，现有连接继续使用原出口，规则模式下的新连接使用新规则。\n\n"
-                + "• “系统”包含系统应用和组件，“Google”按包名归类。自定义分类可包含任意应用，只用于筛选。\n\n"
-                + "• 图标按列表显示需要在后台加载，应用列表会短暂缓存；从系统设置返回后重新读取。\n\n"
-                + (screen.allowRoot() ? "读取方式：普通接口优先，必要时使用你选择的 Root 补充读取应用或图标。" : "读取方式：系统应用查询接口。"))
-            .setPositiveButton("知道了", null).show());
+        info.setOnClickListener(view -> {
+            AlertDialog infoDialog = new AlertDialog.Builder(this).setTitle("应用分流说明")
+                .setMessage("• 个人选择优先于订阅规则，仅在规则模式下生效。\n\n"
+                    + (ExperimentalFeatures.enabled(this) ? "• “直连”仍经过 TUN；“绕过 TUN”让应用自己的 TCP／UDP 直接使用手机网络，在所有模式下生效。只能选择普通且独立 UID 的应用，同包名的其他 Android 资料也会一并绕过。\n\n"
+                    + "• 有绕过应用时，DNS 改为返回真实 IP，防止虚拟 IP 导致游戏断网；系统代发的 DNS 仍可能经过 TUN。不能同时启用域名查询保护，也不能绕过已受防泄漏保护的应用。\n\n"
+                    + "• 修改绕过设置会短暂重建 TUN，保存后请重新打开游戏；游戏卸载重装后，可在应用分流列表点击“重新应用绕过”，再保存并应用，或重启 TUN。\n\n" : "")
+                    + "• 选择“跟随订阅规则”可移除个人设置。普通分流热更新后，现有连接继续使用原出口，规则模式下的新连接使用新规则。\n\n"
+                    + "• “系统”包含系统应用和组件，“Google”按包名归类。自定义分类可包含任意应用，只用于筛选。\n\n"
+                    + "• 图标按列表显示需要在后台加载，应用列表会短暂缓存；从系统设置返回后重新读取。\n\n"
+                    + (screen.allowRoot() ? "读取方式：普通接口优先，必要时使用你选择的 Root 补充读取应用或图标。" : "读取方式：系统应用查询接口。"))
+                .setPositiveButton("知道了", null).show();
+            BottomSheetHelper.styleAlert(infoDialog);
+        });
         heading.addView(info, new LinearLayout.LayoutParams(-2, -2));
-        add(content, heading, 0);
-        if (target != null) add(content, label(target.name(), 13, TEXT, true), 4);
+        add(content, heading, 4);
+        if (target != null) add(content, label(target.name(), 13, TEXT, true), 6);
         TextView count = label("", 12, MUTED, false);
         add(content, count, 8);
         String notice = active ? "可连续修改多个应用，最后保存并应用。" : "保存后在切换到此配置时生效。";
@@ -3484,17 +3632,11 @@ public final class MainActivity extends ThemedActivity {
         TextView saveHint = label("", 12, AMBER, false);
         saveHint.setVisibility(View.GONE);
         add(content, saveHint, 8);
-        EditText search = new EditText(this);
-        search.setHint("搜索应用名称或包名");
-        search.setSingleLine(true);
-        search.setTextColor(TEXT);
-        search.setHintTextColor(MUTED);
-        search.setTextSize(14);
+        AppUi.SearchBar searchBar = ui.searchBar("搜索应用名称或包名");
+        EditText search = searchBar.input();
         search.setInputType(InputType.TYPE_CLASS_TEXT);
-        search.setPadding(dp(14), dp(12), dp(14), dp(12));
-        search.setBackground(shape(BG, 12, true));
         search.setText(routingQuery);
-        add(content, search, 14);
+        add(content, searchBar.container(), 12);
         Button categoryButton = button("应用  ▾", false);
         categoryButton.setSingleLine(true);
         categoryButton.setEllipsize(TextUtils.TruncateAt.END);
@@ -3528,11 +3670,15 @@ public final class MainActivity extends ThemedActivity {
             String[] names = categories.stream().map(AppCategories.Category::name).toArray(String[]::new);
             int selected = 0;
             for (int i = 0; i < categories.size(); i++) if (categories.get(i).id().equals(routingFilter)) selected = i;
-            new AlertDialog.Builder(this).setTitle("筛选应用").setSingleChoiceItems(names, selected, (dialog, index) -> {
-                dialog.dismiss();
-                routingFilter = categories.get(index).id();
-                filter.run();
-            }).setNegativeButton("取消", null).show();
+            AlertDialog filterDialog = trackDialog(new AlertDialog.Builder(this)
+                .setCustomTitle(BottomSheetHelper.sheetHeader(this, "筛选应用", "按分类筛选应用列表"))
+                .setSingleChoiceItems(names, selected, (dialog, index) -> {
+                    dialog.dismiss();
+                    routingFilter = categories.get(index).id();
+                    filter.run();
+                }).setNegativeButton("取消", null).show());
+            ui.styleList(filterDialog);
+            BottomSheetHelper.asBottomSheet(filterDialog);
         });
         manageCategories.setOnClickListener(view -> showCategoryManager(screen, custom, filter));
         search.addTextChangedListener(new TextWatcher() {
@@ -3565,7 +3711,7 @@ public final class MainActivity extends ThemedActivity {
             for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
                 dialog.getButton(which).setEnabled(false);
             permission.setEnabled(false);
-            title.setEnabled(false);
+            titleView.setEnabled(false);
             categoryButton.setEnabled(false);
             manageCategories.setEnabled(false);
             mutate("", active, () -> {
@@ -3577,8 +3723,9 @@ public final class MainActivity extends ThemedActivity {
                 if (error == null || error instanceof RoutingStore.SelectionRestoreFailure) {
                     dialog.dismiss();
                     routingSnapshot = null;
-                    if (error != null) new AlertDialog.Builder(this).setTitle("分流已保存，请检查节点")
-                        .setMessage(error.getMessage()).setPositiveButton("知道了", null).show();
+                    if (error != null) BottomSheetHelper.styleAlert(trackDialog(
+                        new AlertDialog.Builder(this).setTitle("分流已保存，请检查节点")
+                            .setMessage(error.getMessage()).setPositiveButton("知道了", null).show()));
                 } else {
                     saveHint.setText((error.getMessage() == null ? "保存失败，请重试。" : error.getMessage())
                         + "\n你的修改已保留在此窗口，点击「重试保存」即可。");
@@ -3588,7 +3735,7 @@ public final class MainActivity extends ThemedActivity {
                     for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
                         dialog.getButton(which).setEnabled(true);
                     permission.setEnabled(true);
-                    title.setEnabled(true);
+                    titleView.setEnabled(true);
                     categoryButton.setEnabled(true);
                     manageCategories.setEnabled(true);
                 }
@@ -3601,25 +3748,33 @@ public final class MainActivity extends ThemedActivity {
         Runnable closeRouting = () -> {
             if (busy || !dialog.isShowing()) return;
             if (pending.isEmpty() && !reapply[0]) closeList.run();
-            else new AlertDialog.Builder(this).setTitle("放弃未应用的分流修改？")
-                .setNegativeButton("继续编辑", null).setPositiveButton("放弃", (d,w) -> closeList.run()).show();
+            else {
+                AlertDialog confirm = new AlertDialog.Builder(this).setTitle("放弃未应用的分流修改？")
+                    .setNegativeButton("继续编辑", null).setPositiveButton("放弃", (d,w) -> closeList.run()).show();
+                BottomSheetHelper.styleAlert(confirm);
+            }
         };
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> closeRouting.run());
         bindAppRoutingBack(dialog, closeRouting);
-        if (target == null) title.setOnClickListener(view -> {
-            if (busy) return;
-            if (pending.isEmpty() && !reapply[0]) openPersonalRules(dialog);
-            else new AlertDialog.Builder(this).setTitle("切换前放弃未应用的分流修改？")
-                .setNegativeButton("继续编辑", null)
-                .setPositiveButton("放弃并切换", (d, w) -> openPersonalRules(dialog)).show();
-        });
+        if (target == null) {
+            switchToPersonal[0] = () -> {
+                if (busy) return;
+                if (pending.isEmpty() && !reapply[0]) openPersonalRules(dialog);
+                else {
+                    AlertDialog confirm = new AlertDialog.Builder(this).setTitle("切换前放弃未应用的分流修改？")
+                        .setNegativeButton("继续编辑", null)
+                        .setPositiveButton("放弃并切换", (d, w) -> openPersonalRules(dialog)).show();
+                    BottomSheetHelper.styleAlert(confirm);
+                }
+            };
+        }
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             if (busy) return;
             reapply[0] = true;
             count.setText("已安排重新核对绕过应用，点击保存并应用后统一重连。");
         });
         dialog.getListView().setDivider(null);
-        dialog.getListView().setPadding(dp(10), dp(4), dp(10), dp(6));
+        dialog.getListView().setPadding(dp(12), dp(4), dp(12), dp(8));
         dialog.getListView().setClipToPadding(false);
         dialog.getListView().setOnItemClickListener((parent, view, index, id) -> {
             if (busy) return;
@@ -3630,6 +3785,7 @@ public final class MainActivity extends ThemedActivity {
                 filter.run();
             });
         });
+        BottomSheetHelper.asBottomSheet(dialog);
         enableSearchKeyboard(dialog);
     }
 
@@ -3653,13 +3809,15 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showCategoryManager(AppRouting.Screen screen, List<AppCategories.Category> custom, Runnable refresh) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("自定义分类")
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "自定义分类", "管理应用分组筛选"))
             .setNegativeButton("关闭", null)
             .setPositiveButton("新建分类", (dialog, which) -> editCategory(screen, custom, null, refresh));
         if (custom.isEmpty()) builder.setMessage("把常用应用加入分类，方便在分流列表中查找。");
         else builder.setItems(custom.stream().map(category -> category.name() + "  ·  " + category.members().size() + " 个")
             .toArray(String[]::new), (dialog, which) -> editCategory(screen, custom, custom.get(which), refresh));
-        builder.show();
+        AlertDialog shown = builder.show();
+        BottomSheetHelper.asBottomSheet(shown);
     }
 
     private void editCategory(AppRouting.Screen screen, List<AppCategories.Category> custom,
@@ -3718,15 +3876,18 @@ public final class MainActivity extends ThemedActivity {
         filter.run();
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(existing == null ? "新建分类" : "编辑分类")
             .setView(form).setNegativeButton("取消", null).setPositiveButton("保存", null);
-        if (existing != null) builder.setNeutralButton("删除分类", (dialog, which) ->
-            new AlertDialog.Builder(this).setTitle("删除「" + existing.name() + "」？")
+        if (existing != null) builder.setNeutralButton("删除分类", (dialog, which) -> {
+            AlertDialog confirmDelete = trackDialog(new AlertDialog.Builder(this).setTitle("删除「" + existing.name() + "」？")
                 .setMessage("分类将从列表移除，应用分流规则会保留。")
                 .setNegativeButton("取消", null).setPositiveButton("删除", (confirm, action) -> {
                     List<AppCategories.Category> next = new ArrayList<>(custom);
                     next.remove(existing);
                     storeCategories(custom, next, refresh);
                 }).show());
-        AlertDialog dialog = builder.show();
+            BottomSheetHelper.styleAlert(confirmDelete);
+        });
+        AlertDialog dialog = trackDialog(builder.show());
+        BottomSheetHelper.asBottomSheet(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String value = name.getText().toString().trim();
             if (value.isEmpty() || value.length() > 24) {
@@ -3806,45 +3967,46 @@ public final class MainActivity extends ThemedActivity {
                 holder = existing;
             } else {
                 row = column();
-                row.setPadding(dp(6), dp(4), dp(6), dp(4));
+                row.setPadding(dp(4), dp(4), dp(4), dp(4));
                 LinearLayout card = new LinearLayout(MainActivity.this);
                 card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(12), dp(13), dp(12), dp(13));
-                card.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2279e7c9), shape(AppUi.tone(0xff1f2d39, 0xfff0f4f7), 14, false), null));
+                card.setPadding(dp(12), dp(12), dp(12), dp(12));
+                card.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                    ui.outlined(SURFACE_ALT, 16, BORDER, dp(1)), null));
                 card.setDuplicateParentStateEnabled(true);
                 FrameLayout iconBox = new FrameLayout(MainActivity.this);
-                iconBox.setBackground(shape(AppUi.tone(0xff2b4149, 0xffe0ebef), 10, false));
+                iconBox.setBackground(ui.surface(SURFACE_ELEVATED, 12));
                 iconBox.setClipToOutline(true);
                 ImageView icon = new ImageView(MainActivity.this);
                 icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 iconBox.addView(icon, new FrameLayout.LayoutParams(-1, -1));
-                TextView missingIcon = label("!", 20, AMBER, true);
+                TextView missingIcon = label("!", 18, AMBER, true);
                 missingIcon.setGravity(Gravity.CENTER);
                 iconBox.addView(missingIcon, new FrameLayout.LayoutParams(-1, -1));
-                card.addView(iconBox, new LinearLayout.LayoutParams(dp(36), dp(36)));
+                card.addView(iconBox, new LinearLayout.LayoutParams(dp(40), dp(40)));
                 LinearLayout details = column();
                 LinearLayout.LayoutParams detailsParams = new LinearLayout.LayoutParams(0, -2, 1);
-                detailsParams.leftMargin = dp(10);
+                detailsParams.setMarginStart(dp(12));
                 card.addView(details, detailsParams);
                 TextView name = label("", 15, TEXT, true);
                 name.setSingleLine(true);
                 name.setEllipsize(TextUtils.TruncateAt.END);
                 add(details, name, 0);
-                TextView packageName = label("", 10, MUTED, false);
+                TextView packageName = label("", 11, MUTED, false);
                 packageName.setSingleLine(true);
                 packageName.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-                add(details, packageName, 5);
+                add(details, packageName, 4);
                 TextView policy = label("", 11, MUTED, true);
                 policy.setSingleLine(true);
                 policy.setEllipsize(TextUtils.TruncateAt.END);
-                policy.setMaxWidth(dp(96));
-                policy.setPadding(dp(9), dp(6), dp(9), dp(6));
+                policy.setMaxWidth(dp(104));
+                policy.setPadding(dp(10), dp(5), dp(10), dp(5));
                 LinearLayout.LayoutParams policyParams = new LinearLayout.LayoutParams(-2, -2);
-                policyParams.leftMargin = dp(8);
+                policyParams.setMarginStart(dp(8));
                 card.addView(policy, policyParams);
-                TextView arrow = label("›", 22, MUTED, false);
-                LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(-2, -2);
-                arrowParams.leftMargin = dp(8);
+                ImageView arrow = ui.icon(R.drawable.ic_chevron_right, 16, SUBTLE);
+                LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(dp(16), dp(16));
+                arrowParams.setMarginStart(dp(8));
                 card.addView(arrow, arrowParams);
                 add(row, card, 0);
                 holder = new RoutingRow(icon, missingIcon, name, packageName, policy);
@@ -3867,8 +4029,10 @@ public final class MainActivity extends ThemedActivity {
             holder.packageName().setText(!app.installed() ? "未在应用列表中找到 · " + app.packageName()
                 : denied ? "图标读取无权限 · " + app.packageName() : app.packageName());
             holder.policy().setText(app.bypassed() ? "绕过 TUN" : app.target().isEmpty() ? "跟随规则" : app.target().equals("DIRECT") ? "直连" : app.target());
-            holder.policy().setTextColor(app.assigned() ? MINT : MUTED);
-            holder.policy().setBackground(shape(app.assigned() ? AppUi.tone(0xff25473e, 0xffd3ecdf) : AppUi.tone(0xff2a3946, 0xffe5ebef), 9, false));
+            int policyColor = app.bypassed() ? AMBER : app.assigned() ? MINT : MUTED;
+            int policyBg = app.bypassed() ? AMBER_SOFT : app.assigned() ? ACCENT_SOFT : SURFACE_ELEVATED;
+            holder.policy().setTextColor(policyColor);
+            holder.policy().setBackground(ui.surface(policyBg, 100));
             return row;
         }
     }
@@ -3878,15 +4042,18 @@ public final class MainActivity extends ThemedActivity {
         List<AppRouting.Choice> choices = AppRouting.choices(screen.targets(), offersBypass);
         String[] labels = choices.stream().map(choice -> choice.label() + (choice.bypassed() ? " · 开发中" : "")).toArray(String[]::new);
         int[] chosen = {choices.indexOf(new AppRouting.Choice(app.target(), app.bypassed()))};
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(app.label() + " · 出口")
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, app.label(), "选择该应用的分流出口"))
             .setSingleChoiceItems(labels, chosen[0], (view, index) -> chosen[0] = index);
         if (active) dialog.setNeutralButton("当前连接", (view, which) -> showAppConnections(app));
-        dialog.setNegativeButton("取消", null).setPositiveButton("暂存", (view, which) -> {
+        AlertDialog shown = trackDialog(dialog.setNegativeButton("取消", null).setPositiveButton("暂存", (view, which) -> {
                 if (chosen[0] < 0) return;
                 AppRouting.Choice choice = choices.get(chosen[0]);
                 if (choice.bypassed() == app.bypassed() && choice.target().equals(app.target())) return;
                 stage.accept(choice);
-            }).show();
+            }).show());
+        ui.styleList(shown);
+        BottomSheetHelper.asBottomSheet(shown);
     }
 
     private void openProxyDns() {
@@ -3909,19 +4076,20 @@ public final class MainActivity extends ThemedActivity {
         int[] selected = {choices.indexOf(current)};
 
         LinearLayout heading = column();
-        heading.setPadding(dp(20), dp(16), dp(20), dp(12));
-        add(heading, label("DNS 查询出口", 20, TEXT, true), 0);
+        heading.setPadding(dp(20), 0, dp(20), dp(12));
+        heading.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
+        add(heading, ui.title("DNS 查询出口", 20), 4);
         String summary = selected[0] == -1 ? "已保存的代理组不可用 · " + current
             : current.isEmpty() ? "当前设置 · 跟随原配置" : "当前设置 · " + current;
-        add(heading, label(summary, 13, selected[0] == -1 ? AMBER : MUTED, false), 8);
+        add(heading, label(summary, 13, selected[0] == -1 ? AMBER : MUTED, false), 6);
         if (screen.targets().isEmpty()) {
             String detail = screen.eligible() ? "当前配置没有可用的代理出口。"
                 : screen.state().dnsSettings().hasResolverOverrides() ? "当前配置已在 DNS 高级设置中指定解析器。"
                 : "当前配置自带 DNS 设置。此功能适用于未指定 DNS 上游的配置。";
-            add(heading, label(detail, 13, MUTED, false), 8);
+            add(heading, label(detail, 13, MUTED, false), 6);
         } else {
             add(heading, label("常规 DNS 查询通过所选代理。节点域名可通过直连加密 DNS 解析。开启严格 DNS 时以严格 DNS 为准。",
-                13, MUTED, false), 8);
+                12, MUTED, false), 6);
         }
         AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(heading)
             .setSingleChoiceItems(labels, selected[0], (view, index) -> {
@@ -3941,7 +4109,8 @@ public final class MainActivity extends ThemedActivity {
             }).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
         trackManagement(dialog);
-        new AppUi(this).styleList(dialog);
+        ui.styleList(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private void openDnsSettings() {
@@ -3974,6 +4143,43 @@ public final class MainActivity extends ThemedActivity {
         return new RulesScreen(state, RoutingStore.generation(), targets);
     }
 
+    private LinearLayout routingSwitcher(boolean applications, Runnable onSwitch) {
+        LinearLayout track = ui.row();
+        track.setPadding(dp(3), dp(3), dp(3), dp(3));
+        track.setBackground(ui.surface(SURFACE_ALT, 12));
+
+        TextView appSeg = ui.line(13, applications ? MINT : MUTED, applications);
+        appSeg.setText("应用分流");
+        appSeg.setGravity(Gravity.CENTER);
+        appSeg.setMinHeight(dp(38));
+        appSeg.setPadding(dp(10), 0, dp(10), 0);
+        if (applications) {
+            appSeg.setBackground(ui.outlined(AppUi.isLightMode() ? CARD : ACCENT_SOFT, 10, MINT, dp(1)));
+            appSeg.setAccessibilityHeading(true);
+        } else {
+            appSeg.setContentDescription("应用分流，点击切换到应用分流");
+            appSeg.setFocusable(true);
+            appSeg.setOnClickListener(view -> onSwitch.run());
+        }
+        track.addView(appSeg, new LinearLayout.LayoutParams(0, -2, 1));
+
+        TextView ruleSeg = ui.line(13, !applications ? MINT : MUTED, !applications);
+        ruleSeg.setText("域名与 IP");
+        ruleSeg.setGravity(Gravity.CENTER);
+        ruleSeg.setMinHeight(dp(38));
+        ruleSeg.setPadding(dp(10), 0, dp(10), 0);
+        if (!applications) {
+            ruleSeg.setBackground(ui.outlined(AppUi.isLightMode() ? CARD : ACCENT_SOFT, 10, MINT, dp(1)));
+            ruleSeg.setAccessibilityHeading(true);
+        } else {
+            ruleSeg.setContentDescription("域名与 IP 分流，点击切换到域名与 IP 分流");
+            ruleSeg.setFocusable(true);
+            ruleSeg.setOnClickListener(view -> onSwitch.run());
+        }
+        track.addView(ruleSeg, new LinearLayout.LayoutParams(0, -2, 1));
+        return track;
+    }
+
     private TextView routingTitle(boolean applications) {
         String current = applications ? "应用分流" : "域名与 IP 分流";
         String other = applications ? "域名与 IP 分流" : "应用分流";
@@ -3989,20 +4195,27 @@ public final class MainActivity extends ThemedActivity {
     private void openPersonalRules(AlertDialog previous) {
         execute("", false, this::readPersonalRules, error -> {
             if (error == null) previous.dismiss();
-            else new AlertDialog.Builder(this).setMessage(error.getMessage() == null
-                ? "无法读取域名与 IP 分流。" : error.getMessage()).setPositiveButton("知道了", null).show();
+            else BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setMessage(error.getMessage() == null
+                ? "无法读取域名与 IP 分流。" : error.getMessage()).setPositiveButton("知道了", null).show()));
         });
     }
 
     private void showPersonalRules(RulesScreen screen) {
         List<PersonalRules.Rule> rules = screen.state().rules();
-        AppUi ui = new AppUi(this);
         LinearLayout heading = column();
-        heading.setPadding(dp(20), dp(16), dp(20), dp(12));
-        TextView title = routingTitle(false);
-        add(heading, title, 0);
-        add(heading, label("应用分流 → 本列表顺序 → 订阅规则", 12, MUTED, false), 6);
-        EditText search = ui.search("搜索域名、网段或出口"); add(heading, search, 12);
+        heading.setPadding(dp(20), 0, dp(20), dp(10));
+        heading.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog[] holder = new AlertDialog[1];
+        View switcher = routingSwitcher(false, () -> {
+            if (busy || holder[0] == null) return;
+            holder[0].dismiss();
+            openAppRouting();
+        });
+        add(heading, switcher, 4);
+        add(heading, label("应用分流 → 本列表顺序 → 订阅规则", 12, MUTED, false), 8);
+        AppUi.SearchBar searchBar = ui.searchBar("搜索域名、网段或出口");
+        EditText search = searchBar.input();
+        add(heading, searchBar.container(), 10);
         TextView count = label("共 " + rules.size() + " 条 · 仅规则模式生效", 11, MUTED, false); add(heading, count, 8);
         AppUi.Summaries adapter = ui.new Summaries();
         java.util.function.Consumer<String> filter = query -> {
@@ -4026,27 +4239,28 @@ public final class MainActivity extends ThemedActivity {
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setCustomTitle(heading)
             .setAdapter(adapter, null)
             .setNegativeButton("关闭", null).setPositiveButton("添加规则", (dialog, which) -> editPersonalRule(screen, -1));
-        AlertDialog shown = builder.show(); trackManagement(shown); ui.styleList(shown); enableSearchKeyboard(shown);
-        title.setOnClickListener(view -> {
-            if (busy) return;
-            shown.dismiss();
-            openAppRouting();
-        });
+        AlertDialog shown = builder.show();
+        holder[0] = shown;
+        trackManagement(shown); ui.styleList(shown);
+        BottomSheetHelper.asBottomSheet(shown);
+        enableSearchKeyboard(shown);
         shown.getListView().setOnItemClickListener((parent, view, position, id) -> {
             AppUi.Summary row = adapter.getItem(position); if (row == null) return;
             int index = row.sourceIndex(); shown.dismiss();
             List<String> actions = new ArrayList<>(); actions.add("编辑");
             if (index > 0) actions.add("上移"); if (index + 1 < rules.size()) actions.add("下移"); actions.add("删除");
-            trackManagement(new AlertDialog.Builder(this).setTitle(rules.get(index).value())
+            AlertDialog actionSheet = new AlertDialog.Builder(this).setTitle(rules.get(index).value())
                 .setItems(actions.toArray(new String[0]), (selection, which) -> {
                     String choice = actions.get(which);
                     if (choice.equals("编辑")) { editPersonalRule(screen, index); return; }
                     List<PersonalRules.Rule> changed = new ArrayList<>(rules);
                     if (choice.equals("删除")) {
-                        trackManagement(new AlertDialog.Builder(this).setTitle("删除这条规则？")
+                        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除这条规则？")
                             .setMessage(rules.get(index).type() + " · " + rules.get(index).value())
-                            .setNegativeButton("取消", (confirm, buttonIndex) -> showPersonalRules(screen))
-                            .setPositiveButton("删除", (confirm, item) -> { changed.remove(index); savePersonalRules(screen, changed); }).show());
+                            .setNegativeButton("取消", (c, buttonIndex) -> showPersonalRules(screen))
+                            .setPositiveButton("删除", (c, item) -> { changed.remove(index); savePersonalRules(screen, changed); }).show();
+                        BottomSheetHelper.styleAlert(confirm);
+                        trackManagement(confirm);
                     } else {
                         int next = choice.equals("上移") ? index - 1 : index + 1;
                         if (next >= 0 && next < changed.size()) {
@@ -4054,7 +4268,9 @@ public final class MainActivity extends ThemedActivity {
                             savePersonalRules(screen, changed);
                         } else showPersonalRules(screen);
                     }
-                }).setNegativeButton("返回", (selection, which) -> showPersonalRules(screen)).show());
+                }).setNegativeButton("返回", (selection, which) -> showPersonalRules(screen)).show();
+            BottomSheetHelper.asBottomSheet(actionSheet);
+            trackManagement(actionSheet);
         });
     }
 
@@ -4064,6 +4280,7 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout form = column();
         form.setPadding(dp(20), dp(4), dp(20), dp(4));
         android.widget.Spinner type = new android.widget.Spinner(this);
+        ui.styleSpinner(type);
         type.setAdapter(ui.spinner(
             new String[] {"精确域名", "域名及子域名", "IPv4 地址／网段", "IPv6 地址／网段"}));
         type.setSelection(original == null ? 1 : java.util.Arrays.asList(PersonalRules.TYPES).indexOf(original.type()));
@@ -4071,7 +4288,7 @@ public final class MainActivity extends ThemedActivity {
         EditText value = subscriptionInput("example.com 或 192.0.2.0/24", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         value.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(1024)});
         if (original != null) value.setText(original.value());
-        add(form, value, 8);
+        add(form, value, 10);
         type.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             public void onNothingSelected(android.widget.AdapterView<?> parent) {}
             public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
@@ -4080,17 +4297,20 @@ public final class MainActivity extends ThemedActivity {
         });
         add(form, label("出口", 12, MUTED, true), 12);
         android.widget.Spinner target = new android.widget.Spinner(this);
+        ui.styleSpinner(target);
         List<String> targets = new ArrayList<>(screen.targets());
         if (original != null && !targets.contains(original.target())) targets.add(0, "");
         target.setAdapter(ui.spinner(targets.stream().map(name -> name.isEmpty() ? "请选择策略" : Controller.outletLabel(name))
             .toArray(String[]::new)));
         target.setSelection(original == null ? 0 : Math.max(0, targets.indexOf(original.target())));
-        add(form, target, 4);
+        add(form, target, 6);
         add(form, label("域名不填写协议、路径或通配符。IP 规则不额外触发域名解析，单个 IP 可省略前缀长度。", 12, MUTED, false), 10);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(original == null ? "添加分流规则" : "编辑分流规则")
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, original == null ? "添加分流规则" : "编辑分流规则", "仅在规则模式下按顺序匹配"))
             .setView(scroll).setNegativeButton("取消", (view, which) -> showPersonalRules(screen)).setPositiveButton("保存", null).show();
+        BottomSheetHelper.asBottomSheet(dialog);
         trackManagement(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
@@ -4159,18 +4379,18 @@ public final class MainActivity extends ThemedActivity {
         }
 
         void show() {
-            AppUi ui = new AppUi(MainActivity.this);
             LinearLayout heading = column();
-            heading.setPadding(dp(20), dp(16), dp(20), dp(10));
-            add(heading, label("YAML 规则", 20, TEXT, true), 0);
-            add(heading, label(screen.target().name(), 15, TEXT, true), 4);
+            heading.setPadding(dp(20), 0, dp(20), dp(10));
+            heading.addView(BottomSheetHelper.grabber(MainActivity.this), new LinearLayout.LayoutParams(-1, -2));
+            add(heading, ui.title("YAML 规则 · " + screen.target().name(), 19), 4);
             String notice = screen.profile().active() ? "规则按列表顺序匹配。运行中的 TUN 可能短暂重连。"
                 : "规则按列表顺序匹配，切换到此配置时生效。";
             if (screen.target().subscription()) notice += "\n更新订阅后将使用服务商的新规则。";
             add(heading, label(notice, 12, MUTED, false), 6);
-            EditText search = ui.search("搜索规则类型、目标或出口");
+            AppUi.SearchBar searchBar = ui.searchBar("搜索规则类型、目标或出口");
+            EditText search = searchBar.input();
             search.setText(query);
-            add(heading, search, 10);
+            add(heading, searchBar.container(), 10);
             TextView count = label("", 12, MUTED, false);
             add(heading, count, 6);
 
@@ -4206,6 +4426,7 @@ public final class MainActivity extends ThemedActivity {
             dialog.setCanceledOnTouchOutside(false);
             dialog.setOnCancelListener(view -> close());
             ui.styleList(dialog);
+            BottomSheetHelper.asBottomSheet(dialog);
             enableSearchKeyboard(dialog);
             trackManagement(dialog);
             dialog.getListView().setSelection(Math.min(firstVisible, adapter.getCount() - 1));
@@ -4225,7 +4446,7 @@ public final class MainActivity extends ThemedActivity {
             if (index > 0) actions.add("上移");
             if (index + 1 < rules.size()) actions.add("下移");
             actions.add("删除");
-            trackManagement(new AlertDialog.Builder(MainActivity.this).setTitle("第 " + (index + 1) + " 条规则")
+            AlertDialog actionSheet = new AlertDialog.Builder(MainActivity.this).setTitle("第 " + (index + 1) + " 条规则")
                 .setItems(actions.toArray(new String[0]), (view, which) -> {
                     switch (actions.get(which)) {
                         case "编辑" -> { edit(index); return; }
@@ -4234,7 +4455,9 @@ public final class MainActivity extends ThemedActivity {
                         case "删除" -> rules.remove(index);
                     }
                     show();
-                }).setNegativeButton("返回", (view, which) -> show()).setOnCancelListener(view -> show()).show());
+                }).setNegativeButton("返回", (view, which) -> show()).setOnCancelListener(view -> show()).show();
+            BottomSheetHelper.asBottomSheet(actionSheet);
+            trackManagement(actionSheet);
         }
 
         private void edit(int index) {
@@ -4246,9 +4469,11 @@ public final class MainActivity extends ThemedActivity {
             if (index >= 0) input.setText(rules.get(index));
             add(form, input, 0);
             add(form, label("填写一条 Mihomo 规则，例如 DOMAIN-SUFFIX,example.com,DIRECT", 12, MUTED, false), 8);
-            AlertDialog dialog = new AlertDialog.Builder(MainActivity.this).setTitle(index < 0 ? "添加 YAML 规则" : "编辑 YAML 规则")
+            AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
+                .setCustomTitle(BottomSheetHelper.sheetHeader(MainActivity.this, index < 0 ? "添加 YAML 规则" : "编辑 YAML 规则", null))
                 .setView(form).setNegativeButton("取消", (view, which) -> show()).setOnCancelListener(view -> show())
                 .setPositiveButton("确定", null).show();
+            BottomSheetHelper.asBottomSheet(dialog);
             trackManagement(dialog);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 String rule = input.getText().toString().trim();
@@ -4273,9 +4498,11 @@ public final class MainActivity extends ThemedActivity {
                 showRuleProfiles(screen.target());
                 return;
             }
-            trackManagement(new AlertDialog.Builder(MainActivity.this).setTitle("放弃未保存的 YAML 规则修改？")
+            AlertDialog confirm = new AlertDialog.Builder(MainActivity.this).setTitle("放弃未保存的 YAML 规则修改？")
                 .setNegativeButton("继续编辑", (view, which) -> show()).setOnCancelListener(view -> show())
-                .setPositiveButton("放弃", (view, which) -> showRuleProfiles(screen.target())).show());
+                .setPositiveButton("放弃", (view, which) -> showRuleProfiles(screen.target())).show();
+            BottomSheetHelper.styleAlert(confirm);
+            trackManagement(confirm);
         }
 
         private void save(AlertDialog dialog, EditText search, TextView count) {
@@ -4323,7 +4550,8 @@ public final class MainActivity extends ThemedActivity {
                 execute("", () -> new DisconnectApps(LiveConnections.inspectDisconnect(installed, this,
                     appPreferences().getBoolean(ROOT_INVENTORY, false), saved.cutoff()), saved.cutoff())));
         }
-        dialog.show();
+        AlertDialog shown = dialog.show();
+        BottomSheetHelper.styleAlert(shown);
     }
 
     private void pickRoutingApp(String title, List<AppRouting.Entry> apps, java.util.function.Consumer<AppRouting.Entry> action) {
@@ -4331,18 +4559,21 @@ public final class MainActivity extends ThemedActivity {
             action.accept(apps.get(0));
             return;
         }
-        new AlertDialog.Builder(this).setTitle(title)
+        AlertDialog shown = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, title, null))
             .setItems(apps.stream().map(AppRouting.Entry::label).toArray(String[]::new),
                 (picker, index) -> action.accept(apps.get(index)))
             .setNegativeButton("取消", null).show();
+        BottomSheetHelper.asBottomSheet(shown);
     }
 
     private void showDisconnectApps(DisconnectApps screen) {
         LinearLayout heading = column();
-        heading.setPadding(dp(20), dp(16), dp(20), dp(8));
-        add(heading, label("断开旧连接", 20, TEXT, true), 0);
+        heading.setPadding(dp(20), 0, dp(20), dp(8));
+        heading.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
+        add(heading, ui.title("断开旧连接", 20), 4);
         TextView notice = label("勾选要处理的应用。规则模式下，只断开保存前建立且能确认归属的连接。应用可能会自动重连。",
-            13, MUTED, false);
+            12, MUTED, false);
         add(heading, notice, 8);
         String[] rows = screen.apps().stream().map(row -> {
             String process = switch (row.process()) {
@@ -4353,9 +4584,12 @@ public final class MainActivity extends ThemedActivity {
             String connections = row.oldConnections() < 0 ? "旧连接未知" : row.oldConnections() + " 条旧连接";
             return row.app().label() + "\n" + process + " · " + connections;
         }).toArray(String[]::new);
-        AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(heading)
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(heading)
             .setMultiChoiceItems(rows, null, null).setNeutralButton("全选", null)
             .setNegativeButton("取消", null).setPositiveButton("断开所选", null).show();
+        ui.styleList(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
         trackManagement(dialog);
         ListView list = dialog.getListView();
         Button selectAll = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
@@ -4412,10 +4646,12 @@ public final class MainActivity extends ThemedActivity {
         result.setPadding(dp(16), dp(12), dp(16), dp(12));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(result);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(app.label() + " · 当前连接")
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, app.label(), "当前连接"))
             .setView(scroll).setNegativeButton("关闭", null).setPositiveButton("刷新", null)
             .setNeutralButton("临时识别应用", null).create();
         dialog.show();
+        BottomSheetHelper.asBottomSheet(dialog);
         Button refresh = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Button identify = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         Runnable read = () -> {
@@ -4438,34 +4674,38 @@ public final class MainActivity extends ThemedActivity {
                 });
             });
         };
-        identify.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("临时识别应用")
-            .setMessage("在本次 TUN 运行期间，Mihomo 会尝试识别新连接来自哪个应用。开启后请让该应用重新产生流量，再刷新查看。")
-            .setNegativeButton("取消", null).setPositiveButton("开启", (confirm, which) -> {
-                identify.setEnabled(false);
-                refresh.setEnabled(false);
-                worker.execute(() -> {
-                    boolean enabled;
-                    try {
-                        RoutingMutations.run(this, () -> {
-                            Controller.identifyProcessesForSession();
-                            return null;
+        identify.setOnClickListener(view -> {
+            AlertDialog confirmIdentify = trackDialog(new AlertDialog.Builder(this).setTitle("临时识别应用")
+                .setMessage("在本次 TUN 运行期间，Mihomo 会尝试识别新连接来自哪个应用。开启后请让该应用重新产生流量，再刷新查看。")
+                .setNegativeButton("取消", null).setPositiveButton("开启", (confirm, which) -> {
+                    identify.setEnabled(false);
+                    refresh.setEnabled(false);
+                    Context appContext = getApplicationContext();
+                    worker.execute(() -> {
+                        boolean enabled;
+                        try {
+                            RoutingMutations.run(appContext, () -> {
+                                Controller.identifyProcessesForSession();
+                                return null;
+                            });
+                            enabled = true;
+                        } catch (Exception error) { enabled = false; }
+                        boolean success = enabled;
+                        main.post(() -> {
+                            if (isDestroyed() || !dialog.isShowing()) return;
+                            identify.setEnabled(true);
+                            if (success) {
+                                identify.setVisibility(View.GONE);
+                                result.setText("已开启临时识别。请让应用重新产生流量，再点刷新。");
+                            } else {
+                                result.setText("暂时无法开启识别，请确认 TUN 状态后重试。");
+                            }
+                            refresh.setEnabled(true);
                         });
-                        enabled = true;
-                    } catch (Exception error) { enabled = false; }
-                    boolean success = enabled;
-                    main.post(() -> {
-                        if (isDestroyed() || !dialog.isShowing()) return;
-                        identify.setEnabled(true);
-                        if (success) {
-                            identify.setVisibility(View.GONE);
-                            result.setText("已开启临时识别。请让应用重新产生流量，再点刷新。");
-                        } else {
-                            result.setText("暂时无法开启识别，请确认 TUN 状态后重试。");
-                        }
-                        refresh.setEnabled(true);
                     });
-                });
-            }).show());
+                }).show());
+            BottomSheetHelper.styleAlert(confirmIdentify);
+        });
         refresh.setOnClickListener(view -> read.run());
         read.run();
     }
@@ -4639,9 +4879,9 @@ public final class MainActivity extends ThemedActivity {
                     schedulePoll();
                     if (visible && error instanceof Subscription.NetworkFailure failure) showSubscriptionNetworkFailure(failure);
                     if (completion == null && visible && error instanceof Module.ProfileFailure failure) {
-                        new AlertDialog.Builder(this).setTitle("配置校验失败").setMessage(failure.getMessage())
+                        BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle("配置校验失败").setMessage(failure.getMessage())
                             .setNegativeButton("关闭", null).setPositiveButton("内核日志", (dialog, which) ->
-                                execute("", () -> Module.run(Module.Command.LOGS, null))).show();
+                                execute("", () -> Module.run(Module.Command.LOGS, null))).show()));
                     }
                     deliverBackgroundResults();
                 });
@@ -4703,28 +4943,42 @@ public final class MainActivity extends ThemedActivity {
         renderConnection(installed, pending, enabled);
         boolean running = installed && status.running();
         TrafficMonitor.INSTANCE.updateStatus(status);
-        String setup = pendingUpdate ? "可在重启前更新待生效模块至 " + bundledModule.version() + "  ›"
-            : pending ? "模块 " + status.pendingVersion + " 已暂存，重启手机后生效  →"
-            : moduleUpdate ? "模块有功能更新 · " + bundledModule.version() + " · 查看模块  ›" : "";
+        String setup = pendingUpdate ? "可在重启前更新待生效模块至 " + bundledModule.version()
+            : pending ? "模块 " + status.pendingVersion + " 已暂存，重启手机后生效"
+            : moduleUpdate ? "模块有功能更新 · " + bundledModule.version() + " · 查看模块" : "";
         setupHint.setText(setup);
         setupHint.setVisibility(setup.isEmpty() ? View.GONE : View.VISIBLE);
         SubscriptionCatalog.Entry active = subscriptions == null ? null : subscriptions.active();
+        SubscriptionUsage activeUsage = active == null ? null : SubscriptionUsage.load(appPreferences(), active.address());
         boolean noSubscriptions = subscriptions != null && subscriptions.entries().isEmpty();
         boolean needsSubscription = noSubscriptions && (status == null || !status.profile);
-        updateSubscriptionIndicator();
+        updateSubscriptionIndicator(active, activeUsage);
         subscriptionGuide.setVisibility(needsSubscription ? View.VISIBLE : View.GONE);
         addSubscriptionButton.setEnabled(!busy && noSubscriptions);
         currentConfigCard.setVisibility(active == null && !needsSubscription ? View.VISIBLE : View.GONE);
         configGuide.setVisibility(installed && status.profile ? View.GONE : View.VISIBLE);
         String activeLocal = localProfiles.stream().filter(RoutingStore.LocalProfile::active).map(RoutingStore.LocalProfile::name)
             .findFirst().orElse("");
+        if (active != null && installed && status.profile) {
+            subscriptionBadge.setText("订阅已启用");
+            subscriptionBadge.setTextColor(MINT);
+            subscriptionBadge.setBackground(ui.surface(ACCENT_SOFT, 100));
+        } else if (installed && status.profile) {
+            subscriptionBadge.setText("本地配置");
+            subscriptionBadge.setTextColor(INFO);
+            subscriptionBadge.setBackground(ui.surface(INFO_SOFT, 100));
+        } else {
+            subscriptionBadge.setText("待配置");
+            subscriptionBadge.setTextColor(MUTED);
+            subscriptionBadge.setBackground(ui.surface(SURFACE_ALT, 100));
+        }
         String current = active != null ? "当前订阅 · " + active.name()
             : installed && status.profile ? (activeLocal.isEmpty() ? "本地配置已就绪" : "当前本地配置 · " + activeLocal)
             : noSubscriptions ? "还没有订阅，点击下方“添加订阅”开始使用。" : "尚未启用订阅";
         profileSummary.setText(installed && status.profile ? current : "尚未导入配置");
         SubscriptionUpdateStatus.Result update = active == null ? null : SubscriptionUpdateStatus.load(appPreferences(), active.address());
         if (subscriptions != null) subscriptionSummary.setText(current + (active == null ? "" : "\n"
-            + SubscriptionUsage.load(appPreferences(), active.address()).summary() + "\n" + update.summary(this)));
+            + activeUsage.summary() + "\n" + update.summary(this)));
         importButton.setEnabled(canPreviewProfile());
         localProfilesButton.setVisibility(localProfiles.isEmpty() ? View.GONE : View.VISIBLE);
         localProfilesButton.setEnabled(canPreviewProfile());
@@ -4791,7 +5045,7 @@ public final class MainActivity extends ThemedActivity {
         webRtcSwitch.setChecked(webRtcAvailable && status.webRtc.configured());
         webRtcSwitch.setEnabled(!busy && enabled && webRtcAvailable && (webRtcRules || status.webRtc.configured()));
         webRtcRulesButton.setEnabled(!busy && enabled && webRtcRules);
-        webRtcRulesButton.setText(webRtcRules ? "应用规则 · " + status.webRtc.ruleCount() + " 个  ›" : "应用规则  ›");
+        webRtcRulesButton.setText(webRtcRules ? "应用规则 · " + status.webRtc.ruleCount() + " 个" : "应用规则");
         webRtcApplyButton.setVisibility(webRtcPending ? View.VISIBLE : View.GONE);
         webRtcApplyButton.setEnabled(!busy && webRtcPending);
         updatingSwitch = false;
@@ -4809,13 +5063,19 @@ public final class MainActivity extends ThemedActivity {
             : webRtcState);
         settingsNavigation.summary("webrtc", webRtcState);
         boolean notification = notificationEnabled();
+        if (selectedPage == 2) {
+            cachedOverlayAllowed = notification && Settings.canDrawOverlays(this);
+            cachedForegroundAllowed = notification && ForegroundApp.allowed(this);
+            cachedNotificationCanShow = notification && ProxyNotificationService.canShow(this);
+            cachedReminderCanShow = SubscriptionPreferences.enabled(appPreferences()) && SubscriptionReminders.canShow(this);
+        }
         notificationButton.setText(notification ? "关闭通知栏控制" : "开启通知栏控制");
-        overlayPermissionButton.setText(notification && Settings.canDrawOverlays(this) ? "检查悬浮窗权限" : "允许悬浮窗");
-        foregroundAppButton.setText(notification && ForegroundApp.allowed(this) ? "当前应用显示权限" : "授权显示当前应用");
-        settingsNavigation.summary("notification", notification ? ProxyNotificationService.canShow(this)
+        overlayPermissionButton.setText(cachedOverlayAllowed ? "检查悬浮窗权限" : "允许悬浮窗");
+        foregroundAppButton.setText(cachedForegroundAllowed ? "当前应用显示权限" : "授权显示当前应用");
+        settingsNavigation.summary("notification", notification ? cachedNotificationCanShow
             ? "已开启 · 连接、网速与快捷切换" : "已开启 · 系统通知权限未允许" : "未开启 · 连接、网速与快捷切换");
         settingsNavigation.summary("subscription", (SubscriptionPreferences.DUAL.equals(SubscriptionPreferences.style(appPreferences())) ? "流量与有效期并列" : "额度优先")
-            + " · " + (SubscriptionPreferences.enabled(appPreferences()) ? SubscriptionReminders.canShow(this) ? "到期提醒已开启" : "到期提醒待授权" : "到期提醒已关闭"));
+            + " · " + (SubscriptionPreferences.enabled(appPreferences()) ? cachedReminderCanShow ? "到期提醒已开启" : "到期提醒待授权" : "到期提醒已关闭"));
         settingsNavigation.summary("connection", installed ? "开机自启" + (status.boot ? "开" : "关") + " · 热点共享" + (status.hotspotEnabled ? "开" : "关") : "开机自启与热点共享 · 模块未就绪");
         settingsNavigation.summary("keepalive", !keepAliveAvailable ? "当前模块暂不可用"
             : running && status.keepAlive.support() == TcpKeepAlive.Support.UNSUPPORTED ? "设备不支持 · 沿用默认行为"
@@ -4893,21 +5153,24 @@ public final class MainActivity extends ThemedActivity {
         if (installed && status.protectionArmed)
             detail.append("\n已配置防泄漏阻断；停止 TUN 不会解除，可在设置中关闭保护。");
 
-        connectionCard.setActivated(running);
-        connectionDot.setColor(running ? MINT : pending || active && phase != Module.Phase.STARTING ? AMBER : MUTED);
-        if (!title.contentEquals(stateText.getText())) stateText.setText(title);
-        if (!TextUtils.equals(detail, detailText.getText())) detailText.setText(detail.toString());
-        toggle.setText(busy ? "处理中…" : !installed && pending ? "待重启" : status == null ? "检测环境"
-            : !installed ? "安装模块" : active ? "停止 TUN" : "启动 TUN");
-        toggle.setEnabled(!busy && (status == null || !installed && !pending || installed && (active || enabled && status.profile)));
-        if (toggle.isActivated() == active) styleButton(toggle, !active);
+        String buttonText = busy ? "处理中…" : !installed && pending ? "待重启" : status == null ? "检测环境"
+            : !installed ? "安装模块" : active ? "停止 TUN" : "启动 TUN";
+        boolean buttonEnabled = !busy && (status == null || !installed && !pending || installed && (active || enabled && status.profile));
+        boolean pulsing = running || phase == Module.Phase.STARTING || phase == Module.Phase.RETRYING || phase == Module.Phase.DEGRADED;
+        int beaconColor = running ? MINT : pending || active && phase != Module.Phase.STARTING ? AMBER : MUTED;
+        connectionHeroCard.render(title, detail.toString(), buttonText, running, pulsing, beaconColor, !active, buttonEnabled);
     }
 
     private void showMessage(String text) {
         main.removeCallbacks(dismissMessage);
+        messageText.animate().cancel();
         messageText.setText(text);
-        messageText.setVisibility(text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
-        if (text != null && !text.isEmpty()) {
+        if (text == null || text.isEmpty()) {
+            messageText.setVisibility(View.GONE);
+        } else {
+            messageText.setAlpha(0f);
+            messageText.setVisibility(View.VISIBLE);
+            messageText.animate().alpha(1f).setDuration(180).start();
             int timeout = 5_000;
             if (Build.VERSION.SDK_INT >= 29) {
                 android.view.accessibility.AccessibilityManager accessibility = getSystemService(android.view.accessibility.AccessibilityManager.class);
@@ -4920,17 +5183,24 @@ public final class MainActivity extends ThemedActivity {
 
     private void updateSubscriptionIndicator() {
         SubscriptionCatalog.Entry active = subscriptions == null ? null : subscriptions.active();
+        updateSubscriptionIndicator(active, active == null ? null : SubscriptionUsage.load(appPreferences(), active.address()));
+    }
+
+    private void updateSubscriptionIndicator(SubscriptionCatalog.Entry active, SubscriptionUsage usage) {
         subscriptionIndicator.setVisibility(selectedPage == 0 && active != null ? View.VISIBLE : View.GONE);
-        if (active != null) subscriptionIndicator.bind(active, SubscriptionUsage.load(appPreferences(), active.address()), System.currentTimeMillis());
+        if (active != null && usage != null) subscriptionIndicator.bind(active, usage, System.currentTimeMillis());
     }
 
     private void showLogs(String logs) {
-        textDialog("内核日志", logs.isEmpty() ? "暂无内核日志。" : logs).setPositiveButton("关闭", null).show();
+        AlertDialog dialog = trackDialog(textDialog("内核日志", logs.isEmpty() ? "暂无内核日志。" : logs)
+            .setPositiveButton("关闭", null).show());
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private void showSubscriptionNetworkFailure(Subscription.NetworkFailure failure) {
-        new AlertDialog.Builder(this).setTitle("订阅下载失败").setMessage(failure.getMessage())
-            .setNegativeButton("关闭", null).setPositiveButton("诊断与反馈", (dialog, which) -> runDiagnostics(failure)).show();
+        AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle("订阅下载失败").setMessage(failure.getMessage())
+            .setNegativeButton("关闭", null).setPositiveButton("诊断与反馈", (d, which) -> runDiagnostics(failure)).show());
+        BottomSheetHelper.styleAlert(dialog);
     }
 
     private void showDiagnosticReport(String report) {
@@ -4946,12 +5216,13 @@ public final class MainActivity extends ThemedActivity {
                 Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report);
                 startActivity(Intent.createChooser(share, "分享诊断报告"));
             }).show();
+        BottomSheetHelper.asBottomSheet(backgroundDialog);
     }
 
     private AlertDialog.Builder textDialog(String title, String text) {
         TextView content = label(text, 12, TEXT, false);
         content.setTypeface(Typeface.MONOSPACE);
-        content.setPadding(dp(16), dp(12), dp(16), dp(12));
+        content.setPadding(dp(20), dp(12), dp(20), dp(14));
         content.setTextIsSelectable(true);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
@@ -4959,9 +5230,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private LinearLayout column() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        return layout;
+        return ui.column();
     }
 
     private LinearLayout page(FrameLayout parent, int index) {
@@ -4969,63 +5238,43 @@ public final class MainActivity extends ThemedActivity {
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            int left;
+            int top;
+            int right;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                left = safe.left;
+                top = safe.top;
+                right = safe.right;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+            }
+            view.setPadding(left, top, right, 0);
+            return insets;
+        });
         LinearLayout body = column();
-        body.setPadding(dp(20), dp(index == 0 ? 12 : 26), dp(20), dp(28));
+        body.setPadding(dp(18), dp(index == 0 ? 8 : 14), dp(18), dp(28));
         scroll.addView(body);
         parent.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         pages[index] = scroll;
         return body;
     }
 
-    private void header(LinearLayout parent, String title, String description) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(label(title, 30, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
-        TextView version = label("v" + appVersion(), 11, MINT, true);
-        version.setPadding(dp(10), dp(6), dp(10), dp(6));
-        version.setBackground(shape(AppUi.tone(0xff203a35, 0xffdff2e9), 10, false));
-        row.addView(version);
-        add(parent, row, 0);
-        add(parent, label(description, 13, MUTED, false), 5);
-    }
-
     private void addDivider(LinearLayout parent, int inset) {
-        View divider = new View(this);
-        divider.setBackgroundColor(BORDER);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(1));
-        params.setMarginStart(dp(inset));
-        params.setMarginEnd(dp(inset));
-        parent.addView(divider, params);
+        parent.addView(ui.divider(inset, 16));
     }
 
     private void addNavigation(LinearLayout root) {
-        addDivider(root, 0);
-        LinearLayout bar = new LinearLayout(this);
-        bar.setPadding(dp(8), dp(3), dp(8), dp(3));
-        bar.setBackgroundColor(CARD);
         String[] titles = {"概览", "配置", "设置", "关于"};
         int[] icons = {R.drawable.ic_nav_overview, R.drawable.ic_nav_profiles, R.drawable.ic_nav_settings, R.drawable.ic_nav_about};
-        ColorStateList colors = new ColorStateList(new int[][] {{android.R.attr.state_selected}, {}}, new int[] {MINT, MUTED});
-        for (int i = 0; i < navigation.length; i++) {
-            int index = i;
-            Button item = button(titles[i], false);
-            item.setMinHeight(dp(52));
-            item.setMinimumHeight(dp(52));
-            item.setTextSize(12);
-            item.setPadding(dp(2), dp(6), dp(2), dp(6));
-            item.setCompoundDrawablesRelativeWithIntrinsicBounds(0, icons[i], 0, 0);
-            item.setCompoundDrawablePadding(dp(4));
-            item.setCompoundDrawableTintList(colors);
-            item.setTextColor(colors);
-            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2279e7c9), null, shape(Color.WHITE, 12, false)));
-            item.setOnClickListener(view -> {
-                if (index == 2 && selectedPage == 2) settingsNavigation.back();
-                selectPage(index);
-            });
-            navigation[i] = item;
-            bar.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
-        }
-        root.addView(bar);
+        bottomNavBar = new BottomNavBar(this, titles, icons, index -> {
+            if (index == 2 && selectedPage == 2) settingsNavigation.back();
+            selectPage(index);
+        });
+        root.addView(bottomNavBar);
     }
 
     private void selectPage(int index) {
@@ -5035,13 +5284,14 @@ public final class MainActivity extends ThemedActivity {
         if (selectedPage == 3 && refreshButton == null) buildAbout(aboutPage);
         for (int i = 0; i < pages.length; i++) {
             pages[i].setVisibility(i == selectedPage ? View.VISIBLE : View.GONE);
-            navigation[i].setSelected(i == selectedPage);
         }
+        bottomNavBar.select(selectedPage);
         trafficCard.setActive(resumed && selectedPage == 0);
         updateSubscriptionIndicator();
         updateSettingsBack();
         scheduleLatency(0);
         if (selectedPage != previous) {
+            if (selectedPage == 2) render();
             if (selectedPage == 0 && appPreferences().getBoolean("connected", false)) requestStatusRefresh();
             else schedulePoll();
         }
@@ -5076,63 +5326,30 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private LinearLayout card(LinearLayout parent, int top) {
-        LinearLayout layout = column();
-        layout.setPadding(dp(18), dp(18), dp(18), dp(18));
-        layout.setBackground(shape(CARD, 20, true));
+        LinearLayout layout = ui.card(20);
         add(parent, layout, top);
         return layout;
     }
 
     private void add(LinearLayout parent, View child, int top) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(top);
-        parent.addView(child, params);
+        ui.add(parent, child, top);
     }
 
     private TextView label(String value, int size, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        view.setIncludeFontPadding(false);
-        view.setLineSpacing(dp(3), 1.08f);
-        if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        return view;
+        return ui.label(value, size, color, bold);
     }
 
     private Button button(String title, boolean primary) {
-        Button button = new Button(this);
-        button.setText(title);
-        button.setAllCaps(false);
-        button.setTextSize(14);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setMinHeight(dp(50));
-        button.setMinimumWidth(0);
-        button.setMinWidth(0);
-        button.setPadding(dp(12), dp(12), dp(12), dp(12));
-        button.setStateListAnimator(null);
-        button.setGravity(Gravity.CENTER);
-        styleButton(button, primary);
-        return button;
+        return primary ? ui.primaryButton(title) : ui.button(title);
     }
 
     private void styleButton(Button button, boolean primary) {
-        button.setActivated(primary);
-        StateListDrawable states = new StateListDrawable();
-        states.addState(new int[] {-android.R.attr.state_enabled}, shape(AppUi.tone(0xff202c36, 0xffe7ecef), 14, false));
-        states.addState(new int[] {}, shape(primary ? MINT : AppUi.tone(0xff202e3a, 0xffedf2f5), 14, !primary));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x22000000 : 0x2279e7c9), states, null));
-        button.setTextColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}},
-            new int[] {AppUi.tone(0xff708390, 0xff72818c), primary ? AppUi.tone(Color.rgb(8, 39, 34), Color.WHITE) : TEXT}));
+        ui.styleButton(button, primary);
     }
 
     private GradientDrawable shape(int color, int radius, boolean border) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        if (border) shape.setStroke(dp(1), BORDER);
-        return shape;
+        return border ? ui.outlined(color, radius, BORDER, dp(1)) : ui.surface(color, radius);
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return ui.dp(value); }
 }

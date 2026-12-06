@@ -31,13 +31,13 @@ func minclashDNS(raw *RawConfig) {
 	if !p.StrictDNS {
 		return
 	}
-	upstream := []string{dns.MinClashDoHEndpoint}
+	upstream := append([]string(nil), dns.MinClashDoHEndpoints...)
 	bootstrap := []string{"rcode://refused"}
 	if p.Bootstrap {
-		bootstrap = upstream
+		bootstrap = append([]string(nil), upstream...)
 	}
 	raw.DNS = RawDNS{
-		Enable: true, IPv6: true, EnhancedMode: C.DNSFakeIP, FakeIPRange: "198.18.0.1/16",
+		Enable: true, IPv6: true, UseHosts: raw.DNS.UseHosts, EnhancedMode: C.DNSFakeIP, FakeIPRange: "198.18.0.1/16",
 		NameServer: upstream, DirectNameServer: upstream, ProxyServerNameserver: bootstrap,
 		// The upstream parser requires a literal address here. The parsed
 		// strict configuration replaces this placeholder with a refusal.

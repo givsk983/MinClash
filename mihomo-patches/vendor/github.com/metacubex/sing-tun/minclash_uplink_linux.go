@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sagernet/netlink"
@@ -13,7 +14,13 @@ import (
 )
 
 func (m *networkUpdateMonitor) startMinClashAndroidMonitor() error {
-	groups := []uint{unix.RTNLGRP_LINK, unix.RTNLGRP_IPV4_ROUTE, unix.RTNLGRP_IPV6_ROUTE}
+	groups := []uint{
+		unix.RTNLGRP_LINK,
+		unix.RTNLGRP_IPV4_ROUTE,
+		unix.RTNLGRP_IPV6_ROUTE,
+		unix.RTNLGRP_IPV4_IFADDR,
+		unix.RTNLGRP_IPV6_IFADDR,
+	}
 	socket, err := nl.Subscribe(unix.NETLINK_ROUTE, append(groups, unix.RTNLGRP_IPV4_RULE, unix.RTNLGRP_IPV6_RULE)...)
 	if err != nil {
 		m.logger.Warn("subscribe to Android policy rules: ", err)
@@ -35,14 +42,23 @@ func (m *networkUpdateMonitor) startMinClashAndroidFallback(groups []uint) {
 }
 
 func (m *networkUpdateMonitor) pollMinClashAndroidUplink() {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
+	delay := 500 * time.Millisecond
+	const maxDelay = 3 * time.Second
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-m.close:
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			m.emit()
+			if delay < maxDelay {
+				delay *= 2
+				if delay > maxDelay {
+					delay = maxDelay
+				}
+			}
+			timer.Reset(delay)
 		}
 	}
 }
@@ -50,21 +66,27 @@ func (m *networkUpdateMonitor) pollMinClashAndroidUplink() {
 func (m *networkUpdateMonitor) watchMinClashAndroidUplink(socket *nl.NetlinkSocket, fallbackGroups []uint) {
 	// A failed reader may fall back while the monitor remains open.
 	done := make(chan struct{})
+	var closeOnce sync.Once
+	closeSocket := func() {
+		closeOnce.Do(func() {
+			socket.Close()
+		})
+	}
 	go func() {
 		select {
 		case <-m.close:
-			socket.Close()
+			closeSocket()
 		case <-done:
 		}
 	}()
 	go func() {
 		defer close(done)
-		m.readMinClashAndroidUplink(socket, fallbackGroups)
+		m.readMinClashAndroidUplink(socket, closeSocket, fallbackGroups)
 	}()
 }
 
-func (m *networkUpdateMonitor) readMinClashAndroidUplink(socket *nl.NetlinkSocket, fallbackGroups []uint) {
-	defer socket.Close()
+func (m *networkUpdateMonitor) readMinClashAndroidUplink(socket *nl.NetlinkSocket, closeSocket func(), fallbackGroups []uint) {
+	defer closeSocket()
 	for {
 		messages, from, err := socket.Receive()
 		if err != nil {
@@ -93,7 +115,7 @@ func (m *networkUpdateMonitor) readMinClashAndroidUplink(socket *nl.NetlinkSocke
 		for _, message := range messages {
 			switch message.Header.Type {
 			case unix.RTM_NEWLINK, unix.RTM_DELLINK, unix.RTM_NEWROUTE, unix.RTM_DELROUTE,
-				unix.RTM_NEWRULE, unix.RTM_DELRULE:
+				unix.RTM_NEWRULE, unix.RTM_DELRULE, unix.RTM_NEWADDR, unix.RTM_DELADDR:
 				m.emit()
 				break messagesLoop
 			}
@@ -109,9 +131,10 @@ const (
 )
 
 type minclashAndroidTables struct {
-	ipv4, ipv6, vpnTable     int
-	ipv4Blocked, ipv6Blocked bool
-	vpnEnabled, vpnRulesSeen bool
+	ipv4, ipv6, vpnTable       int
+	ipv4Blocked, ipv6Blocked   bool
+	ipv4Policy, ipv6Policy     bool
+	vpnEnabled, vpnRulesSeen   bool
 }
 
 func (tables minclashAndroidTables) tableFor(family int) int {
@@ -133,9 +156,18 @@ func (tables minclashAndroidTables) blockedFor(family int) bool {
 		(family == unix.AF_INET6 && tables.ipv6Blocked))
 }
 
+func (tables minclashAndroidTables) policySeenFor(family int) bool {
+	return tables.vpnTable == 0 && ((family == unix.AF_INET && tables.ipv4Policy) ||
+		(family == unix.AF_INET6 && tables.ipv6Policy))
+}
+
+func minclashTerminalRule(rule netlink.Rule) bool {
+	return rule.Type == unix.FR_ACT_UNREACHABLE || rule.Type == unix.FR_ACT_BLACKHOLE || rule.Type == unix.FR_ACT_PROHIBIT
+}
+
 func minclashAndroidRuleKind(rule netlink.Rule) int {
 	if rule.UIDRange != nil || rule.Invert || rule.IifName != "lo" || rule.OifName != "" ||
-		rule.Table <= 0 || rule.Mask < 0 || rule.Src.Bits() > 0 || rule.Dst.Bits() > 0 {
+		(rule.Table <= 0 && !minclashTerminalRule(rule)) || rule.Mask < 0 || rule.Src.Bits() > 0 || rule.Dst.Bits() > 0 {
 		return 0
 	}
 	mask := rule.Mask & (androidExplicitNetID | androidNetIDMask)
@@ -148,7 +180,8 @@ func minclashAndroidRuleKind(rule netlink.Rule) int {
 func minclashAndroidDefaultTables(rules []netlink.Rule, routes []netlink.Route, tunTable int, overrideVPN bool) minclashAndroidTables {
 	var tables minclashAndroidTables
 	for _, rule := range rules {
-		if rule.Table <= 0 || rule.Table == tunTable {
+		terminal := minclashTerminalRule(rule)
+		if (rule.Table <= 0 && !terminal) || rule.Table == tunTable {
 			continue
 		}
 		if rule.UIDRange != nil && (rule.Mask == androidProtectedVPN || rule.Mask == androidProtectedVPN|androidExplicitNetID) {
@@ -160,7 +193,22 @@ func minclashAndroidDefaultTables(rules []netlink.Rule, routes []netlink.Route, 
 				return minclashAndroidTables{vpnTable: rule.Table, vpnEnabled: true, vpnRulesSeen: true}
 			}
 		}
-		if minclashAndroidRuleKind(rule) != androidNetIDMask || tables.tableFor(rule.Family) != 0 {
+		if minclashAndroidRuleKind(rule) != androidNetIDMask || tables.tableFor(rule.Family) != 0 || tables.blockedFor(rule.Family) {
+			continue
+		}
+		switch rule.Family {
+		case unix.AF_INET:
+			tables.ipv4Policy = true
+		case unix.AF_INET6:
+			tables.ipv6Policy = true
+		}
+		if terminal {
+			switch rule.Family {
+			case unix.AF_INET:
+				tables.ipv4Blocked = true
+			case unix.AF_INET6:
+				tables.ipv6Blocked = true
+			}
 			continue
 		}
 		route, found := minclashAndroidPreferredRoute(routes, rule.Family, rule.Table)
@@ -239,7 +287,7 @@ func minclashAndroidPhysicalFallbacks(rules []netlink.Rule, routes []netlink.Rou
 	}
 	var fallbacks []netlink.Route
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
-		if tables.tableFor(family) != 0 {
+		if tables.tableFor(family) != 0 || tables.blockedFor(family) || tables.policySeenFor(family) {
 			continue
 		}
 		var candidate netlink.Route

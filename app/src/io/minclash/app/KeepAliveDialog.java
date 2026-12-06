@@ -7,7 +7,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -32,7 +31,6 @@ final class KeepAliveDialog {
         TcpKeepAlive.Mode[] selected = {current == TcpKeepAlive.Mode.OFF ? TcpKeepAlive.Mode.BALANCED : current};
         LinearLayout body = ui.column();
         body.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(8));
-        ui.add(body, ui.label("建议先使用均衡档，再根据连接恢复情况调整。", 13, AppUi.MUTED, false), 0);
         LinearLayout[] cards = new LinearLayout[CHOICES.length];
         RadioButton[] indicators = new RadioButton[CHOICES.length];
         Runnable update = () -> {
@@ -40,9 +38,10 @@ final class KeepAliveDialog {
                 boolean checked = CHOICES[i].mode() == selected[0];
                 cards[i].setSelected(checked);
                 indicators[i].setChecked(checked);
-                GradientDrawable shape = ui.shape(checked ? AppUi.tone(0xff1b3430, 0xffe2f2ea) : AppUi.BG, 14);
-                shape.setStroke(ui.dp(checked ? 2 : 1), checked ? AppUi.MINT : AppUi.BORDER);
-                cards[i].setBackground(new RippleDrawable(ColorStateList.valueOf(0x2279e7c9), shape, null));
+                GradientDrawable shape = checked
+                    ? ui.outlined(AppUi.ACCENT_SOFT, 16, AppUi.MINT, ui.dp(2))
+                    : ui.outlined(AppUi.SURFACE_ALT, 16, AppUi.BORDER, ui.dp(1));
+                cards[i].setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE), shape, null));
             }
         };
         for (int i = 0; i < CHOICES.length; i++) {
@@ -50,7 +49,7 @@ final class KeepAliveDialog {
             LinearLayout card = new LinearLayout(context);
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setPadding(ui.dp(12), ui.dp(14), ui.dp(14), ui.dp(14));
-            card.setMinimumHeight(ui.dp(96));
+            card.setMinimumHeight(ui.dp(92));
             card.setFocusable(true);
             card.setContentDescription(choice.mode().label + (choice.mode() == TcpKeepAlive.Mode.BALANCED ? "，推荐。" : "。")
                 + choice.description() + choice.timing());
@@ -76,22 +75,20 @@ final class KeepAliveDialog {
             LinearLayout.LayoutParams contentParams = new LinearLayout.LayoutParams(0, -2, 1);
             contentParams.leftMargin = ui.dp(8);
             card.addView(content, contentParams);
-            LinearLayout heading = new LinearLayout(context);
-            heading.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout heading = ui.row();
             heading.addView(ui.label(choice.mode().label, 16, AppUi.TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
             if (choice.mode() == TcpKeepAlive.Mode.BALANCED) {
-                TextView badge = ui.label("推荐", 11, AppUi.MINT, true);
-                badge.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2));
-                badge.setBackground(ui.shape(AppUi.tone(0xff203a35, 0xffdff2e9), 6));
-                heading.addView(badge);
+                heading.addView(ui.pill("推荐", AppUi.MINT, AppUi.ACCENT_SOFT));
             }
             ui.add(content, heading, 0);
             ui.add(content, ui.label(choice.description(), 13, AppUi.TEXT, false), 5);
-            ui.add(content, ui.label(choice.timing(), 12, AppUi.MUTED, false), 7);
+            TextView timing = ui.label(choice.timing(), 12, AppUi.MUTED, false);
+            ui.tnum(timing);
+            ui.add(content, timing, 6);
             cards[i] = card;
             indicators[i] = indicator;
             card.setOnClickListener(view -> { selected[0] = choice.mode(); update.run(); });
-            ui.add(body, card, i == 0 ? 14 : 10);
+            ui.add(body, card, i == 0 ? 4 : 10);
         }
         update.run();
         ui.add(body, ui.label("三档均在连续 3 次探测无响应后判定连接失效。上述参数不代表消息刷新间隔。", 12, AppUi.MUTED, false), 14);
@@ -100,13 +97,13 @@ final class KeepAliveDialog {
         ScrollView scroll = new ScrollView(context);
         scroll.setClipToPadding(false);
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
-        AlertDialog dialog = new AlertDialog.Builder(context).setTitle("保活强度").setView(scroll)
-            .setNegativeButton("取消", null).setPositiveButton("保存设置", (view, which) -> onSave.accept(selected[0])).create();
+        AlertDialog dialog = new AlertDialog.Builder(context)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(context, "保活强度", "建议先使用均衡档，再根据连接恢复情况调整"))
+            .setView(scroll)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存设置", (view, which) -> onSave.accept(selected[0])).create();
         dialog.show();
-        if (dialog.getWindow() != null) {
-            int availableWidth = context.getResources().getDisplayMetrics().widthPixels - ui.dp(32);
-            dialog.getWindow().setLayout(Math.min(availableWidth, ui.dp(480)), ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        BottomSheetHelper.asBottomSheet(dialog);
         return dialog;
     }
 

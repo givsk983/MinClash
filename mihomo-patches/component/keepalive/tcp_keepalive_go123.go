@@ -3,7 +3,10 @@
 // MinClash modification, 2026-11-14: bound retries for opted-in Root TCP sockets.
 package keepalive
 
-import "net"
+import (
+	"net"
+	"time"
+)
 
 type TCPConn interface {
 	net.Conn
@@ -12,12 +15,17 @@ type TCPConn interface {
 }
 
 func keepAliveConfig() net.KeepAliveConfig {
+	idle, interval, minclash := minclashKeepAliveSettings()
+	if !minclash {
+		idle = time.Duration(keepAliveIdle.Load())
+		interval = time.Duration(keepAliveInterval.Load())
+	}
 	config := net.KeepAliveConfig{
 		Enable:   true,
-		Idle:     KeepAliveIdle(),
-		Interval: KeepAliveInterval(),
+		Idle:     idle,
+		Interval: interval,
 	}
-	if minclashKeepAlive() && SupportTCPKeepAliveCount() {
+	if minclash && SupportTCPKeepAliveCount() {
 		config.Count = 3
 	} else if !SupportTCPKeepAliveCount() {
 		// it's recommended to set both Idle and Interval to non-negative values in conjunction with a -1

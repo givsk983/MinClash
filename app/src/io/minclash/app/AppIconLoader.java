@@ -58,6 +58,7 @@ final class AppIconLoader {
 
     void request(String name, boolean allowRoot) {
         if (closed || cache.get(name) != null || (runningGeneration == generation && inFlight.contains(name))) return;
+        pending.remove(name);
         pending.put(name, allowRoot);
         if (!running) {
             main.removeCallbacks(dispatch);
@@ -68,9 +69,10 @@ final class AppIconLoader {
     private void dispatch() {
         if (closed || running || pending.isEmpty()) return;
         Map<String, Boolean> batch = new LinkedHashMap<>();
-        for (String name : new ArrayList<>(pending.keySet())) {
+        List<String> keys = new ArrayList<>(pending.keySet());
+        for (int i = keys.size() - 1; i >= 0 && batch.size() < 12; i--) {
+            String name = keys.get(i);
             batch.put(name, pending.remove(name));
-            if (batch.size() == 12) break;
         }
         int current = generation;
         runningGeneration = current;
@@ -122,6 +124,6 @@ final class AppIconLoader {
         closed = true;
         stopObserving();
         cache.evictAll();
-        worker.shutdown();
+        worker.shutdownNow();
     }
 }

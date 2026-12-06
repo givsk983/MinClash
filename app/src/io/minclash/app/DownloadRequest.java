@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.RejectedExecutionException;
@@ -47,6 +48,7 @@ final class DownloadRequest implements AutoCloseable {
     private HttpURLConnection connection;
     private ScheduledFuture<?> alarm;
     private CompletableFuture<?> pending;
+    private Future<?> job;
     private boolean cancelled, expired, sealed;
 
     DownloadRequest() { this(SUBSCRIPTION_TIMEOUT_MS); }
@@ -79,11 +81,18 @@ final class DownloadRequest implements AutoCloseable {
             pending = result;
             if (alarm == null) alarm = CLOCK.schedule(this::expire, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         }
+        Future<?> submitted = null;
         try {
-            NETWORK.execute(() -> {
+            submitted = NETWORK.submit(() -> {
                 try { check(); result.complete(operation.call()); }
-                catch (Exception error) { result.completeExceptionally(error); }
+                catch (Throwable error) { result.completeExceptionally(error); }
             });
+            synchronized (this) {
+                if (pending == result) {
+                    if (cancelled || expired) submitted.cancel(true);
+                    else job = submitted;
+                }
+            }
             return result.get();
         } catch (RejectedExecutionException busy) {
             throw new IOException("同时进行的订阅请求较多，请稍后重试。");
@@ -96,7 +105,10 @@ final class DownloadRequest implements AutoCloseable {
             if (failed.getCause() instanceof RuntimeException error) throw error;
             throw new IOException("无法读取订阅，请重试。");
         } finally {
-            synchronized (this) { if (pending == result) pending = null; }
+            synchronized (this) {
+                if (pending == result) pending = null;
+                if (submitted != null && job == submitted) job = null;
+            }
         }
     }
 
@@ -113,25 +125,31 @@ final class DownloadRequest implements AutoCloseable {
 
     boolean cancel() {
         HttpURLConnection current;
+        Future<?> activeJob;
         synchronized (this) {
             if (sealed) return false;
             cancelled = true;
             if (alarm != null) alarm.cancel(false);
             if (pending != null) pending.completeExceptionally(new Cancelled());
             current = connection;
+            activeJob = job;
         }
+        if (activeJob != null) activeJob.cancel(true);
         disconnect(current);
         return true;
     }
 
     private void expire() {
         HttpURLConnection current;
+        Future<?> activeJob;
         synchronized (this) {
             if (sealed || cancelled) return;
             expired = true;
             if (pending != null) pending.completeExceptionally(new Expired());
             current = connection;
+            activeJob = job;
         }
+        if (activeJob != null) activeJob.cancel(true);
         disconnect(current);
     }
 

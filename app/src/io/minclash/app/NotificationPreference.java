@@ -10,34 +10,39 @@ import java.nio.file.StandardCopyOption;
 
 /** One UI writer, uncached readers in both processes. Publish only a fully synced value. */
 final class NotificationPreference {
+    private static final Object LOCK = new Object();
     private final File file;
 
     NotificationPreference(File directory) { file = new File(directory, "notification-control"); }
 
     boolean enabled(boolean legacy) throws IOException {
-        try (FileInputStream input = new FileInputStream(file)) {
-            int value = input.read();
-            if ((value != '0' && value != '1') || input.read() != -1) {
-                throw new IOException("Invalid notification preference");
+        synchronized (LOCK) {
+            try (FileInputStream input = new FileInputStream(file)) {
+                int value = input.read();
+                if ((value != '0' && value != '1') || input.read() != -1) {
+                    throw new IOException("Invalid notification preference");
+                }
+                return value == '1';
+            } catch (FileNotFoundException missing) {
+                if (file.exists()) throw missing;
+                return legacy;
             }
-            return value == '1';
-        } catch (FileNotFoundException missing) {
-            if (file.exists()) throw missing;
-            return legacy;
         }
     }
 
-    synchronized void setEnabled(boolean enabled) throws IOException {
-        File pending = new File(file.getPath() + ".tmp");
-        try {
-            try (FileOutputStream output = new FileOutputStream(pending)) {
-                output.write(enabled ? '1' : '0');
-                output.getFD().sync();
+    void setEnabled(boolean enabled) throws IOException {
+        synchronized (LOCK) {
+            File pending = new File(file.getPath() + ".tmp");
+            try {
+                try (FileOutputStream output = new FileOutputStream(pending)) {
+                    output.write(enabled ? '1' : '0');
+                    output.getFD().sync();
+                }
+                Files.move(pending.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(pending.toPath());
             }
-            Files.move(pending.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(pending.toPath());
         }
     }
 }

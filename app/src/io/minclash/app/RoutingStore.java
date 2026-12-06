@@ -258,7 +258,9 @@ final class RoutingStore {
     private static State inactiveProfile(JSONObject saved, String key, String id) throws Exception {
         JSONArray profiles = saved.optJSONArray(INACTIVE_PROFILES);
         int index = inactiveProfileIndex(profiles, key, id);
-        return index < 0 ? null : decodeState(profiles.getJSONObject(index));
+        if (index < 0) return null;
+        JSONObject entry = profiles.getJSONObject(index);
+        return decodeState(entry, entry.optInt("version", 0) < 3);
     }
 
     private static int inactiveProfileIndex(JSONArray profiles, String key, String id) throws Exception {
@@ -282,7 +284,9 @@ final class RoutingStore {
         }
         JSONArray profiles = saved == null ? null : saved.optJSONArray(INACTIVE_PROFILES);
         int index = inactiveProfileIndex(profiles, subscription ? "subscription" : "localId", id);
-        return index < 0 ? null : new SavedProfile(decodeState(profiles.getJSONObject(index)), index);
+        if (index < 0) return null;
+        JSONObject entry = profiles.getJSONObject(index);
+        return new SavedProfile(decodeState(entry, entry.optInt("version", 0) < 3), index);
     }
 
     private SavedProfile requireSameProfile(JSONObject saved, SavedProfile expected) throws Exception {
@@ -497,7 +501,7 @@ final class RoutingStore {
     }
 
     private State activeState(JSONObject object) throws Exception {
-        State state = decodeState(object);
+        State state = decodeState(object, object.getInt("version") < 3);
         return identify(state, state.subscription() == null ? legacyAddress() : "");
     }
 
@@ -531,7 +535,8 @@ final class RoutingStore {
         List<State> result = new ArrayList<>();
         JSONArray profiles = object == null ? null : object.optJSONArray(INACTIVE_PROFILES);
         if (profiles != null) for (int index = 0; index < profiles.length(); index++) {
-            result.add(identify(decodeState(profiles.getJSONObject(index)), ""));
+            JSONObject entry = profiles.getJSONObject(index);
+            result.add(identify(decodeState(entry, entry.optInt("version", 0) < 3), ""));
         }
         return result;
     }
@@ -580,6 +585,10 @@ final class RoutingStore {
     }
 
     static State decodeState(JSONObject object) throws Exception {
+        return decodeState(object, true);
+    }
+
+    private static State decodeState(JSONObject object, boolean normalizeSource) throws Exception {
         int version = object.getInt("version");
         if (version < 1 || version > 3) throw new IOException("应用分流设置版本不受支持。");
         JSONObject rules = object.getJSONObject("applications");
@@ -596,7 +605,9 @@ final class RoutingStore {
         if (nodes != null && !(nodes instanceof String)) throw new IOException("私人节点设置无效。");
         Object nodesEnabled = object.opt("privateNodesEnabled");
         if (nodesEnabled != null && !(nodesEnabled instanceof Boolean)) throw new IOException("私人节点开关无效。");
-        return new State(Profile.normalize(object.getString("source").getBytes(StandardCharsets.UTF_8)), applications,
+        byte[] rawSource = object.getString("source").getBytes(StandardCharsets.UTF_8);
+        byte[] source = normalizeSource ? Profile.normalize(rawSource) : rawSource;
+        return new State(source, applications,
             object.optString("subscription", null), PersonalRules.parse(version == 1 ? null : object.getJSONArray("personalRules")),
             bypassed, object.optString("localId", null), object.optString("localName", null), proxyDns == null ? "" : (String) proxyDns,
             nodes == null ? "" : (String) nodes, Boolean.TRUE.equals(nodesEnabled),
@@ -746,13 +757,7 @@ final class RoutingStore {
     }
 
     static byte[] render(State state, TunSettings tun) throws IOException {
-        byte[] merged = Profile.withPersonalRules(state.sourceWithPrivateNodes(), state.applications(), state.rules(), state.bypassedApps());
-        if (!state.proxyDnsTarget().isEmpty() && state.dnsSettings().hasResolverOverrides()) {
-            throw new Profile.ProxyDnsConflict("请先将「DNS 查询出口」改为跟随原配置，再保存自定义 DNS 上游或按域名解析设置。");
-        }
-        merged = Profile.withAdvancedDns(merged, state.dnsSettings(), !state.bypassedApps().isEmpty());
-        if (!state.proxyDnsTarget().isEmpty()) merged = Profile.withProxyDns(merged, state.proxyDnsTarget());
-        return tun.equals(TunSettings.DEFAULT) ? merged : Profile.withTunSettings(merged, tun);
+        return Profile.renderState(state, tun);
     }
 
     void checkExperimentalAccess(State state) throws Exception {

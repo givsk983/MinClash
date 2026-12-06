@@ -6,13 +6,14 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	minClashUplinkEvidenceAge     = 30 * time.Second
 	minClashUplinkEvidenceMinDial = 2 * time.Second
-	minClashDegradedTimeout       = 800 * time.Millisecond
+	minClashDegradedTimeout       = 1200 * time.Millisecond
 )
 
 var (
@@ -43,7 +44,7 @@ func MinClashShouldResetIPv6(err error) bool {
 // MinClashUplinkHealth belongs to one Android TUN interface monitor.
 type MinClashUplinkHealth struct {
 	mu         sync.Mutex
-	generation uint64
+	generation atomic.Uint64
 	paths      map[string]*minClashUplinkPath
 }
 
@@ -51,6 +52,7 @@ type minClashUplinkPath struct {
 	ipv4Success  time.Time
 	ipv6Success  time.Time
 	ipv6Timeouts [3]minClashIPv6Timeout
+	probing      bool
 }
 
 type minClashIPv6Timeout struct {
@@ -62,21 +64,23 @@ type minClashIPv6Timeout struct {
 func (h *MinClashUplinkHealth) Reset() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.generation++
+	h.generation.Add(1)
 	h.paths = nil
 }
 
 func (h *MinClashUplinkHealth) currentGeneration() uint64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.generation
+	return h.generation.Load()
 }
 
 func (h *MinClashUplinkHealth) degraded(generation uint64, iface string, now time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.degradedLocked(generation, iface, now)
+}
+
+func (h *MinClashUplinkHealth) degradedLocked(generation uint64, iface string, now time.Time) bool {
 	path := h.paths[iface]
-	if generation != h.generation || path == nil || !minClashFreshEvidence(path.ipv4Success, now) {
+	if generation != h.generation.Load() || path == nil || !minClashFreshEvidence(path.ipv4Success, now) {
 		return false
 	}
 	for _, failure := range path.ipv6Timeouts {
@@ -87,6 +91,59 @@ func (h *MinClashUplinkHealth) degraded(generation uint64, iface string, now tim
 	return true
 }
 
+func (h *MinClashUplinkHealth) beginDial(generation uint64, iface string, now time.Time) (shortened, probe bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	path := h.paths[iface]
+	if generation != h.generation.Load() || path == nil || !minClashFreshEvidence(path.ipv4Success, now) {
+		return false, false
+	}
+	allFresh := true
+	allSeen := true
+	for _, failure := range path.ipv6Timeouts {
+		if failure.at.IsZero() {
+			allSeen = false
+			allFresh = false
+			break
+		}
+		if !minClashFreshEvidence(failure.at, now) {
+			allFresh = false
+		}
+	}
+	if allFresh {
+		return true, false
+	}
+	if allSeen {
+		if path.probing {
+			return true, false
+		}
+		path.probing = true
+		return false, true
+	}
+	return false, false
+}
+
+func (h *MinClashUplinkHealth) endProbe(generation uint64, iface string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if generation != h.generation.Load() {
+		return
+	}
+	if path := h.paths[iface]; path != nil {
+		path.probing = false
+	}
+}
+
+func (h *MinClashUplinkHealth) stillDegradedOrProbing(generation uint64, iface string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.degradedLocked(generation, iface, now) {
+		return true
+	}
+	path := h.paths[iface]
+	return generation == h.generation.Load() && path != nil && path.probing
+}
+
 func minClashFreshEvidence(at, now time.Time) bool {
 	return !at.IsZero() && now.Sub(at) < minClashUplinkEvidenceAge
 }
@@ -94,7 +151,7 @@ func minClashFreshEvidence(at, now time.Time) bool {
 func (h *MinClashUplinkHealth) observe(generation uint64, iface string, ip netip.Addr, started, now time.Time, connected bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if generation != h.generation {
+	if generation != h.generation.Load() {
 		return
 	}
 	path := h.paths[iface]
@@ -159,7 +216,13 @@ func (h *MinClashUplinkHealth) dial(ctx context.Context, dialer NetDialer, netwo
 
 	dialCtx := ctx
 	started := time.Now()
-	shortened := ipv6 && h.degraded(generation, iface, started)
+	shortened, isProbe := false, false
+	if ipv6 {
+		shortened, isProbe = h.beginDial(generation, iface, started)
+		if isProbe {
+			defer h.endProbe(generation, iface)
+		}
+	}
 	if shortened {
 		var cancel context.CancelFunc
 		dialCtx, cancel = context.WithTimeout(ctx, minClashDegradedTimeout)
@@ -179,7 +242,7 @@ func (h *MinClashUplinkHealth) dial(ctx context.Context, dialer NetDialer, netwo
 		if !shortened && now.Sub(started) >= minClashUplinkEvidenceMinDial {
 			h.observe(generation, iface, ip, started, now, false)
 		} else if shortened && dialCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil &&
-			h.degraded(generation, iface, now) {
+			h.stillDegradedOrProbing(generation, iface, now) {
 			return nil, minClashIPv6DialTimeout{err}
 		}
 	}

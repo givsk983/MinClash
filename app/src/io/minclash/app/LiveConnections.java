@@ -14,6 +14,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -148,14 +153,46 @@ final class LiveConnections {
         Set<String> ids = new LinkedHashSet<>();
         olderConnectionIds(Controller.connections(), apps, cutoff).values().forEach(ids::addAll);
         int processed = 0;
-        for (String id : ids) {
-            try { Controller.closeConnection(id); }
-            catch (Exception error) {
-                throw new IOException("已处理 " + processed + " 条旧连接，其余暂时无法断开。", error);
+        if (ids.size() <= 1) {
+            for (String id : ids) {
+                try { Controller.closeConnection(id); }
+                catch (Exception error) {
+                    throw new IOException("已处理 " + processed + " 条旧连接，其余暂时无法断开。", error);
+                }
+                processed++;
             }
-            processed++;
+            return processed;
         }
-        return processed;
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, ids.size()), runnable -> {
+            Thread thread = new Thread(runnable, "minclash-disconnect");
+            thread.setDaemon(true);
+            return thread;
+        });
+        List<Future<?>> futures = new ArrayList<>(ids.size());
+        try {
+            ExecutorCompletionService<Void> completion = new ExecutorCompletionService<>(pool);
+            for (String id : ids) {
+                futures.add(completion.submit(() -> {
+                    Controller.closeConnection(id);
+                    return null;
+                }));
+            }
+            for (int i = 0; i < ids.size(); i++) {
+                try {
+                    completion.take().get();
+                    processed++;
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("已处理 " + processed + " 条旧连接，其余暂时无法断开。", interrupted);
+                } catch (ExecutionException error) {
+                    throw new IOException("已处理 " + processed + " 条旧连接，其余暂时无法断开。", error.getCause());
+                }
+            }
+            return processed;
+        } finally {
+            for (Future<?> future : futures) future.cancel(true);
+            pool.shutdownNow();
+        }
     }
 
     static Map<String, Set<String>> olderConnectionIds(JSONObject snapshot, Map<String, AppIdentity> apps, Instant cutoff)

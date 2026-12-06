@@ -14,10 +14,10 @@ func TestMinClashDNSOverride(t *testing.T) {
 	old := protection.Runtime
 	defer func() { protection.Runtime = old }()
 	protection.Runtime = protection.Policy{Version: 1, StrictDNS: true, DNSProxy: "Safe"}
-	raw := &RawConfig{DNS: RawDNS{NameServer: []string{"system"}, Fallback: []string{"223.5.5.5"}, ProxyServerNameserver: []string{"system"}}}
+	raw := &RawConfig{DNS: RawDNS{UseHosts: true, NameServer: []string{"system"}, Fallback: []string{"223.5.5.5"}, ProxyServerNameserver: []string{"system"}}}
 	minclashDNS(raw)
-	if len(raw.DNS.Fallback) != 0 || raw.DNS.ProxyServerNameserver[0] != "rcode://refused" || raw.DNS.NameServer[0] != dns.MinClashDoHEndpoint {
-		t.Fatal("subscription DNS survived")
+	if len(raw.DNS.Fallback) != 0 || raw.DNS.ProxyServerNameserver[0] != "rcode://refused" || raw.DNS.NameServer[0] != dns.MinClashDoHEndpoint || !raw.DNS.UseHosts {
+		t.Fatal("subscription DNS survived or UseHosts dropped")
 	}
 	if _, err := parseDNS(raw, nil); err != nil {
 		t.Fatal(err)

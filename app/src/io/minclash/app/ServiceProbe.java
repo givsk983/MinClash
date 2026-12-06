@@ -50,6 +50,10 @@ final class ServiceProbe {
     private static final int MAX_REDIRECTS = 2;
 
     static Result run(Site site) {
+        return run(site, null);
+    }
+
+    static Result run(Site site, java.util.function.Consumer<HttpsURLConnection> activeConnection) {
         URI endpoint = site.endpoint;
         try {
             for (int redirects = 0; ; redirects++) {
@@ -58,6 +62,7 @@ final class ServiceProbe {
                 // cannot silently substitute another route for the app's normal TUN path.
                 HttpsURLConnection connection = (HttpsURLConnection) endpoint.toURL().openConnection(Proxy.NO_PROXY);
                 try {
+                    if (activeConnection != null) activeConnection.accept(connection);
                     connection.setConnectTimeout(TIMEOUT_MS);
                     connection.setReadTimeout(TIMEOUT_MS);
                     connection.setUseCaches(false);
@@ -72,6 +77,7 @@ final class ServiceProbe {
                         || redirects >= MAX_REDIRECTS || !canFollow(site, redirect)) return result;
                     endpoint = redirect;
                 } finally {
+                    if (activeConnection != null) activeConnection.accept(null);
                     connection.disconnect();
                 }
             }

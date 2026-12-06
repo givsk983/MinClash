@@ -46,6 +46,14 @@ func TestMinClashDoHIsolatesTLSAndRejectsRedirects(t *testing.T) {
 			if _, err := transport.DialContext(context.Background(), "tcp", "unexpected.invalid:443"); !errors.Is(err, errMinClashDNSBootstrapSocket) {
 				t.Fatalf("bootstrap allowed an unexpected target: %v", err)
 			}
+			if _, err := transport.DialContext(context.Background(), "tcp", "1.1.1.1:80"); !errors.Is(err, errMinClashDNSBootstrapSocket) {
+				t.Fatalf("bootstrap allowed an unexpected port: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if _, err := transport.DialContext(ctx, "tcp", "[2606:4700:4700::1111]:443"); errors.Is(err, errMinClashDNSBootstrapSocket) {
+				t.Fatalf("bootstrap rejected IPv6 Cloudflare endpoint: %v", err)
+			}
 		}
 	}
 }

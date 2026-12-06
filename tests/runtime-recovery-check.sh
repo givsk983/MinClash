@@ -13,7 +13,7 @@ runtime_now() { printf '%s\n' "$clock"; }
     enabled() { :; }
     sleep() { printf '%s\n' "$1" >> "$elapsed"; }
     uplink_snapshot() {
-        case "$(wc -l < "$elapsed")" in
+        case "$(($(wc -l < "$elapsed")))" in
             0) printf 'mobile\n' ;;
             1) : ;;
             *) printf '%s\n' "$restored" ;;
@@ -123,6 +123,7 @@ if tun_ready_for_uplink '-6 wlan0 default'; then echo 'Missing IPv4 TUN route re
             clock=$((clock + $1))
         fi
     }
+    supervisor_sleep() { sleep "$1"; }
 
     run_supervisor
     expected='starting

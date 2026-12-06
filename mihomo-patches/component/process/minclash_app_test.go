@@ -114,4 +114,46 @@ func TestMinClashExactSocketFallbackChecksBothFamilies(t *testing.T) {
 			t.Fatalf("/proc replaced competing UID evidence from a dump (complete %v) to authorize UID %d", complete, got)
 		}
 	}
+
+	unconnected := func(owner *socketOwner, m *C.Metadata, ipv6 bool) bool {
+		if !ipv6 {
+			owner.consider(m, src, netip.MustParseAddrPort("0.0.0.0:0"), 10121)
+		}
+		return true
+	}
+	procCalls := 0
+	countingProc := func(owner *socketOwner, m *C.Metadata, ipv6 bool) bool {
+		procCalls++
+		return empty(owner, m, ipv6)
+	}
+	if got := minclashCollectSocketOwner(&metadata, unconnected, countingProc, true).verifiedCompleteUID(C.UDP); got != 10121 || procCalls != 0 {
+		t.Fatalf("complete dual-stack unconnected UDP failed (%d, procCalls=%d)", got, procCalls)
+	}
+	if got := minclashCollectSocketOwner(&metadata, empty, proc, true).verifiedCompleteUID(C.TCP); got != 10121 {
+		t.Fatalf("complete exact match should verify TCP (%d)", got)
+	}
+	if got := minclashCollectSocketOwner(&metadata, unconnected, empty, true).verifiedCompleteUID(C.TCP); got != 0 {
+		t.Fatalf("unconnected socket authorized TCP UID %d", got)
+	}
+	if got := minclashCollectSocketOwner(&metadata, interruptedMatch, empty, true).verifiedCompleteUID(C.UDP); got != 0 {
+		t.Fatalf("interrupted dump authorized UDP UID %d", got)
+	}
+	competingOther := func(owner *socketOwner, m *C.Metadata, ipv6 bool) bool {
+		if ipv6 {
+			owner.consider(m, netip.MustParseAddrPort("[::ffff:192.0.2.10]:34567"), otherDst, 10120)
+		}
+		return true
+	}
+	if got := minclashCollectSocketOwner(&metadata, competingOther, unconnected, true).verifiedCompleteUID(C.UDP); got != 0 {
+		t.Fatalf("competing UID on port authorized unconnected UDP UID %d", got)
+	}
+	interruptedUnconnected := func(owner *socketOwner, m *C.Metadata, ipv6 bool) bool {
+		if !ipv6 {
+			owner.consider(m, src, netip.MustParseAddrPort("0.0.0.0:0"), 10121)
+		}
+		return false
+	}
+	if got := minclashCollectSocketOwner(&metadata, interruptedUnconnected, unconnected, true).verifiedCompleteUID(C.UDP); got != 10121 {
+		t.Fatalf("clean /proc fallback after interrupted netlink dump rejected valid UDP UID %d", got)
+	}
 }

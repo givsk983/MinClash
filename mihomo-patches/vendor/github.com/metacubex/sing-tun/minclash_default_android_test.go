@@ -69,4 +69,15 @@ func TestMinClashAndroidClearsLostUplink(t *testing.T) {
 	if iface, blocked := m.DefaultInterfaceForDestination(netip.MustParseAddr("fd00:7::3")); iface != nil || !blocked {
 		t.Fatal("specifically routed fallback ignored a terminal default policy")
 	}
+
+	vpnRule := netlink.Rule{Family: unix.AF_INET, Table: 1000, IifName: "lo", Mask: androidProtectedVPN | androidExplicitNetID, UIDRange: netlink.NewRuleUIDRange(10000, 19999)}
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{vpnRule, newRule}, []netlink.Route{newRoute}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{vpnRule}, nil); err != ErrNoRoute {
+		t.Fatalf("expected ErrNoRoute on total drop: %v", err)
+	}
+	if m.DefaultInterface() != nil || m.androidUplink != "" {
+		t.Fatal("stale uplink survived total route drop when VPN rules were present")
+	}
 }

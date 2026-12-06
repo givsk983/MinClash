@@ -20,19 +20,30 @@ with_hotspot_lock() {
 }
 
 hotspot_state() {
-    [ "$(cat "$DATA/hotspot-state" 2>/dev/null)" = "$1" ] ||
-        printf '%s\n' "$1" > "$DATA/hotspot-state"
+    [ "$(cat "$DATA/hotspot-state" 2>/dev/null)" != "$1" ] || return 0
+    printf '%s\n' "$1" > "$DATA/hotspot-state.new" &&
+        mv -f "$DATA/hotspot-state.new" "$DATA/hotspot-state"
 }
 
 hotspot_now() { runtime_now; }
-hotspot_reason() { printf '%s\n' "$1" > "$DATA/hotspot-reason"; }
+hotspot_reason() {
+    [ "$(cat "$DATA/hotspot-reason" 2>/dev/null)" != "$1" ] || return 0
+    printf '%s\n' "$1" > "$DATA/hotspot-reason.new" &&
+        mv -f "$DATA/hotspot-reason.new" "$DATA/hotspot-reason"
+}
 hotspot_tables_available() {
     hotspot_iptables -4 -t nat -S PREROUTING >/dev/null 2>&1 &&
         hotspot_iptables -4 -t filter -S FORWARD >/dev/null 2>&1
 }
 hotspot_filter6_available() { hotspot_iptables -6 -t filter -S FORWARD >/dev/null 2>&1; }
 hotspot_commands_available() { [ -x "$IP" ] && [ -x /system/bin/settings ]; }
-hotspot_ipv4_uplink() { uplink_routes | awk '$1 == "-4" { found=1 } END { exit !found }'; }
+hotspot_ipv4_uplink() {
+    if [ -n "${1:-}" ]; then
+        printf '%s\n' "$1" | grep -q '^-4 '
+    else
+        uplink_routes | awk '$1 == "-4" { found=1 } END { exit !found }'
+    fi
+}
 
 hotspot_preflight() {
     local now
@@ -45,7 +56,9 @@ hotspot_preflight() {
 }
 
 hotspot_counters() {
-    hotspot_iptables -4 -t filter -nvxL "$HOTSPOT_FWD" 2>/dev/null | awk -v tun="$IFACE" '
+    local output
+    output=$(hotspot_iptables -4 -t filter -nvxL "$HOTSPOT_FWD" 2>/dev/null) || return 1
+    printf '%s\n' "$output" | awk -v tun="$IFACE" '
         $3 == "ACCEPT" { if ($7 == tun) sent+=$1; if ($6 == tun) received+=$1 }
         END { printf "%.0f %.0f\n", sent, received }'
 }
@@ -69,11 +82,13 @@ hotspot_interfaces() {
         }' | sort -u
     ) || return 1
     routes=$("$IP" -4 route show table 97 2>/dev/null; "$IP" -6 route show table 97 2>/dev/null)
-    for dev in $candidates; do
-        case "$dev" in lo|"$IFACE"|*[!a-zA-Z0-9_.-]*) continue ;; esac
-        printf '%s\n' "$routes" | awk -v dev="$dev" '
+    printf '%s\n' "$candidates" | while IFS= read -r dev; do
+        case "$dev" in ''|-*|lo|"$IFACE"|*[!a-zA-Z0-9_.-]*) continue ;; esac
+        if printf '%s\n' "$routes" | awk -v dev="$dev" '
             $1 != "default" { for (i=1; i<NF; i++) if ($i == "dev" && $(i+1) == dev) found=1 }
-            END { exit !found }' && printf '%s\n' "$dev"
+            END { exit !found }'; then
+            printf '%s\n' "$dev"
+        fi
     done
     return 0
 }
@@ -95,8 +110,13 @@ hotspot_rules_ready() {
 }
 
 hotspot_bpf_status() {
-    /system/bin/dumpsys tethering 2>/dev/null |
-        awk '$1 == "mIsBpfEnabled:" { print $2; exit }'
+    local output
+    if command -v has_timeout >/dev/null 2>&1 && has_timeout; then
+        output=$(run_with_timeout 5 /system/bin/dumpsys tethering 6>&- 8>&- 9>&- 2>/dev/null) || return 1
+    else
+        output=$(/system/bin/dumpsys tethering 6>&- 8>&- 9>&- 2>/dev/null) || return 1
+    fi
+    printf '%s\n' "$output" | awk '$1 == "mIsBpfEnabled:" { print $2; exit }'
 }
 
 hotspot_bpf_ready() {
@@ -107,11 +127,12 @@ hotspot_bpf_ready() {
     fi
     case "$checked" in ''|*[!0-9]*) checked=0 ;; esac
     if [ "$boot" != "$BOOT_ID" ] || [ "$((now - checked))" -ge 30 ] || [ "$now" -lt "$checked" ]; then
-        state=$(hotspot_bpf_status)
+        state=$(hotspot_bpf_status) || state=
         case "$state" in true|false) ;; *)
             if [ -d /sys/fs/bpf/tethering ]; then state=unknown; else state=false; fi ;;
         esac
-        printf '%s\n%s\n%s\n' "$BOOT_ID" "$state" "$now" > "$DATA/hotspot-bpf-check"
+        printf '%s\n%s\n%s\n' "$BOOT_ID" "$state" "$now" > "$DATA/hotspot-bpf-check.new" &&
+            mv -f "$DATA/hotspot-bpf-check.new" "$DATA/hotspot-bpf-check"
     fi
     [ "$state" = false ]
 }
@@ -123,12 +144,23 @@ hotspot_iptables() {
     "$command" -w 2 "$@"
 }
 
+hotspot_chain_first() {
+    local rules
+    rules=$(hotspot_iptables "$1" -t "$2" -S "$3" 2>/dev/null) || return 1
+    printf '%s\n' "$rules" | awk -v chain="$3" -v target="$4" '
+        $1 == "-A" && $2 == chain { found = ($0 ~ ("-j " target "([[:space:]]|$)")); exit }
+        END { exit !found }'
+}
+
 hotspot_android_command() {
-    local output result
+    local output result=0
     # cmd passes its stdio FDs to Binder. system_server cannot receive our root-only log FD.
-    # Give it pipes for both output descriptors and preserve the command's exit status.
-    output=$("$@" 2>&1)
-    result=$?
+    # Give it pipes for both output descriptors and preserve the command'\''s exit status.
+    if [ -x "${1:-}" ] && command -v has_timeout >/dev/null 2>&1 && has_timeout; then
+        output=$(run_with_timeout 5 "$@" 6>&- 8>&- 9>&- 2>&1) || result=$?
+    else
+        output=$("$@" 6>&- 8>&- 9>&- 2>&1) || result=$?
+    fi
     printf '%s\n' "$output"
     return "$result"
 }
@@ -153,20 +185,41 @@ hotspot_rule() {
 }
 
 clean_hotspot() {
-    local family dev rules failed=0
+    local family dev rules spec tries failed=0
     [ -f "$DATA/hotspot-owned" ] || return 0
     if [ "$(cat "$DATA/hotspot-owned")" = "$BOOT_ID" ]; then
         for family in -4 -6; do
             # Delete only exact rules journaled by this module, including partial setup.
-            "$IP" "$family" rule del pref "$HOTSPOT_RETURN" iif "$IFACE" lookup 97 2>/dev/null || :
-            while read -r dev; do
-                "$IP" "$family" rule del pref "$HOTSPOT_LAN" iif "$dev" lookup 97 2>/dev/null || :
-                "$IP" "$family" rule del pref "$HOTSPOT_TUN" iif "$dev" lookup "$TABLE" 2>/dev/null || :
-            done < "$DATA/hotspot-interfaces"
-            rules=$("$IP" "$family" rule show) || return 1
-            if printf '%s\n' "$rules" | grep -Eq "^($HOTSPOT_RETURN|$HOTSPOT_LAN|$HOTSPOT_TUN):"; then failed=1; fi
-            hotspot_iptables "$family" -t filter -D FORWARD -j "$HOTSPOT_FWD" 2>/dev/null || :
-            hotspot_iptables "$family" -t nat -D PREROUTING -j "$HOTSPOT_DNS" 2>/dev/null || :
+            tries=0
+            while [ "$tries" -lt 8 ] && "$IP" "$family" rule del pref "$HOTSPOT_RETURN" iif "$IFACE" lookup 97 2>/dev/null; do
+                tries=$((tries + 1))
+            done
+            if [ -f "$DATA/hotspot-interfaces" ]; then
+                while IFS= read -r dev; do
+                    [ -n "$dev" ] || continue
+                    tries=0
+                    while [ "$tries" -lt 8 ] && "$IP" "$family" rule del pref "$HOTSPOT_LAN" iif "$dev" lookup 97 2>/dev/null; do
+                        tries=$((tries + 1))
+                    done
+                    tries=0
+                    while [ "$tries" -lt 8 ] && "$IP" "$family" rule del pref "$HOTSPOT_TUN" iif "$dev" lookup "$TABLE" 2>/dev/null; do
+                        tries=$((tries + 1))
+                    done
+                done < "$DATA/hotspot-interfaces"
+            fi
+            if rules=$("$IP" "$family" rule show); then
+                if printf '%s\n' "$rules" | grep -Eq "^($HOTSPOT_RETURN|$HOTSPOT_LAN|$HOTSPOT_TUN):"; then failed=1; fi
+            else
+                failed=1
+            fi
+            tries=0
+            while [ "$tries" -lt 8 ] && hotspot_iptables "$family" -t filter -D FORWARD -j "$HOTSPOT_FWD" 2>/dev/null; do
+                tries=$((tries + 1))
+            done
+            tries=0
+            while [ "$tries" -lt 8 ] && hotspot_iptables "$family" -t nat -D PREROUTING -j "$HOTSPOT_DNS" 2>/dev/null; do
+                tries=$((tries + 1))
+            done
             for spec in "filter $HOTSPOT_FWD" "nat $HOTSPOT_DNS"; do
                 set -- $spec
                 if hotspot_iptables "$family" -t "$1" -S "$2" >/dev/null 2>&1; then
@@ -234,18 +287,18 @@ prepare_hotspot() {
                     -j DNAT --to-destination "$destination" || return 1
             done
         done < "$DATA/hotspot-interfaces"
-        hotspot_iptables "$family" -t filter -I FORWARD 1 -j "$HOTSPOT_FWD" &&
-            hotspot_iptables "$family" -t nat -I PREROUTING 1 -j "$HOTSPOT_DNS" || return 1
-        # Replies from TUN must reach the clients without entering TUN again.
+        # Replies from TUN and policy lookups must be ready before intercepting DNS in PREROUTING.
         "$IP" "$family" rule add pref "$HOTSPOT_RETURN" iif "$IFACE" lookup 97 || return 1
         while read -r dev; do
             hotspot_rule "$family" add "$dev" || return 1
         done < "$DATA/hotspot-interfaces"
+        hotspot_iptables "$family" -t filter -I FORWARD 1 -j "$HOTSPOT_FWD" &&
+            hotspot_iptables "$family" -t nat -I PREROUTING 1 -j "$HOTSPOT_DNS" || return 1
     done
 }
 
 sync_hotspot() {
-    local interfaces
+    local interfaces uplink=${1:-}
     if [ ! -f "$DATA/hotspot-on" ]; then
         clean_hotspot || return 1
         restore_hotspot_offload || return 1
@@ -258,7 +311,7 @@ sync_hotspot() {
         hotspot_state unsupported
         return 0
     fi
-    if ! hotspot_ipv4_uplink; then
+    if ! hotspot_ipv4_uplink "$uplink"; then
         clean_hotspot || return 1
         hotspot_reason no_uplink4
         hotspot_state waiting_network
@@ -290,11 +343,11 @@ sync_hotspot() {
     if [ "$(cat "$DATA/hotspot-owned" 2>/dev/null)" = "$BOOT_ID" ] &&
        [ "$(cat "$DATA/hotspot-interfaces" 2>/dev/null)" = "$interfaces" ] &&
        hotspot_rules_ready &&
-       hotspot_iptables -4 -t filter -C FORWARD -j "$HOTSPOT_FWD" &&
-       hotspot_iptables -6 -t filter -C FORWARD -j "$HOTSPOT_FWD" &&
-       hotspot_iptables -4 -t nat -C PREROUTING -j "$HOTSPOT_DNS" &&
+       hotspot_chain_first -4 filter FORWARD "$HOTSPOT_FWD" &&
+       hotspot_chain_first -6 filter FORWARD "$HOTSPOT_FWD" &&
+       hotspot_chain_first -4 nat PREROUTING "$HOTSPOT_DNS" &&
        { [ "$(cat "$DATA/hotspot-ipv6-mode" 2>/dev/null)" = ipv4 ] ||
-           hotspot_iptables -6 -t nat -C PREROUTING -j "$HOTSPOT_DNS"; }; then
+           hotspot_chain_first -6 nat PREROUTING "$HOTSPOT_DNS"; }; then
         hotspot_active_state
         return 0
     fi
@@ -308,7 +361,7 @@ sync_hotspot() {
 }
 
 sync_hotspot_status() {
-    if ! sync_hotspot; then
+    if ! sync_hotspot "${1:-}"; then
         [ "$(cat "$DATA/hotspot-state" 2>/dev/null)" = error ] ||
             log 'Hotspot proxy setup failed. Check tethering and firewall support.'
         hotspot_state error
@@ -357,9 +410,11 @@ hotspot_offload() {
 }
 
 restore_hotspot_offload() {
-    local hardware bpf current_hardware current_bpf
+    local hardware bpf=null current_hardware current_bpf
     [ -f "$DATA/hotspot-offload" ] || return 0
-    { read -r hardware; read -r bpf; } < "$DATA/hotspot-offload" || return 1
+    { read -r hardware || return 1; read -r bpf || bpf=null; } < "$DATA/hotspot-offload"
+    [ -n "$hardware" ] || hardware=null
+    [ -n "$bpf" ] || bpf=null
     # Do not overwrite a later user/system change.
     current_hardware=$(hotspot_settings get global tether_offload_disabled) || return 1
     if [ "$current_hardware" = 1 ]; then
@@ -393,8 +448,21 @@ set_hotspot() {
             restore_hotspot_offload
             fail 'Cannot save hotspot setting.'
         fi
-        printf '%s\n' "$BOOT_ID" > "$DATA/hotspot-offload-applied"
-        if hotspot_bpf_ready; then hotspot_state waiting; else hotspot_state reboot; fi
+        if ! printf '%s\n' "$BOOT_ID" > "$DATA/hotspot-offload-applied"; then
+            rm -f "$DATA/hotspot-on"
+            restore_hotspot_offload
+            fail 'Cannot save hotspot offload state.'
+        fi
+        if hotspot_bpf_ready; then
+            hotspot_reason none
+            hotspot_state waiting
+        elif [ "$(sed -n '2p' "$DATA/hotspot-bpf-check" 2>/dev/null)" = unknown ]; then
+            hotspot_reason bpf_unknown
+            hotspot_state unsupported
+        else
+            hotspot_reason bpf
+            hotspot_state reboot
+        fi
     else
         rm -f "$DATA/hotspot-on"
         rm -f "$DATA/hotspot-bpf-check"
@@ -402,5 +470,6 @@ set_hotspot() {
         clean_hotspot || fail 'Could not remove hotspot sharing rules.'
         restore_hotspot_offload || fail 'Could not restore tethering acceleration settings.'
         hotspot_state off
+        hotspot_reason none
     fi
 }

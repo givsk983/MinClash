@@ -5,6 +5,9 @@ import static io.minclash.app.AppUi.*;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,6 +21,8 @@ import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -27,13 +32,17 @@ import java.util.List;
 import java.util.Locale;
 
 final class ProxyQuickControls extends Dialog {
+    private record NodeRow(TextView name, ImageView check) {}
+
     private final Button[] modes = new Button[Controller.Mode.values().length];
     private final List<String> options = new ArrayList<>();
+    private final AppUi ui;
     private Controller.Snapshot snapshot;
     private String selectedGroup;
     private TextView status;
     private Button groupButton;
     private Button automatic;
+    private View searchContainer;
     private EditText search;
     private ListView list;
     private BaseAdapter adapter;
@@ -45,6 +54,7 @@ final class ProxyQuickControls extends Dialog {
     ProxyQuickControls(Context context, boolean modePanel) {
         super(context, AppUi.quickTheme(context));
         this.modePanel = modePanel;
+        this.ui = new AppUi(context);
         getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
         setCanceledOnTouchOutside(true);
     }
@@ -53,19 +63,19 @@ final class ProxyQuickControls extends Dialog {
         super.onCreate(state);
         LinearLayout panel = new LinearLayout(getContext());
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(18), dp(10), dp(18), dp(14));
+        panel.setPadding(dp(20), dp(16), dp(20), dp(16));
         panel.setFocusableInTouchMode(true);
 
         LinearLayout heading = new LinearLayout(getContext());
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label(modePanel ? "切换代理模式" : "切换代理节点", 18, TEXT);
+        TextView title = ui.title(modePanel ? "切换代理模式" : "切换代理节点", 18);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        Button close = control("关闭");
+        FrameLayout close = ui.iconButton(R.drawable.ic_close, "关闭", MUTED);
         close.setOnClickListener(view -> dismiss());
-        heading.addView(close, new LinearLayout.LayoutParams(dp(64), dp(40)));
+        heading.addView(close);
         add(panel, heading, 0, -2);
 
-        status = label("正在读取代理状态…", 12, MUTED);
+        status = ui.label("正在读取代理状态…", 12, MUTED, false);
         status.setMaxLines(2);
         status.setEllipsize(TextUtils.TruncateAt.END);
         add(panel, status, 4, -2);
@@ -75,7 +85,7 @@ final class ProxyQuickControls extends Dialog {
 
         setContentView(panel);
         if (modePanel) {
-            int width = Math.min(320, getContext().getResources().getConfiguration().screenWidthDp - 32);
+            int width = Math.min(340, getContext().getResources().getConfiguration().screenWidthDp - 32);
             getWindow().setLayout(dp(width), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         panel.requestFocus();
@@ -90,11 +100,11 @@ final class ProxyQuickControls extends Dialog {
             Button button = control(mode.label);
             modes[mode.ordinal()] = button;
             button.setOnClickListener(view -> load(() -> Module.run(mode.command, null)));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(42), 1);
-            if (i > 0) params.setMarginStart(dp(6));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(44), 1);
+            if (i > 0) params.setMarginStart(dp(8));
             modeRow.addView(button, params);
         }
-        add(panel, modeRow, 12, -2);
+        add(panel, modeRow, 14, -2);
     }
 
     private void addNodeControls(LinearLayout panel) {
@@ -108,37 +118,52 @@ final class ProxyQuickControls extends Dialog {
             if (group != null && group.automatic()) load(() -> Controller.select(group.name(), null));
         });
         LinearLayout.LayoutParams autoParams = new LinearLayout.LayoutParams(dp(92), dp(42));
-        autoParams.setMarginStart(dp(6));
+        autoParams.setMarginStart(dp(8));
         groupRow.addView(automatic, autoParams);
-        add(panel, groupRow, 8, -2);
+        add(panel, groupRow, 10, -2);
 
-        search = new EditText(getContext());
-        search.setHint("搜索节点");
-        search.setSingleLine(true);
-        search.setTextSize(14);
-        search.setTextColor(TEXT);
-        search.setHintTextColor(MUTED);
-        add(panel, search, 4, -2);
+        AppUi.SearchBar searchBar = ui.searchBar("搜索节点");
+        searchContainer = searchBar.container();
+        search = searchBar.input();
+        add(panel, searchContainer, 10, -2);
 
         list = new ListView(getContext());
-        list.setDivider(null);
+        list.setDivider(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        list.setDividerHeight(dp(6));
         adapter = new BaseAdapter() {
             @Override public int getCount() { return options.size(); }
             @Override public String getItem(int position) { return options.get(position); }
             @Override public long getItemId(int position) { return position; }
             @Override public boolean isEnabled(int position) { return !busy; }
             @Override public View getView(int position, View convertView, ViewGroup parent) {
-                TextView row = convertView instanceof TextView text ? text : label("", 14, TEXT);
+                LinearLayout row;
+                NodeRow holder;
+                if (convertView instanceof LinearLayout existing && existing.getTag() instanceof NodeRow tag) {
+                    row = existing;
+                    holder = tag;
+                } else {
+                    row = ui.row();
+                    row.setMinimumHeight(dp(44));
+                    row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    TextView name = ui.line(14, TEXT, false);
+                    row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                    ImageView check = ui.icon(R.drawable.ic_check, 16, MINT);
+                    LinearLayout.LayoutParams checkParams = new LinearLayout.LayoutParams(dp(16), dp(16));
+                    checkParams.setMarginStart(dp(8));
+                    row.addView(check, checkParams);
+                    holder = new NodeRow(name, check);
+                    row.setTag(holder);
+                }
                 String option = getItem(position);
                 Controller.Group group = currentGroup();
                 boolean selected = group != null && option.equals(group.current());
-                row.setText((selected ? "✓  " : "") + Controller.outletLabel(option));
-                row.setTextColor(selected ? MINT : TEXT);
-                row.setSingleLine(true);
-                row.setEllipsize(TextUtils.TruncateAt.END);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setMinHeight(dp(44));
-                row.setPadding(dp(8), 0, dp(8), 0);
+                holder.name().setText(Controller.outletLabel(option));
+                holder.name().setTextColor(selected ? MINT : TEXT);
+                holder.name().setTypeface(android.graphics.Typeface.create("sans-serif-medium",
+                    selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL));
+                holder.check().setVisibility(selected ? View.VISIBLE : View.INVISIBLE);
+                row.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                    selected ? ui.outlined(ACCENT_SOFT, 12, MINT, dp(1)) : ui.surface(SURFACE_ALT, 12), null));
                 return row;
             }
         };
@@ -149,13 +174,12 @@ final class ProxyQuickControls extends Dialog {
             String option = options.get(position);
             if (group.automatic() || !option.equals(group.current())) load(() -> Controller.select(group.name(), option));
         });
-        add(panel, list, 4, dp(Math.min(260, getContext().getResources().getConfiguration().screenHeightDp / 3)));
+        add(panel, list, 8, dp(Math.min(260, getContext().getResources().getConfiguration().screenHeightDp / 3)));
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) { filterNodes(); }
             @Override public void afterTextChanged(Editable text) { }
         });
-
     }
 
     @Override public void dismiss() {
@@ -190,8 +214,7 @@ final class ProxyQuickControls extends Dialog {
             try {
                 fresh = modePanel ? new Controller.Snapshot(Controller.mode(), "", Collections.emptyList())
                     : Controller.snapshot();
-            }
-            catch (Exception failure) { error = "无法读取代理状态，请确认 TUN 正在运行 · 点此重试"; }
+            } catch (Exception failure) { error = "无法读取代理状态，请确认 TUN 正在运行 · 点此重试"; }
             Controller.Snapshot result = fresh;
             String message = error;
             main.post(() -> {
@@ -223,6 +246,7 @@ final class ProxyQuickControls extends Dialog {
             }).setNegativeButton("取消", null).create();
         groupPicker.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
         groupPicker.show();
+        BottomSheetHelper.styleButtons(groupPicker);
     }
 
     private Controller.Group currentGroup() {
@@ -236,8 +260,10 @@ final class ProxyQuickControls extends Dialog {
             for (Controller.Mode mode : Controller.Mode.values()) {
                 boolean active = snapshot != null && snapshot.mode() == mode;
                 Button button = modes[mode.ordinal()];
-                button.setText(active ? "✓ " + mode.label : mode.label);
+                button.setText(mode.label);
                 button.setTextColor(active ? MINT : TEXT);
+                button.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                    active ? ui.outlined(ACCENT_SOFT, 12, MINT, dp(1)) : ui.surface(SURFACE_ALT, 12), null));
                 button.setEnabled(!busy && snapshot != null && !active);
             }
             return;
@@ -247,7 +273,7 @@ final class ProxyQuickControls extends Dialog {
         groupButton.setEnabled(!busy && group != null);
         automatic.setVisibility(group != null && group.automatic() ? View.VISIBLE : View.GONE);
         automatic.setEnabled(!busy);
-        search.setVisibility(group == null ? View.GONE : View.VISIBLE);
+        searchContainer.setVisibility(group == null ? View.GONE : View.VISIBLE);
         list.setVisibility(group == null ? View.GONE : View.VISIBLE);
         filterNodes();
     }
@@ -266,24 +292,14 @@ final class ProxyQuickControls extends Dialog {
         adapter.notifyDataSetChanged();
     }
 
-    private TextView label(String text, int size, int color) {
-        TextView view = new TextView(getContext());
-        view.setText(text);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
-    }
-
     private Button control(String text) {
-        Button button = new Button(getContext());
-        button.setText(text);
-        button.setAllCaps(false);
+        Button button = ui.button(text);
         button.setTextSize(13);
-        button.setTextColor(TEXT);
+        button.setMinHeight(dp(42));
+        button.setMinimumHeight(dp(42));
         button.setSingleLine(true);
         button.setEllipsize(TextUtils.TruncateAt.END);
-        button.setPadding(dp(8), 0, dp(8), 0);
-        button.setBackground(new AppUi(getContext()).shape(AppUi.tone(0xff202e3a, 0xffedf2f5), 12));
+        button.setPadding(dp(10), 0, dp(10), 0);
         return button;
     }
 
@@ -293,5 +309,5 @@ final class ProxyQuickControls extends Dialog {
         panel.addView(view, params);
     }
 
-    private int dp(int value) { return Math.round(value * getContext().getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return ui.dp(value); }
 }

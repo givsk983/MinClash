@@ -9,6 +9,15 @@ tun_ready_for_uplink() {
     tun_ready && { ! has_ipv6_uplink "$1" || tun6_ready; }
 }
 
+supervisor_sleep() {
+    local pause
+    sleep "$1" 8>&- &
+    pause=$!
+    trap 'kill "$pause" 2>/dev/null || :; exit 0' TERM INT
+    wait "$pause"
+    trap 'exit 0' TERM INT
+}
+
 wait_retry_uplink() {
     local remaining="$1" previous="$2" next pause
     while enabled; do
@@ -18,7 +27,7 @@ wait_retry_uplink() {
         fi
         previous="$next"
         [ "$remaining" -gt 0 ] || break
-        sleep 1 &
+        sleep 1 8>&- &
         pause=$!
         trap 'kill "$pause" 2>/dev/null || :; exit 0' TERM INT
         wait "$pause"
@@ -36,9 +45,14 @@ notification_user() {
 }
 
 notification_launch_allowed() {
-    local state
+    local dump state
     # Respect Android's explicit force-stop state. Never launch another user/profile blindly.
-    state=$(/system/bin/dumpsys package io.minclash.app 2>/dev/null | awk -v user="$1:" '
+    if command -v has_timeout >/dev/null 2>&1 && has_timeout; then
+        dump=$(run_with_timeout 5 /system/bin/dumpsys package io.minclash.app 6>&- 8>&- 9>&- 2>/dev/null) || dump=
+    else
+        dump=$(/system/bin/dumpsys package io.minclash.app 6>&- 8>&- 9>&- 2>/dev/null) || dump=
+    fi
+    state=$(printf '%s\n' "$dump" | awk -v user="$1:" '
         $1 == "User" && $2 == user {
             installed=0; stopped=1
             for (i=3; i<=NF; i++) {
@@ -46,25 +60,23 @@ notification_launch_allowed() {
                 if ($i == "stopped=false") stopped=0
             }
             if (installed && !stopped) print "allowed"
+            exit
         }')
     [ "$state" = allowed ]
 }
 
 notification_launch() {
     local user=$1
-    if [ -x /system/bin/timeout ]; then
-        hotspot_android_command /system/bin/timeout -s KILL 8 /system/bin/am start-foreground-service \
-            --user "$user" -n io.minclash.app/.ProxyNotificationService --ez restore true >/dev/null
-    elif has_applet timeout; then
-        hotspot_android_command "$BB" timeout -s KILL 8 /system/bin/am start-foreground-service \
-            --user "$user" -n io.minclash.app/.ProxyNotificationService --ez restore true >/dev/null
+    if command -v has_timeout >/dev/null 2>&1 && has_timeout; then
+        run_with_timeout 8 /system/bin/am start-foreground-service \
+            --user "$user" -n io.minclash.app/.ProxyNotificationService --ez restore true </dev/null 6>&- 8>&- 9>&- >/dev/null 2>&1
     else
         return 1
     fi
 }
 
 sync_notification() {
-    local now heartbeat_boot heartbeat=0 attempt_boot attempt=0 user
+    local now heartbeat_boot heartbeat=0 attempt_boot attempt=0 user attempt_file
     [ -f "$DATA/notification-on" ] || return 0
     [ "$(cat "$DATA/state" 2>/dev/null)" != stopped ] || return 0
     now=$(runtime_now)
@@ -78,7 +90,14 @@ sync_notification() {
         if [ "$attempt_boot" = "$BOOT_ID" ] && [ "$((now - attempt))" -ge 0 ] &&
            [ "$((now - attempt))" -lt 60 ]; then return 0; fi
     fi
-    printf '%s %s\n' "$BOOT_ID" "$now" > "$DATA/notification-attempt"
+    if attempt_file=$(mktemp "$DATA/notification-attempt.XXXXXX" 2>/dev/null); then
+        if printf '%s %s\n' "$BOOT_ID" "$now" > "$attempt_file" &&
+           mv -f "$attempt_file" "$DATA/notification-attempt"; then
+            :
+        else
+            rm -f "$attempt_file"
+        fi
+    fi
     user=$(notification_user) || return 0
     notification_launch_allowed "$user" || return 0
     notification_launch "$user" || :

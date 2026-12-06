@@ -106,51 +106,87 @@ final class Profile {
         if (content.length > MAX_BYTES) throw new TooLarge();
         String source = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
         if (source.startsWith("\uFEFF")) source = source.substring(1);
-        LoaderOptions options = new LoaderOptions();
-        options.setAllowDuplicateKeys(false);
-        options.setMaxAliasesForCollections(50);
-        options.setNestingDepthLimit(40);
-        options.setCodePointLimit(MAX_BYTES);
-        options.setMergeOnCompose(true);
-        Yaml yaml = new Yaml(options);
+        Yaml yaml = new Yaml(routingOptions());
         try {
             Node parsed = yaml.compose(new StringReader(source));
             if (!(parsed instanceof MappingNode root)) throw new IOException("请选择完整的 Mihomo YAML 配置。");
-            Set<String> keys = keysOf(root);
-            if (!keys.contains("rules") && !keys.contains("proxies") && !keys.contains("proxy-providers")) {
-                throw new IOException("配置至少需要 rules、proxies 或 proxy-providers 中的一项。");
-            }
-            List<NodeTuple> fields = root.getValue();
-            GroupChange change = localImport ? completeMainGroup(root, yaml) : null;
-            if (change == null && !keys.contains("rules") && !keys.contains("proxy-groups")) addDefaultGroup(yaml, fields);
-            fields.removeIf(tuple -> {
-                String key = keyOf(tuple);
-                return MANAGED_FIELDS.contains(key) || key.startsWith("external-") ||
-                    key.equals("allow-lan") || key.equals("ipv6") || key.equals("tun");
-            });
-            fields.addAll(((MappingNode) yaml.compose(new StringReader(MANAGED))).getValue());
-
-            Node dns = field(root, "dns");
-            if (dns != null && !Tag.NULL.equals(dns.getTag()) && !(dns instanceof MappingNode)) {
-                throw new IOException("配置中的 dns 必须是映射。");
-            }
-            MappingNode managedDns = (MappingNode) yaml.compose(new StringReader("enable: true\n"));
-            if (dns instanceof MappingNode importedDns) {
-                keysOf(importedDns);
-                for (NodeTuple tuple : importedDns.getValue()) {
-                    String key = keyOf(tuple);
-                    if (!key.equals("enable") && !key.equals("listen")) managedDns.getValue().add(tuple);
-                }
-            }
-            fields.removeIf(tuple -> keyOf(tuple).equals("dns"));
-            fields.add(new NodeTuple(yaml.represent("dns"), managedDns));
-
+            GroupChange change = normalizeRoot(root, yaml, localImport);
             StringWriter output = new StringWriter();
             yaml.serialize(root, output);
             byte[] normalized = output.toString().getBytes(StandardCharsets.UTF_8);
             if (normalized.length > MAX_BYTES && change != null) return normalize(content, false);
             if (normalized.length > MAX_BYTES) throw new IOException("应用 TUN 设置后，配置超过 2 MiB。");
             return new LocalYaml(normalized, change);
+        } catch (MarkedYAMLException error) {
+            int line = error.getProblemMark() == null ? 0 : error.getProblemMark().getLine() + 1;
+            throw new IOException(line > 0 ? "YAML 格式有误，请检查第 " + line + " 行。" : "YAML 格式有误。", error);
+        } catch (YAMLException error) {
+            throw new IOException("无法读取 YAML 配置。", error);
+        }
+    }
+
+    private static GroupChange normalizeRoot(MappingNode root, Yaml yaml, boolean localImport) throws IOException {
+        Set<String> keys = keysOf(root);
+        if (!keys.contains("rules") && !keys.contains("proxies") && !keys.contains("proxy-providers")) {
+            throw new IOException("配置至少需要 rules、proxies 或 proxy-providers 中的一项。");
+        }
+        List<NodeTuple> fields = root.getValue();
+        GroupChange change = localImport ? completeMainGroup(root, yaml) : null;
+        if (change == null && !keys.contains("rules") && !keys.contains("proxy-groups")) addDefaultGroup(yaml, fields);
+        fields.removeIf(tuple -> {
+            String key = keyOf(tuple);
+            return MANAGED_FIELDS.contains(key) || key.startsWith("external-") ||
+                key.equals("allow-lan") || key.equals("ipv6") || key.equals("tun");
+        });
+        fields.addAll(((MappingNode) yaml.compose(new StringReader(MANAGED))).getValue());
+
+        Node dns = field(root, "dns");
+        if (dns != null && !Tag.NULL.equals(dns.getTag()) && !(dns instanceof MappingNode)) {
+            throw new IOException("配置中的 dns 必须是映射。");
+        }
+        MappingNode managedDns = (MappingNode) yaml.compose(new StringReader("enable: true\n"));
+        if (dns instanceof MappingNode importedDns) {
+            keysOf(importedDns);
+            for (NodeTuple tuple : importedDns.getValue()) {
+                String key = keyOf(tuple);
+                if (!key.equals("enable") && !key.equals("listen")) managedDns.getValue().add(tuple);
+            }
+        }
+        fields.removeIf(tuple -> keyOf(tuple).equals("dns"));
+        fields.add(new NodeTuple(yaml.represent("dns"), managedDns));
+        return change;
+    }
+
+    static byte[] renderState(RoutingStore.State state, TunSettings tun) throws IOException {
+        if ((!state.privateNodes().isEmpty() || state.privateNodesEnabled())
+            && (state.subscription() == null || state.subscription().isEmpty())) {
+            throw new IOException("私人节点需保存到一份订阅。");
+        }
+        byte[] source = state.source();
+        if (source.length > MAX_BYTES) throw new TooLarge();
+        TunBypass.validate(state.bypassedApps(), state.applications());
+        String yamlText = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source)).toString();
+        if (yamlText.startsWith("\uFEFF")) yamlText = yamlText.substring(1);
+        Yaml yaml = new Yaml(routingOptions());
+        try {
+            Node parsed = yaml.compose(new StringReader(yamlText));
+            if (!(parsed instanceof MappingNode root)) throw new IOException("请选择完整的 Mihomo YAML 配置。");
+            keysOf(root);
+            applyPrivateNodes(root, yaml, state.privateNodes(), state.privateNodesEnabled());
+            normalizeRoot(root, yaml, false);
+            repairDnsNode(root, yaml);
+            applyPersonalRules(root, yaml, state.applications(), state.rules(), state.bypassedApps());
+            if (!state.proxyDnsTarget().isEmpty() && state.dnsSettings().hasResolverOverrides()) {
+                throw new ProxyDnsConflict("请先将「DNS 查询出口」改为跟随原配置，再保存自定义 DNS 上游或按域名解析设置。");
+            }
+            applyAdvancedDns(root, yaml, state.dnsSettings(), !state.bypassedApps().isEmpty());
+            if (!state.proxyDnsTarget().isEmpty()) applyProxyDns(root, yaml, state.proxyDnsTarget());
+            applyTunSettings(root, yaml, tun);
+            StringWriter output = new StringWriter();
+            yaml.serialize(root, output);
+            byte[] rendered = output.toString().getBytes(StandardCharsets.UTF_8);
+            if (rendered.length > MAX_BYTES) throw new TooLarge();
+            return rendered;
         } catch (MarkedYAMLException error) {
             int line = error.getProblemMark() == null ? 0 : error.getProblemMark().getLine() + 1;
             throw new IOException(line > 0 ? "YAML 格式有误，请检查第 " + line + " 行。" : "YAML 格式有误。", error);
@@ -172,10 +208,8 @@ final class Profile {
 
     static byte[] withTunSettings(byte[] content, TunSettings settings) throws IOException {
         MappingNode root = routingRoot(content);
-        if (!(field(root, "tun") instanceof MappingNode tun)) throw new IOException("生成的配置缺少 TUN 设置。");
         Yaml yaml = new Yaml();
-        setField(tun, yaml, "stack", yaml.represent(settings.stack()));
-        setField(tun, yaml, "mtu", yaml.represent(settings.mtu()));
+        if (!applyTunSettings(root, yaml, settings)) return content;
         StringWriter output = new StringWriter();
         yaml.serialize(root, output);
         byte[] updated = output.toString().getBytes(StandardCharsets.UTF_8);
@@ -183,11 +217,29 @@ final class Profile {
         return updated;
     }
 
+    private static boolean applyTunSettings(MappingNode root, Yaml yaml, TunSettings settings) throws IOException {
+        if (!(field(root, "tun") instanceof MappingNode tun)) throw new IOException("生成的配置缺少 TUN 设置。");
+        if (settings.equals(TunSettings.DEFAULT)) return false;
+        setField(tun, yaml, "stack", yaml.represent(settings.stack()));
+        setField(tun, yaml, "mtu", yaml.represent(settings.mtu()));
+        return true;
+    }
+
     static byte[] withAdvancedDns(byte[] content, DnsSettings settings, boolean bypass) throws IOException {
         if (settings.equals(DnsSettings.DEFAULT)) return content;
         MappingNode root = routingRoot(content);
-        if (!(field(root, "dns") instanceof MappingNode dns)) throw new IOException("生成的配置缺少 DNS 设置。");
         Yaml yaml = new Yaml();
+        applyAdvancedDns(root, yaml, settings, bypass);
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        byte[] configured = output.toString().getBytes(StandardCharsets.UTF_8);
+        if (configured.length > MAX_BYTES) throw new TooLarge();
+        return configured;
+    }
+
+    private static void applyAdvancedDns(MappingNode root, Yaml yaml, DnsSettings settings, boolean bypass) throws IOException {
+        if (settings.equals(DnsSettings.DEFAULT)) return;
+        if (!(field(root, "dns") instanceof MappingNode dns)) throw new IOException("生成的配置缺少 DNS 设置。");
         if (!bypass && settings.mode() != DnsSettings.Mode.FOLLOW) {
             setField(dns, yaml, "enhanced-mode", yaml.represent(settings.mode().value));
         }
@@ -222,11 +274,6 @@ final class Profile {
             }
             setField(root, yaml, "sniffer", sniffer);
         }
-        StringWriter output = new StringWriter();
-        yaml.serialize(root, output);
-        byte[] configured = output.toString().getBytes(StandardCharsets.UTF_8);
-        if (configured.length > MAX_BYTES) throw new TooLarge();
-        return configured;
     }
 
     private static void setDomainOverrides(MappingNode parent, Yaml yaml, String key, List<DnsSettings.Entry> entries) {
@@ -265,17 +312,31 @@ final class Profile {
         return true;
     }
 
+    static List<String> availableProxyDnsTargets(byte[] content) throws IOException {
+        if (content.length > MAX_BYTES) throw new TooLarge();
+        MappingNode root = routingRoot(content);
+        return canUseProxyDns(field(root, "dns")) ? proxyDnsTargets(root) : List.of();
+    }
+
     // Apply to the effective configuration. The subscription remains the source of truth.
     static byte[] withProxyDns(byte[] content, String target) throws IOException {
         if (content.length > MAX_BYTES) throw new TooLarge();
         MappingNode root = routingRoot(content);
+        Yaml yaml = new Yaml();
+        applyProxyDns(root, yaml, target);
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        byte[] updated = output.toString().getBytes(StandardCharsets.UTF_8);
+        if (updated.length > MAX_BYTES) throw new TooLarge();
+        return updated;
+    }
+
+    private static void applyProxyDns(MappingNode root, Yaml yaml, String target) throws IOException {
         Node configured = field(root, "dns");
         if (!canUseProxyDns(configured)) throw new ProxyDnsConflict("当前配置已指定 DNS 上游或解析规则，不能开启 DNS 经代理。");
         if (!safeProxyDnsName(target) || !proxyDnsTargets(root).contains(target)) {
             throw new ProxyDnsConflict("DNS 代理出口已不可用，请重新选择有效的代理节点或组。");
         }
-
-        Yaml yaml = new Yaml();
         MappingNode dns = configured instanceof MappingNode mapping
             ? new MappingNode(Tag.MAP, new ArrayList<>(mapping.getValue()), mapping.getFlowStyle())
             : (MappingNode) yaml.represent(new LinkedHashMap<>());
@@ -289,28 +350,26 @@ final class Profile {
         setField(dns, yaml, "default-nameserver", yaml.represent(DIRECT_DNS));
         setField(dns, yaml, "proxy-server-nameserver", yaml.represent(DIRECT_DNS));
         setField(root, yaml, "dns", dns);
-
-        StringWriter output = new StringWriter();
-        yaml.serialize(root, output);
-        byte[] updated = output.toString().getBytes(StandardCharsets.UTF_8);
-        if (updated.length > MAX_BYTES) throw new TooLarge();
-        return updated;
     }
 
     static byte[] repairDns(byte[] content) throws IOException {
         MappingNode root = routingRoot(content);
-        if (!(field(root, "dns") instanceof MappingNode dns)) return content;
         Yaml yaml = new Yaml();
-        boolean changed = replaceLoopbackDns(dns, DNS_UPSTREAMS, yaml);
-        if (field(dns, "proxy-server-nameserver-policy") instanceof MappingNode policy) {
-            changed |= replaceLoopbackDns(policy, null, yaml);
-        }
-        if (!changed) return content;
+        if (!repairDnsNode(root, yaml)) return content;
         StringWriter output = new StringWriter();
         yaml.serialize(root, output);
         byte[] repaired = output.toString().getBytes(StandardCharsets.UTF_8);
         if (repaired.length > MAX_BYTES) throw new TooLarge();
         return repaired;
+    }
+
+    private static boolean repairDnsNode(MappingNode root, Yaml yaml) {
+        if (!(field(root, "dns") instanceof MappingNode dns)) return false;
+        boolean changed = replaceLoopbackDns(dns, DNS_UPSTREAMS, yaml);
+        if (field(dns, "proxy-server-nameserver-policy") instanceof MappingNode policy) {
+            changed |= replaceLoopbackDns(policy, null, yaml);
+        }
+        return changed;
     }
 
     private static boolean replaceLoopbackDns(MappingNode mapping, List<String> fields, Yaml yaml) {
@@ -361,7 +420,10 @@ final class Profile {
     }
 
     static List<String> routingTargets(byte[] content) throws IOException {
-        MappingNode root = routingRoot(content);
+        return routingTargets(routingRoot(content));
+    }
+
+    private static List<String> routingTargets(MappingNode root) {
         Set<String> names = new LinkedHashSet<>();
         names.add("DIRECT");
         names.addAll(namedEntries(field(root, "proxy-groups")).keySet());
@@ -419,6 +481,16 @@ final class Profile {
         if (input.isEmpty()) return source;
         MappingNode root = routingRoot(source);
         Yaml yaml = new Yaml();
+        applyPrivateNodes(root, yaml, input, enabled);
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        byte[] merged = output.toString().getBytes(StandardCharsets.UTF_8);
+        if (merged.length > MAX_BYTES) throw new TooLarge();
+        return merged;
+    }
+
+    private static void applyPrivateNodes(MappingNode root, Yaml yaml, String input, boolean enabled) throws IOException {
+        if (input.isEmpty()) return;
         Node existingGroups = field(root, "proxy-groups");
         if (!emptyField(existingGroups) && !(existingGroups instanceof SequenceNode)) {
             throw new IOException("订阅的代理组格式有误。");
@@ -445,11 +517,6 @@ final class Profile {
         }
         groups.add(yaml.represent(selector));
         setField(root, yaml, "proxy-groups", new SequenceNode(Tag.SEQ, groups, org.yaml.snakeyaml.DumperOptions.FlowStyle.BLOCK));
-        StringWriter output = new StringWriter();
-        yaml.serialize(root, output);
-        byte[] merged = output.toString().getBytes(StandardCharsets.UTF_8);
-        if (merged.length > MAX_BYTES) throw new TooLarge();
-        return merged;
     }
 
     static String privateProviderName(byte[] source) throws IOException {
@@ -890,6 +957,17 @@ final class Profile {
         if (applications.isEmpty() && personal.isEmpty() && bypassedApps.isEmpty()) return base;
         Yaml yaml = new Yaml();
         MappingNode root = routingRoot(base);
+        applyPersonalRules(root, yaml, applications, personal, bypassedApps);
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        byte[] result = output.toString().getBytes(StandardCharsets.UTF_8);
+        if (result.length > MAX_BYTES) throw new IOException("合并应用规则后，配置超过 2 MiB。");
+        return result;
+    }
+
+    private static void applyPersonalRules(MappingNode root, Yaml yaml, Map<String, String> applications,
+                                           List<PersonalRules.Rule> personal, Set<String> bypassedApps) throws IOException {
+        if (applications.isEmpty() && personal.isEmpty() && bypassedApps.isEmpty()) return;
         if (!bypassedApps.isEmpty()) {
             MappingNode tun = (MappingNode) field(root, "tun");
             tun.getValue().add(new NodeTuple(yaml.represent("exclude-package"), yaml.represent(new ArrayList<>(new java.util.TreeSet<>(bypassedApps)))));
@@ -898,7 +976,7 @@ final class Profile {
             dns.getValue().removeIf(tuple -> keyOf(tuple).equals("enhanced-mode"));
             dns.getValue().add(new NodeTuple(yaml.represent("enhanced-mode"), yaml.represent("redir-host")));
         }
-        Set<String> targets = new HashSet<>(routingTargets(base));
+        Set<String> targets = new HashSet<>(routingTargets(root));
         List<Node> rules = new ArrayList<>();
         for (Map.Entry<String, String> entry : new TreeMap<>(applications).entrySet()) {
             if (!entry.getKey().matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")) {
@@ -931,11 +1009,6 @@ final class Profile {
         if (!applications.isEmpty()) root.getValue().add(new NodeTuple(yaml.represent("find-process-mode"), yaml.represent("always")));
         root.getValue().add(new NodeTuple(yaml.represent("rules"), new SequenceNode(Tag.SEQ, rules,
             org.yaml.snakeyaml.DumperOptions.FlowStyle.BLOCK)));
-        StringWriter output = new StringWriter();
-        yaml.serialize(root, output);
-        byte[] result = output.toString().getBytes(StandardCharsets.UTF_8);
-        if (result.length > MAX_BYTES) throw new IOException("合并应用规则后，配置超过 2 MiB。");
-        return result;
     }
 
     // Only the live copy carries session overrides; keep the saved subscription source unchanged.
@@ -971,6 +1044,7 @@ final class Profile {
     private static LoaderOptions routingOptions() {
         LoaderOptions options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
+        options.setMaxAliasesForCollections(50);
         options.setMergeOnCompose(true);
         options.setNestingDepthLimit(40);
         options.setCodePointLimit(MAX_BYTES);

@@ -19,19 +19,22 @@ set_keepalive() {
 prepare_keepalive() {
     local mode support=unknown active=off
     mode=$(keepalive_mode)
-    unset MINCLASH_TCP_KEEPALIVE
+    MINCLASH_TCP_KEEPALIVE=
     if [ "$mode" != off ]; then
         if "$SOCKET_REQUEST" --keepalive-check "$mode"; then
             support=1
             active=$mode
-            export MINCLASH_TCP_KEEPALIVE="$mode"
+            MINCLASH_TCP_KEEPALIVE="$mode"
         else
             support=0
             log 'Optional TCP keepalive unsupported; retaining upstream connection behavior.'
         fi
     fi
-    printf '%s %s\n' "$active" "$support" > "$DATA/keepalive-active.new" &&
-        mv -f "$DATA/keepalive-active.new" "$DATA/keepalive-active"
+    if ! printf '%s %s\n' "$active" "$support" > "$DATA/keepalive-active.new" ||
+       ! mv -f "$DATA/keepalive-active.new" "$DATA/keepalive-active"; then
+        rm -f "$DATA/keepalive-active.new"
+        return 1
+    fi
 }
 
 keepalive_status() {

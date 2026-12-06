@@ -47,7 +47,7 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         Comparison comparison = new Comparison(Collections.unmodifiableSet(candidate.groups().keySet()),
             Collections.unmodifiableSet(added), Collections.unmodifiableSet(removed),
             selections == null ? null : Collections.unmodifiableList(lost));
-        return describe(entry, source, generation, adding, comparison, next, Map.of());
+        return describe(entry, source, generation, adding, comparison, next, Map.of(), null);
     }
 
     boolean conflicts() { return !missingTargets.isEmpty(); }
@@ -57,7 +57,10 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
     }
 
     SubscriptionPreview withRules(RoutingStore.State rules) throws IOException {
-        return describe(entry, source, generation, adding, comparison, forCandidate(entry, source, rules), protectionAliases);
+        RoutingStore.State next = forCandidate(entry, source, rules);
+        List<String> cached = !next.dnsSettings().hasResolverOverrides() && !this.rules.dnsSettings().hasResolverOverrides()
+            ? this.proxyDnsTargets : null;
+        return describe(entry, source, generation, adding, comparison, next, protectionAliases, cached);
     }
 
     List<String> unresolvedProtectionTargets(List<String> required) {
@@ -76,7 +79,7 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         Map<String, String> aliases = new TreeMap<>(protectionAliases);
         aliases.put(alias, target);
         return describe(entry, adjusted, generation, adding, updated, rules.withSource(adjusted, entry.address()),
-            Collections.unmodifiableMap(aliases));
+            Collections.unmodifiableMap(aliases), null);
     }
 
     List<String> replacementTargets(String oldTarget) {
@@ -98,7 +101,7 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
             personal.add(rule.target().equals(oldTarget) ? PersonalRules.create(rule.type(), rule.value(), newTarget) : rule);
         }
         RoutingStore.State updated = rules.withApplications(applications).withRules(personal);
-        return describe(entry, source, generation, adding, comparison, updated, protectionAliases);
+        return describe(entry, source, generation, adding, comparison, updated, protectionAliases, proxyDnsTargets);
     }
 
     private static RoutingStore.State forCandidate(SubscriptionCatalog.Entry entry, byte[] source, RoutingStore.State rules) {
@@ -106,7 +109,8 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
     }
 
     private static SubscriptionPreview describe(SubscriptionCatalog.Entry entry, byte[] source, int generation, boolean adding,
-                                                Comparison comparison, RoutingStore.State rules, Map<String, String> protectionAliases) throws IOException {
+                                                Comparison comparison, RoutingStore.State rules, Map<String, String> protectionAliases,
+                                                List<String> cachedDnsTargets) throws IOException {
         Set<String> missing = new TreeSet<>();
         List<String> conflicts = new ArrayList<>();
         for (PersonalRules.Rule rule : rules.rules()) {
@@ -135,8 +139,8 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         if (!conflicts.isEmpty()) summary.append("\n请为缺失的出口选择替代项。");
         if (comparison.lost() == null) summary.append("\n\n当前节点选择暂不可读取。");
         else append(summary, "预计无法沿用的节点选择", comparison.lost());
-        List<String> dnsTargets = !rules.dnsSettings().hasResolverOverrides() && Profile.canUseProxyDns(source)
-            ? Profile.proxyDnsTargets(source) : List.of();
+        List<String> dnsTargets = rules.dnsSettings().hasResolverOverrides() ? List.of()
+            : cachedDnsTargets != null ? cachedDnsTargets : Profile.availableProxyDnsTargets(source);
         return new SubscriptionPreview(entry, source, generation, adding, comparison, rules, protectionAliases,
             Collections.unmodifiableList(new ArrayList<>(missing)), dnsTargets, summary.toString());
     }

@@ -65,9 +65,15 @@ final class BundledModule {
                 + "cp " + quote(archive.getAbsolutePath()) + " \"$stage/module.zip\" || exit 1; "
                 + "if [ -x /data/adb/ksu/bin/ksud ]; then "
                 + "/data/adb/ksu/bin/ksud module install \"$stage/module.zip\"; "
+                + "elif [ -x /data/adb/apd ]; then "
+                + "/data/adb/apd module install \"$stage/module.zip\"; "
+                + "elif [ -x /data/adb/ap/bin/apd ]; then "
+                + "/data/adb/ap/bin/apd module install \"$stage/module.zip\"; "
+                + "elif command -v apd >/dev/null 2>&1; then "
+                + "apd module install \"$stage/module.zip\"; "
                 + "elif command -v magisk >/dev/null 2>&1; then "
                 + "magisk --install-module \"$stage/module.zip\"; "
-                + "else echo '未找到 KernelSU / Magisk 安装服务。可导出模块后手动安装。'; exit 1; fi";
+                + "else echo '未找到 KernelSU / APatch / Magisk 安装服务。可导出模块后手动安装。'; exit 1; fi";
             Module.runRoot(action, null, null, 180);
         } finally {
             archive.delete();

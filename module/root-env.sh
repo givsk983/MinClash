@@ -1,4 +1,10 @@
-if [ "${KSU:-}" = true ] || [ -x /data/adb/ksu/bin/busybox ]; then
+if [ "${APATCH:-}" = true ] && [ -x /data/adb/ap/bin/busybox ]; then
+    BB=/data/adb/ap/bin/busybox
+elif [ "${KSU:-}" = true ] && [ -x /data/adb/ksu/bin/busybox ]; then
+    BB=/data/adb/ksu/bin/busybox
+elif [ -x /data/adb/ap/bin/busybox ]; then
+    BB=/data/adb/ap/bin/busybox
+elif [ -x /data/adb/ksu/bin/busybox ]; then
     BB=/data/adb/ksu/bin/busybox
 else
     BB=/data/adb/magisk/busybox
@@ -7,6 +13,7 @@ fi
 has_applet() { "$BB" --list | grep -qx "$1"; }
 
 lock_fd() {
+    case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
     if [ -x /system/bin/flock ]; then
         /system/bin/flock -n "$1"
     else

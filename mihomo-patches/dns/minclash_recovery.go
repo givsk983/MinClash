@@ -23,14 +23,19 @@ func (r *Resolver) LookupIP(ctx context.Context, host string) ([]netip.Addr, err
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{ip.Unmap()}, nil
 	}
+	if r == nil {
+		return nil, resolver.ErrIPNotFound
+	}
 	wait := r.ipv6Timeout
 	if wait <= 0 {
 		wait = 100 * time.Millisecond
 	}
+	lookupCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	answers := make(chan minClashIPAnswer, 2)
 	for family, query := range [2]uint16{D.TypeA, D.TypeAAAA} {
 		go func(family int, query uint16) {
-			ips, err := r.lookupIP(ctx, host, query)
+			ips, err := r.lookupIP(lookupCtx, host, query)
 			answers <- minClashIPAnswer{family, ips, err}
 		}(family, query)
 	}
@@ -109,6 +114,7 @@ func (n *minClashDNSNetwork) reset(resetTransports func()) {
 
 	previous := n.load()
 	next := newMinClashDNSEpoch(previous.id + 1)
+	defer close(next.ready)
 	n.cacheMu.Lock()
 	n.current.Store(next)
 	previous.cancel()
@@ -118,7 +124,6 @@ func (n *minClashDNSNetwork) reset(resetTransports func()) {
 		resetTransports = n.resetTransports
 	}
 	resetTransports()
-	close(next.ready)
 }
 
 func (n *minClashDNSNetwork) cacheResult(epoch *minClashDNSEpoch, cache dnsCache, query D.Question, msg *D.Msg) {

@@ -6,18 +6,18 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
-import android.graphics.Insets;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathEffect;
-import android.os.Build;
+import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
@@ -46,14 +46,17 @@ public final class TrafficActivity extends ThemedActivity {
     private final TextView[] values = new TextView[6];
     private final TextView[] dailyValues = new TextView[DailyTraffic.DAYS];
     private final TextView[] dailyDates = new TextView[DailyTraffic.DAYS];
+    private final View[] dailyBars = new View[DailyTraffic.DAYS];
     private List<DailyTraffic.Day> displayedDaily = Collections.emptyList();
+    private long displayedMaxTotal = -1;
     private List<AppDailyTraffic.Day> displayedAppDaily = Collections.emptyList();
     private List<LocalDate> appDates = Collections.emptyList();
     private final Map<Integer, Owner> appOwners = new HashMap<>();
     private AppUi ui;
     private TextView status;
     private Chart chart;
-    private Spinner range;
+    private int selectedRange;
+    private final TextView[] rangeTabs = new TextView[2];
     private Spinner appRange;
     private LinearLayout appRows;
     private TextView appHistoryMessage;
@@ -65,7 +68,7 @@ public final class TrafficActivity extends ThemedActivity {
 
     private record Owner(String label, String packageName, long installed) {}
     private record AppRow(int uid, String label, String packageName) {}
-    private record AppRowViews(ImageView icon, TextView name, TextView amount) {}
+    private record AppRowViews(ImageView icon, TextView name, TextView amount, View bar) {}
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -74,105 +77,153 @@ public final class TrafficActivity extends ThemedActivity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(AppUi.BG);
         scroll.setFillViewport(true);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
-            }
-            return insets;
-        });
+        scroll.setClipToPadding(false);
+        ThemedActivity.applyEdgeToEdge(scroll, 0, 0, 0, 0, false);
 
         LinearLayout body = ui.column();
-        body.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(24));
+        body.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(24));
         scroll.addView(body);
-        LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = ui.button("‹ 返回");
-        back.setOnClickListener(view -> finish());
-        heading.addView(back);
-        TextView title = ui.label("流量统计", 22, AppUi.TEXT, true);
-        title.setAccessibilityHeading(true);
-        title.setPadding(ui.dp(12), 0, 0, 0);
-        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        ui.add(body, heading, 0);
 
-        LinearLayout trend = ui.card();
-        LinearLayout trendHeader = new LinearLayout(this);
-        trendHeader.setGravity(Gravity.CENTER_VERTICAL);
-        status = ui.label("暂无实时数据", 13, AppUi.MUTED, false);
+        ui.add(body, ui.topBar("流量统计", "实时采样与 7 天历史", this::finish), 0);
+
+        // Trend Chart Card
+        LinearLayout trend = ui.card(22);
+        LinearLayout trendHeader = ui.row();
+        status = ui.label("暂无实时数据", 12, AppUi.MUTED, false);
         trendHeader.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        range = new Spinner(this);
-        range.setContentDescription("趋势时间范围");
-        range.setMinimumHeight(ui.dp(48));
-        range.setAdapter(ui.spinner(new String[] {"近 1 分钟", "近 10 分钟"}));
-        trendHeader.addView(range, new LinearLayout.LayoutParams(-2, -2));
-        ui.add(trend, trendHeader, 0);
-        LinearLayout legend = new LinearLayout(this);
-        TextView upload = ui.label("↑ 上传", 12, AppUi.AMBER, true);
-        upload.setPadding(0, 0, ui.dp(16), 0);
-        legend.addView(upload);
-        legend.addView(ui.label("↓ 下载", 12, AppUi.MINT, true));
-        ui.add(trend, legend, 2);
-        chart = new Chart(this);
-        LinearLayout.LayoutParams plot = new LinearLayout.LayoutParams(-1, ui.dp(164));
-        plot.topMargin = ui.dp(8);
-        trend.addView(chart, plot);
-        range.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                chart.setContentDescription(position == 0
-                    ? "最近一分钟上传和下载速度趋势，未采样时段留空"
-                    : "最近十分钟上传和下载速度趋势，未采样时段留空");
-                chart.invalidate();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        if (state != null) range.setSelection(state.getInt("traffic_range"));
-        ui.add(body, trend, 14);
 
-        LinearLayout statistics = ui.card();
+        LinearLayout rangeTrack = ui.row();
+        rangeTrack.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
+        rangeTrack.setBackground(ui.surface(AppUi.SURFACE_ALT, 12));
+        String[] rangeLabels = {"1 分钟", "10 分钟"};
+        for (int i = 0; i < rangeLabels.length; i++) {
+            int idx = i;
+            TextView tab = ui.line(12, AppUi.MUTED, false);
+            tab.setText(rangeLabels[i]);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
+            tab.setMinHeight(ui.dp(32));
+            tab.setFocusable(true);
+            tab.setOnClickListener(view -> selectRange(idx));
+            rangeTabs[i] = tab;
+            rangeTrack.addView(tab, new LinearLayout.LayoutParams(-2, -2));
+        }
+        trendHeader.addView(rangeTrack);
+        ui.add(trend, trendHeader, 0);
+
+        LinearLayout legend = ui.row();
+        legend.addView(ui.icon(R.drawable.ic_arrow_up, 13, AppUi.AMBER));
+        TextView uploadLabel = ui.label("上传", 12, AppUi.AMBER, true);
+        LinearLayout.LayoutParams upParams = new LinearLayout.LayoutParams(-2, -2);
+        upParams.setMarginStart(ui.dp(4));
+        upParams.setMarginEnd(ui.dp(14));
+        legend.addView(uploadLabel, upParams);
+        legend.addView(ui.icon(R.drawable.ic_arrow_down, 13, AppUi.MINT));
+        TextView downLabel = ui.label("下载", 12, AppUi.MINT, true);
+        LinearLayout.LayoutParams downParams = new LinearLayout.LayoutParams(-2, -2);
+        downParams.setMarginStart(ui.dp(4));
+        legend.addView(downLabel, downParams);
+        ui.add(trend, legend, 8);
+
+        chart = new Chart(this);
+        LinearLayout.LayoutParams plot = new LinearLayout.LayoutParams(-1, ui.dp(176));
+        plot.topMargin = ui.dp(10);
+        trend.addView(chart, plot);
+        selectRange(state != null ? Math.max(0, Math.min(1, state.getInt("traffic_range"))) : 0);
+        ui.add(body, trend, 16);
+
+        // 2x3 Bento Metrics Card
+        LinearLayout statistics = ui.card(20);
         String[] names = {"上传速度", "下载速度", "累计上传", "累计下载", "活动连接", "内核内存"};
         for (int i = 0; i < names.length; i += 2) {
             LinearLayout row = new LinearLayout(this);
-            addMetric(row, names[i], i);
-            addMetric(row, names[i + 1], i + 1);
-            ui.add(statistics, row, i == 0 ? 0 : 14);
+            row.setBaselineAligned(false);
+            addMetricTile(row, names[i], i, false);
+            addMetricTile(row, names[i + 1], i + 1, true);
+            ui.add(statistics, row, i == 0 ? 0 : 10);
         }
-        ui.add(body, statistics, 12);
-        ui.add(body, ui.label("仅统计内核流量，累计值随内核重启重置。", 12, AppUi.MUTED, false), 12);
-        LinearLayout history = ui.card();
+        ui.add(body, statistics, 14);
+        ui.add(body, ui.label("仅统计内核流量，累计值随内核重启重置。", 12, AppUi.MUTED, false), 10);
+
+        // 7-Day & Per-App History Card
+        LinearLayout history = ui.card(22);
         TextView historyTitle = ui.label("近 7 天流量", 16, AppUi.TEXT, true);
         historyTitle.setAccessibilityHeading(true);
         ui.add(history, historyTitle, 0);
         ui.add(history, ui.label("本机按日保存 Mihomo 采样。跨日缺少采样或内核重启时，部分流量可能未记入。",
             12, AppUi.MUTED, false), 6);
         for (int i = 0; i < DailyTraffic.DAYS; i++) {
-            LinearLayout row = new LinearLayout(this);
+            LinearLayout item = ui.column();
+            LinearLayout row = ui.row();
             dailyDates[i] = ui.label("—", 12, AppUi.TEXT, true);
+            ui.tnum(dailyDates[i]);
             dailyValues[i] = ui.label("—", 12, AppUi.MUTED, false);
+            ui.tnum(dailyValues[i]);
             dailyValues[i].setGravity(Gravity.END);
             row.addView(dailyDates[i], new LinearLayout.LayoutParams(-2, -2));
             row.addView(dailyValues[i], new LinearLayout.LayoutParams(0, -2, 1));
-            ui.add(history, row, 12);
+            ui.add(item, row, 0);
+
+            android.widget.FrameLayout track = new android.widget.FrameLayout(this);
+            track.setBackground(ui.surface(AppUi.SURFACE_ALT, 4));
+            View bar = new View(this);
+            bar.setBackground(ui.surface(AppUi.MINT, 4));
+            track.addView(bar, new android.widget.FrameLayout.LayoutParams(0, ui.dp(4)));
+            dailyBars[i] = bar;
+            LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(-1, ui.dp(4));
+            trackParams.topMargin = ui.dp(6);
+            item.addView(track, trackParams);
+            ui.add(history, item, 12);
         }
         addAppHistory(history, state);
         ui.add(body, history, 14);
         setContentView(scroll);
     }
 
+    private void selectRange(int index) {
+        selectedRange = index;
+        for (int i = 0; i < rangeTabs.length; i++) {
+            boolean active = i == selectedRange;
+            rangeTabs[i].setSelected(active);
+            rangeTabs[i].setTextColor(active ? AppUi.MINT : AppUi.MUTED);
+            rangeTabs[i].setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+            rangeTabs[i].setBackground(active
+                ? ui.outlined(AppUi.isLightMode() ? AppUi.CARD : AppUi.ACCENT_SOFT, 9, AppUi.MINT, ui.dp(1))
+                : null);
+        }
+        chart.setContentDescription(selectedRange == 0
+            ? "最近一分钟上传和下载速度趋势，未采样时段留空"
+            : "最近十分钟上传和下载速度趋势，未采样时段留空");
+        chart.invalidate();
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
-        state.putInt("traffic_range", range.getSelectedItemPosition());
+        state.putInt("traffic_range", selectedRange);
         state.putInt("app_traffic_range", appSelection);
         super.onSaveInstanceState(state);
     }
 
-    private void addMetric(LinearLayout row, String name, int index) {
-        LinearLayout cell = ui.column();
-        cell.setPadding(0, 0, ui.dp(8), 0);
-        cell.addView(ui.label(name, 12, AppUi.MUTED, false));
+    private void addMetricTile(LinearLayout row, String name, int index, boolean marginStart) {
+        LinearLayout tile = ui.column();
+        tile.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+        tile.setBackground(ui.surface(AppUi.SURFACE_ALT, 14));
+        LinearLayout top = ui.row();
+        if (index == 0 || index == 1) {
+            View arrow = ui.icon(index == 0 ? R.drawable.ic_arrow_up : R.drawable.ic_arrow_down,
+                12, index == 0 ? AppUi.AMBER : AppUi.MINT);
+            LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12));
+            arrowParams.setMarginEnd(ui.dp(4));
+            top.addView(arrow, arrowParams);
+        }
+        top.addView(ui.label(name, 11, AppUi.MUTED, false));
+        ui.add(tile, top, 0);
         int color = index == 0 ? AppUi.AMBER : index == 1 ? AppUi.MINT : AppUi.TEXT;
-        values[index] = ui.label("—", index < 2 ? 20 : 17, color, true);
-        ui.add(cell, values[index], 3);
-        row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+        values[index] = ui.label("—", index < 2 ? 19 : 16, color, true);
+        ui.tnum(values[index]);
+        ui.add(tile, values[index], 5);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (marginStart) params.setMarginStart(ui.dp(10));
+        row.addView(tile, params);
     }
 
     @Override protected void onResume() {
@@ -212,15 +263,27 @@ public final class TrafficActivity extends ThemedActivity {
         }
         chart.invalidate();
         List<DailyTraffic.Day> recent = TrafficMonitor.INSTANCE.daily();
+        long maxTotal = 1;
+        for (DailyTraffic.Day day : recent) {
+            if (day.totals() != null) {
+                maxTotal = Math.max(maxTotal, addBytes(day.totals().upload(), day.totals().download()));
+            }
+        }
+        boolean peakChanged = maxTotal != displayedMaxTotal;
         for (int i = 0; i < recent.size(); i++) {
             DailyTraffic.Day day = recent.get(i);
-            if (i < displayedDaily.size() && day.equals(displayedDaily.get(i))) continue;
+            boolean unchanged = !peakChanged && i < displayedDaily.size() && day.equals(displayedDaily.get(i));
+            if (unchanged) continue;
             setText(dailyDates[i], day.date().format(HISTORY_DATE) + (i == 0 ? " 今天" : ""));
             DailyTraffic.Totals total = day.totals();
             setText(dailyValues[i], total == null ? "暂无记录"
-                : "↑ " + SubscriptionUsage.bytes(total.upload()) + "    ↓ " + SubscriptionUsage.bytes(total.download()));
+                : "↑ " + SubscriptionUsage.bytes(total.upload()) + "   ↓ " + SubscriptionUsage.bytes(total.download()));
+            long sum = total == null ? 0 : addBytes(total.upload(), total.download());
+            double ratio = total == null || maxTotal == 0 ? 0 : Math.min(1.0, (double) sum / maxTotal);
+            updateBar(dailyBars[i], ratio);
         }
         displayedDaily = recent;
+        displayedMaxTotal = maxTotal;
         List<AppDailyTraffic.Day> recentApps = TrafficMonitor.INSTANCE.appDaily();
         boolean appSupport = TrafficMonitor.INSTANCE.supportsAppTraffic();
         if (!displayedAppDaily.equals(recentApps) || appTrafficSupported != appSupport) {
@@ -240,14 +303,31 @@ public final class TrafficActivity extends ThemedActivity {
         }
     }
 
+    private void updateBar(View bar, double ratio) {
+        if (bar == null || !(bar.getParent() instanceof View track)) return;
+        Runnable apply = () -> {
+            int width = track.getWidth();
+            if (width <= 0) return;
+            int target = ratio <= 0 ? 0 : Math.max(ui.dp(4), (int) Math.round(width * ratio));
+            ViewGroup.LayoutParams params = bar.getLayoutParams();
+            if (params.width != target) {
+                params.width = target;
+                bar.setLayoutParams(params);
+            }
+        };
+        if (track.getWidth() > 0) apply.run();
+        else track.post(apply);
+    }
+
     private void addAppHistory(LinearLayout history, Bundle state) {
+        ui.add(history, ui.divider(0, 0), 18);
         TextView heading = ui.label("按应用查看流量", 15, AppUi.TEXT, true);
         heading.setAccessibilityHeading(true);
-        ui.add(history, heading, 20);
+        ui.add(history, heading, 16);
         appSelection = state == null ? 0 : state.getInt("app_traffic_range");
         appRange = new Spinner(this);
         appRange.setContentDescription("应用流量日期");
-        appRange.setMinimumHeight(ui.dp(48));
+        ui.styleSpinner(appRange);
         appRange.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 appSelection = position;
@@ -255,14 +335,14 @@ public final class TrafficActivity extends ThemedActivity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        ui.add(history, appRange, 6);
+        ui.add(history, appRange, 10);
         appHistoryMessage = ui.label("正在读取应用流量", 12, AppUi.MUTED, false);
-        ui.add(history, appHistoryMessage, 4);
+        ui.add(history, appHistoryMessage, 8);
         appRows = ui.column();
-        ui.add(history, appRows, 0);
+        ui.add(history, appRows, 2);
         allApps = ui.button("查看全部应用");
         allApps.setVisibility(View.GONE);
-        ui.add(history, allApps, 8);
+        ui.add(history, allApps, 12);
     }
 
     private void renderAppHistory() {
@@ -287,47 +367,67 @@ public final class TrafficActivity extends ThemedActivity {
             .thenComparing(entry -> entry.getKey().label()).thenComparingInt(entry -> entry.getKey().uid()));
         Map<String, Integer> nameCounts = new HashMap<>();
         for (var entry : sorted) nameCounts.merge(entry.getKey().label(), 1, Integer::sum);
+        long maxApp = sorted.isEmpty() ? 1 : Math.max(1,
+            addBytes(sorted.get(0).getValue().upload(), sorted.get(0).getValue().download()));
         appRows.removeAllViews();
         setText(appHistoryMessage, sorted.isEmpty()
             ? appTrafficSupported ? "暂无应用流量记录，使用 TUN 后会逐步显示。" : "更新内置模块并重启后，可开始记录应用流量。"
             : "应用流量从启用新版模块后记录，未能确认归属的流量单独显示。");
         for (int i = 0; i < Math.min(sorted.size(), APP_PREVIEW_LIMIT); i++) {
             LinearLayout row = createAppRow();
-            bindAppRow(row, sorted.get(i), nameCounts);
-            ui.add(appRows, row, 11);
+            bindAppRow(row, sorted.get(i), nameCounts, maxApp);
+            ui.add(appRows, row, 8);
         }
         boolean more = sorted.size() > APP_PREVIEW_LIMIT;
         allApps.setVisibility(more ? View.VISIBLE : View.GONE);
-        allApps.setOnClickListener(more ? view -> showAllApps(sorted, nameCounts) : null);
+        allApps.setOnClickListener(more ? view -> showAllApps(sorted, nameCounts, maxApp) : null);
     }
 
     private LinearLayout createAppRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(ui.dp(40));
+        LinearLayout card = ui.column();
+        card.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        card.setBackground(ui.surface(AppUi.SURFACE_ALT, 14));
+
+        LinearLayout row = ui.row();
+        row.setMinimumHeight(ui.dp(36));
         ImageView icon = new ImageView(this);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setBackground(ui.surface(AppUi.SURFACE_ELEVATED, 10));
+        icon.setClipToOutline(true);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(ui.dp(32), ui.dp(32));
-        iconSize.setMarginEnd(ui.dp(9));
+        LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34));
+        iconSize.setMarginEnd(ui.dp(10));
         row.addView(icon, iconSize);
         TextView name = ui.label("", 13, AppUi.TEXT, true);
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView amount = ui.label("", 12, AppUi.MUTED, false);
+        TextView amount = ui.label("", 11, AppUi.MUTED, false);
+        ui.tnum(amount);
         amount.setPaddingRelative(ui.dp(8), 0, 0, 0);
         amount.setGravity(Gravity.END);
         row.addView(amount, new LinearLayout.LayoutParams(-2, -2));
-        row.setTag(new AppRowViews(icon, name, amount));
-        return row;
+        ui.add(card, row, 0);
+
+        android.widget.FrameLayout track = new android.widget.FrameLayout(this);
+        track.setBackground(ui.surface(AppUi.CARD, 3));
+        View bar = new View(this);
+        bar.setBackground(ui.surface(AppUi.MINT, 3));
+        track.addView(bar, new android.widget.FrameLayout.LayoutParams(0, ui.dp(3)));
+        LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(-1, ui.dp(3));
+        trackParams.topMargin = ui.dp(8);
+        card.addView(track, trackParams);
+        card.setTag(new AppRowViews(icon, name, amount, bar));
+        return card;
     }
 
-    private void bindAppRow(View row, Map.Entry<AppRow, DailyTraffic.Totals> entry, Map<String, Integer> nameCounts) {
+    private void bindAppRow(View row, Map.Entry<AppRow, DailyTraffic.Totals> entry, Map<String, Integer> nameCounts, long maxApp) {
         AppRowViews views = (AppRowViews) row.getTag();
         views.name().setText(appRowLabel(entry.getKey(), nameCounts));
         views.amount().setText(appUsage(entry.getValue()));
         views.icon().setTag(entry.getKey().packageName());
+        long sum = addBytes(entry.getValue().upload(), entry.getValue().download());
+        updateBar(views.bar(), maxApp <= 0 ? 0 : Math.min(1.0, (double) sum / maxApp));
         refreshAppIcon(row);
     }
 
@@ -348,28 +448,28 @@ public final class TrafficActivity extends ThemedActivity {
         for (int i = 0; i < list.getChildCount(); i++) refreshAppIcon(list.getChildAt(i));
     }
 
-    private void showAllApps(List<Map.Entry<AppRow, DailyTraffic.Totals>> entries, Map<String, Integer> nameCounts) {
+    private void showAllApps(List<Map.Entry<AppRow, DailyTraffic.Totals>> entries, Map<String, Integer> nameCounts, long maxApp) {
         BaseAdapter adapter = new BaseAdapter() {
             @Override public int getCount() { return entries.size(); }
             @Override public Map.Entry<AppRow, DailyTraffic.Totals> getItem(int position) { return entries.get(position); }
             @Override public long getItemId(int position) { return position; }
             @Override public View getView(int position, View recycled, ViewGroup parent) {
                 View row = recycled;
-                if (row == null) {
-                    row = createAppRow();
-                    row.setPaddingRelative(ui.dp(22), ui.dp(6), ui.dp(22), ui.dp(6));
-                }
-                bindAppRow(row, getItem(position), nameCounts);
+                if (row == null) row = createAppRow();
+                bindAppRow(row, getItem(position), nameCounts, maxApp);
                 return row;
             }
         };
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("应用流量")
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "应用流量", "按累计流量排序"))
             .setAdapter(adapter, null).setPositiveButton("关闭", null).create();
         dialog.setOnDismissListener(closed -> {
             if (appHistoryDialog == dialog) appHistoryDialog = null;
         });
         appHistoryDialog = dialog;
         dialog.show();
+        ui.styleList(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private Owner trafficOwner(int uid) {
@@ -407,17 +507,35 @@ public final class TrafficActivity extends ThemedActivity {
 
     private final class Chart extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private final PathEffect uploadDash = new DashPathEffect(new float[] {ui.dp(5), ui.dp(3)}, 0);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path strokePath = new Path();
+        private final Path fillPath = new Path();
+        private final PathEffect gridDash = new DashPathEffect(new float[] {ui.dp(4), ui.dp(4)}, 0);
+        private LinearGradient downloadFill, uploadFill;
 
         Chart(Context context) {
             super(context);
             setContentDescription("上传和下载速度趋势");
         }
 
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            float top = ui.dp(10);
+            float bottom = h - ui.dp(24);
+            if (bottom > top) {
+                downloadFill = new LinearGradient(0, top, 0, bottom,
+                    (AppUi.MINT & 0x00FFFFFF) | (0x42 << 24), AppUi.MINT & 0x00FFFFFF, Shader.TileMode.CLAMP);
+                uploadFill = new LinearGradient(0, top, 0, bottom,
+                    (AppUi.AMBER & 0x00FFFFFF) | (0x34 << 24), AppUi.AMBER & 0x00FFFFFF, Shader.TileMode.CLAMP);
+            } else {
+                downloadFill = null;
+                uploadFill = null;
+            }
+        }
+
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            boolean wideRange = range.getSelectedItemPosition() == 1;
+            boolean wideRange = selectedRange == 1;
             long window = wideRange ? TrafficMonitor.HISTORY_MS : RECENT_MS;
             long cutoff = SystemClock.elapsedRealtime() - window;
             List<TrafficMonitor.Rate> rates = TrafficMonitor.INSTANCE.history();
@@ -426,6 +544,7 @@ public final class TrafficActivity extends ThemedActivity {
                 if (rate.time() >= cutoff) peak = Math.max(peak, Math.max(rate.upload(), rate.download()));
             }
             paint.setTextSize(ui.dp(11));
+            paint.setFontFeatureSettings("tnum");
             paint.setColor(AppUi.MUTED);
             if (peak < 0) {
                 String empty = "此时间段暂无采样";
@@ -438,22 +557,24 @@ public final class TrafficActivity extends ThemedActivity {
             while (scale < peak) scale *= 2;
             String max = TrafficMonitor.formatRate((long) scale);
             String middle = TrafficMonitor.formatRate((long) (scale / 2));
-            float left = Math.max(paint.measureText(max), paint.measureText(middle)) + ui.dp(8);
-            float right = getWidth() - ui.dp(3);
+            float left = Math.max(paint.measureText(max), paint.measureText(middle)) + ui.dp(10);
+            float right = getWidth() - ui.dp(6);
             if (right <= left) return;
             float top = ui.dp(10);
             float bottom = getHeight() - ui.dp(24);
-            paint.setStrokeWidth(ui.dp(1));
-            paint.setColor(AppUi.BORDER);
-            for (int i = 0; i < 3; i++) {
-                float x = left + (right - left) * i / 2;
-                canvas.drawLine(x, top, x, bottom, paint);
-            }
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1f, ui.dpf(1f)));
+            paint.setColor(AppUi.DIVIDER);
+            paint.setPathEffect(gridDash);
             for (int i = 0; i < 3; i++) {
                 float y = top + (bottom - top) * i / 2;
                 canvas.drawLine(left, y, right, y, paint);
             }
-            paint.setColor(AppUi.MUTED);
+            paint.setPathEffect(null);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(AppUi.SUBTLE);
             float baselineOffset = -(paint.ascent() + paint.descent()) / 2;
             canvas.drawText(max, 0, top + baselineOffset, paint);
             canvas.drawText(middle, 0, (top + bottom) / 2 + baselineOffset, paint);
@@ -470,33 +591,70 @@ public final class TrafficActivity extends ThemedActivity {
             }
             canvas.drawText("现在", endX, timeBaseline, paint);
 
-            paint.setStrokeWidth(ui.dp(2));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(ui.dpf(2.2f));
             for (int series = 0; series < 2; series++) {
                 boolean upload = series == 1;
-                paint.setColor(upload ? AppUi.AMBER : AppUi.MINT);
-                path.reset();
+                int color = upload ? AppUi.AMBER : AppUi.MINT;
+                fillPaint.setStyle(Paint.Style.FILL);
+                fillPaint.setShader(upload ? uploadFill : downloadFill);
+
+                strokePath.reset();
+                fillPath.reset();
                 long lastTime = -1;
+                float segStartX = 0;
+                float lastX = 0;
+                float lastY = 0;
+                boolean inSegment = false;
                 for (TrafficMonitor.Rate rate : rates) {
                     long value = upload ? rate.upload() : rate.download();
                     if (rate.time() < cutoff || value < 0) {
+                        if (inSegment) {
+                            fillPath.lineTo(lastX, bottom);
+                            fillPath.lineTo(segStartX, bottom);
+                            fillPath.close();
+                            inSegment = false;
+                        }
                         lastTime = -1;
                         continue;
                     }
                     float x = left + (right - left) * (rate.time() - cutoff) / window;
                     float y = bottom - (bottom - top) * (float) (value / scale);
                     if (lastTime >= 0 && rate.time() - lastTime < TrafficMonitor.MAX_SAMPLE_GAP_MS) {
-                        path.lineTo(x, y);
+                        strokePath.lineTo(x, y);
+                        fillPath.lineTo(x, y);
                     } else {
-                        path.moveTo(x, y);
-                        canvas.drawCircle(x, y, ui.dp(1), paint);
+                        if (inSegment) {
+                            fillPath.lineTo(lastX, bottom);
+                            fillPath.lineTo(segStartX, bottom);
+                            fillPath.close();
+                        }
+                        strokePath.moveTo(x, y);
+                        fillPath.moveTo(x, y);
+                        segStartX = x;
+                        inSegment = true;
                     }
+                    lastX = x;
+                    lastY = y;
                     lastTime = rate.time();
                 }
+                if (inSegment) {
+                    fillPath.lineTo(lastX, bottom);
+                    fillPath.lineTo(segStartX, bottom);
+                    fillPath.close();
+                }
+                canvas.drawPath(fillPath, fillPaint);
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setPathEffect(upload ? uploadDash : null);
-                canvas.drawPath(path, paint);
-                paint.setPathEffect(null);
-                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(color);
+                canvas.drawPath(strokePath, paint);
+                if (lastTime >= 0) {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor((color & 0x00FFFFFF) | 0x33000000);
+                    canvas.drawCircle(lastX, lastY, ui.dpf(5f), paint);
+                    paint.setColor(color);
+                    canvas.drawCircle(lastX, lastY, ui.dpf(2.6f), paint);
+                }
             }
         }
     }

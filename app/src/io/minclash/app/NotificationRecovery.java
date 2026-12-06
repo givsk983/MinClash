@@ -11,13 +11,14 @@ final class NotificationRecovery {
 
     static synchronized void sync(Context context, Module.Status status) {
         if (status == null || !status.runtime.notificationRecovery()) return;
-        boolean desired = ProxyNotificationService.enabled(context);
+        Context appContext = context.getApplicationContext();
+        boolean desired = ProxyNotificationService.enabled(appContext);
         if (desired == status.runtime.notificationEnabled() || pending || SystemClock.elapsedRealtime() < retryAfter) return;
         pending = true;
         RoutingStore.WORKER.execute(() -> {
             try {
                 // The UI may have changed the durable preference while this query was queued.
-                Module.run(ProxyNotificationService.enabled(context)
+                Module.run(ProxyNotificationService.enabled(appContext)
                     ? Module.Command.NOTIFICATION_ON : Module.Command.NOTIFICATION_OFF, null);
             } catch (Exception error) {
                 Log.w("MinClash", "Cannot synchronize notification recovery preference", error);

@@ -43,9 +43,12 @@ final class ProviderDialog {
         ui.add(body, content, 6);
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(body);
-        dialog = new AlertDialog.Builder(activity).setTitle("规则集与节点提供者").setView(scroll)
+        dialog = new AlertDialog.Builder(activity)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(activity, "规则集与节点提供者", "查看和更新当前配置的提供者"))
+            .setView(scroll)
             .setNegativeButton("关闭", null).setPositiveButton("刷新状态", null).create();
         dialog.show();
+        BottomSheetHelper.asBottomSheet(dialog);
         refresh = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         refresh.setOnClickListener(view -> load(null));
         load(null);
@@ -108,24 +111,36 @@ final class ProviderDialog {
     }
 
     private void render(Section section) {
-        ui.add(content, ui.label(section.kind().label, 16, AppUi.TEXT, true), 12);
+        ui.add(content, ui.sectionTitle(section.kind().label), 14);
         if (section.providers().isEmpty()) {
             String empty = section.failed() ? "读取失败，请确认 TUN 状态后刷新。" : "当前配置没有" + section.kind().label + "。";
             ui.add(content, ui.label(empty, 13, AppUi.MUTED, false), 6);
             return;
         }
         for (MihomoProviders.Provider provider : section.providers()) {
-            ui.add(content, ui.label(provider.name(), 14, AppUi.TEXT, true), 10);
+            LinearLayout card = ui.column();
+            card.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
+            card.setBackground(ui.surface(AppUi.SURFACE_ALT, 14));
+            ui.add(card, ui.label(provider.name(), 14, AppUi.TEXT, true), 0);
             String count = provider.count() < 0 ? "数量未知" : provider.count() + " " + provider.kind().unit;
             String time = provider.updatedAt() == null ? "暂无更新时间" : "更新于 " + timeFormat.format(provider.updatedAt());
-            ui.add(content, ui.label(provider.sourceLabel() + " · " + count + "\n" + time, 12, AppUi.MUTED, false), 4);
+            TextView meta = ui.label(provider.sourceLabel() + " · " + count + "\n" + time, 12, AppUi.MUTED, false);
+            ui.tnum(meta);
+            ui.add(card, meta, 4);
             if (provider.canUpdate()) {
                 Button update = ui.button("更新此项");
+                update.setMinHeight(ui.dp(40));
+                update.setMinimumHeight(ui.dp(40));
+                update.setTextSize(12);
+                update.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(AppUi.RIPPLE),
+                    ui.surface(AppUi.CARD, 12), null));
                 update.setContentDescription("更新" + provider.kind().label + "「" + provider.name() + "」");
                 update.setOnClickListener(view -> load(provider));
                 rowButtons.add(update);
-                ui.add(content, update, 4);
+                ui.add(card, update, 10);
             }
+            ui.add(content, card, 8);
         }
     }
 }

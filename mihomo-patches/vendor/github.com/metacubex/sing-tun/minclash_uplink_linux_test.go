@@ -178,6 +178,36 @@ func TestMinClashAndroidPhysicalFallbacks(t *testing.T) {
 			t.Fatalf("different default links for each family should be usable: %v", fallbacks)
 		}
 	})
+
+	t.Run("ipv4-only default policy blocks standby cellular ipv6 fallback", func(t *testing.T) {
+		rules := []netlink.Rule{
+			{Family: unix.AF_INET, Table: otherV6.Table, IifName: "lo", Mask: androidNetIDMask},
+			{Family: unix.AF_INET6, Table: otherV6.Table, IifName: "lo", Mask: androidNetIDMask},
+			{Family: unix.AF_INET6, Table: ipv6.Table, IifName: "lo", Mark: 0x10088, Mask: androidExplicitNetID | androidNetIDMask},
+		}
+		// Wi-Fi table has only IPv4 default; cellular table has standby IPv6 default.
+		tables := minclashAndroidDefaultTables(rules, []netlink.Route{ipv4, ipv6}, tunTable, false)
+		if tables.ipv4 != ipv4.Table || tables.ipv6 != 0 || !tables.ipv6Policy {
+			t.Fatalf("unexpected tables for IPv4-only Wi-Fi: %+v", tables)
+		}
+		if fallbacks := minclashAndroidPhysicalFallbacks(rules, []netlink.Route{ipv4, ipv6}, tables, tunTable, usableLink); len(fallbacks) != 0 {
+			t.Fatalf("IPv4-only default network leaked IPv6 to standby link: %v", fallbacks)
+		}
+	})
+
+	t.Run("tableless terminal rule blocks family", func(t *testing.T) {
+		rules := []netlink.Rule{
+			{Family: unix.AF_INET, Table: ipv4.Table, IifName: "lo", Mask: androidNetIDMask},
+			{Family: unix.AF_INET6, Type: unix.FR_ACT_UNREACHABLE, IifName: "lo", Mask: androidNetIDMask},
+		}
+		tables := minclashAndroidDefaultTables(rules, []netlink.Route{ipv4, ipv6}, tunTable, false)
+		if !tables.ipv6Blocked {
+			t.Fatalf("tableless unreachable rule did not block IPv6: %+v", tables)
+		}
+		if fallbacks := minclashAndroidPhysicalFallbacks(rules, []netlink.Route{ipv4, ipv6}, tables, tunTable, usableLink); len(fallbacks) != 0 {
+			t.Fatalf("tableless unreachable rule allowed fallback: %v", fallbacks)
+		}
+	})
 }
 
 func TestMinClashAndroidVPNFallbackCompatibility(t *testing.T) {

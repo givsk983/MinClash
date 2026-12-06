@@ -25,16 +25,14 @@ func SetKeepAliveInterval(t time.Duration) {
 }
 
 func KeepAliveIdle() time.Duration {
-	if minclashKeepAlive() {
-		idle, _ := minclashKeepAliveTiming()
+	if idle, _, ok := minclashKeepAliveSettings(); ok {
 		return idle
 	}
 	return time.Duration(keepAliveIdle.Load())
 }
 
 func KeepAliveInterval() time.Duration {
-	if minclashKeepAlive() {
-		_, interval := minclashKeepAliveTiming()
+	if _, interval, ok := minclashKeepAliveSettings(); ok {
 		return interval
 	}
 	return time.Duration(keepAliveInterval.Load())
@@ -55,9 +53,17 @@ func minclashKeepAliveTiming() (time.Duration, time.Duration) {
 	}
 }
 
+func minclashKeepAliveSettings() (time.Duration, time.Duration, bool) {
+	idle, interval := minclashKeepAliveTiming()
+	if idle <= 0 || !minclashKeepAliveSupported() {
+		return 0, 0, false
+	}
+	return idle, interval, true
+}
+
 func minclashKeepAlive() bool {
-	idle, _ := minclashKeepAliveTiming()
-	return idle > 0 && minclashKeepAliveSupported()
+	_, _, ok := minclashKeepAliveSettings()
+	return ok
 }
 
 func SetDisableKeepAlive(disable bool) {

@@ -9,6 +9,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -37,8 +38,7 @@ final class TrafficMonitor {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Runnable poll = this::sample;
     private final List<Rate> history = new ArrayList<>();
-    private Observer observer;
-    private boolean details;
+    private final Map<Observer, Boolean> observers = new LinkedHashMap<>();
     private boolean pending;
     private boolean ready;
     private boolean summary;
@@ -58,9 +58,9 @@ final class TrafficMonitor {
     private TrafficMonitor() {}
 
     void observe(Context context, Observer observer, boolean details) {
-        if (this.observer == observer) return;
-        this.observer = observer;
-        this.details = details;
+        boolean isNew = !observers.containsKey(observer);
+        Boolean previousMode = observers.put(observer, details);
+        if (Boolean.valueOf(details).equals(previousMode)) return;
         Context application = context.getApplicationContext();
         worker.execute(() -> {
             if (dailyTraffic != null) return;
@@ -70,16 +70,26 @@ final class TrafficMonitor {
         });
         long now = SystemClock.elapsedRealtime();
         prune(now);
-        if (ready && latest != null && now - latest.time() < 2 * interval()) observer.onTraffic(previous, latest);
-        else observer.onTraffic(null, null);
-        schedule(ready ? nextDelay(details && (previous == null || previous.connections() < 0), now) : 0);
+        if (isNew) {
+            if (ready && latest != null && now - latest.time() < 2 * interval()) observer.onTraffic(previous, latest);
+            else observer.onTraffic(null, null);
+        }
+        schedule(ready ? nextDelay(hasDetails() && (previous == null || previous.connections() < 0), now) : 0);
     }
 
     void stopObserving(Observer observer) {
-        if (this.observer != observer) return;
-        this.observer = null;
-        main.removeCallbacks(poll);
-        worker.execute(this::saveDailyTraffic);
+        if (observers.remove(observer) == null) return;
+        if (observers.isEmpty()) {
+            main.removeCallbacks(poll);
+            worker.execute(this::saveDailyTraffic);
+        }
+    }
+
+    private boolean hasDetails() {
+        for (boolean value : observers.values()) {
+            if (value) return true;
+        }
+        return false;
     }
 
     List<Rate> history() { return history; }
@@ -96,7 +106,7 @@ final class TrafficMonitor {
         summary = nextSummary;
         appTrafficSupported = nextApps;
         revision++;
-        if (!ready && observer != null) publish(null);
+        if (!ready && !observers.isEmpty()) publish(null);
         schedule(0);
     }
 
@@ -111,7 +121,7 @@ final class TrafficMonitor {
 
     private void schedule(long delay) {
         main.removeCallbacks(poll);
-        if (observer != null && (ready || details)) main.postDelayed(poll, delay);
+        if (!observers.isEmpty() && (ready || hasDetails())) main.postDelayed(poll, delay);
     }
 
     static String formatRate(long rate) {
@@ -119,9 +129,9 @@ final class TrafficMonitor {
     }
 
     private void sample() {
-        if (observer == null || pending || !ready && !details) return;
+        boolean includeMemory = hasDetails();
+        if (observers.isEmpty() || pending || !ready && !includeMemory) return;
         pending = true;
-        boolean includeMemory = details;
         boolean useSummary = summary;
         boolean useAppCounters = appTrafficSupported;
         boolean canSample = ready;
@@ -151,7 +161,7 @@ final class TrafficMonitor {
             List<AppDailyTraffic.Day> appSnapshot = recentApps;
             main.post(() -> {
                 pending = false;
-                if (observer == null) return;
+                if (observers.isEmpty()) return;
                 if (started != revision) {
                     schedule(0);
                     return;
@@ -163,7 +173,7 @@ final class TrafficMonitor {
                 if (!ready) schedule(10_000);
                 else if (!canSample) schedule(0);
                 else if (reading == null) schedule(interval());
-                else schedule(nextDelay(details && !includeMemory, SystemClock.elapsedRealtime()));
+                else schedule(nextDelay(hasDetails() && !includeMemory, SystemClock.elapsedRealtime()));
             });
         });
     }
@@ -247,7 +257,9 @@ final class TrafficMonitor {
             history.add(latest);
             previous = reading;
         }
-        observer.onTraffic(reading, latest);
+        for (Observer listener : new ArrayList<>(observers.keySet())) {
+            if (observers.containsKey(listener)) listener.onTraffic(reading, latest);
+        }
     }
 
     private void prune(long now) {

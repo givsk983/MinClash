@@ -204,6 +204,20 @@ func TestProtectionWatchRestoresOwnedRules(t *testing.T) {
 	if err := manage("status", path, nil, &bytes.Buffer{}, f, verify); err != nil || strings.Join(mock.chains["6"]["OUTPUT"][1], " ") != "-j VENDOR_CHAIN" {
 		t.Fatal("repair failed to restore the owned policy while retaining the vendor rule")
 	}
+	// Preemption by vendor rule must deduplicate the displaced anchor jump on repair.
+	mock.chains["6"]["OUTPUT"] = append([][]string{{"-j", "VENDOR_TOP"}}, mock.chains["6"]["OUTPUT"]...)
+	if err := manage("repair-running", path, nil, &bytes.Buffer{}, f, verify); err != nil {
+		t.Fatal(err)
+	}
+	anchorJumps := 0
+	for _, rule := range mock.chains["6"]["OUTPUT"] {
+		if strings.Join(rule, " ") == "-j "+anchor {
+			anchorJumps++
+		}
+	}
+	if anchorJumps != 1 || strings.Join(mock.chains["6"]["OUTPUT"][0], " ") != "-j "+anchor {
+		t.Fatalf("repair left duplicate or misplaced anchor jumps: %v", mock.chains["6"]["OUTPUT"])
+	}
 	mock.chains["4"][active] = append(mock.chains["4"][active], []string{"-j", "RETURN"})
 	if err := manage("status", path, nil, &bytes.Buffer{}, f, verify); err == nil {
 		t.Fatal("status ignored an unexpected rule")
@@ -364,7 +378,27 @@ func TestProtectionOffDoesNotRequireFirewall(t *testing.T) {
 	}
 }
 
-func TestBatchPackageVerification(t *testing.T) {
+func TestProtectionActivateDoesNotFlushWithoutHold(t *testing.T) {
+	mock := &fakeFW{}
+	f := Firewall{mock.run}
+	p := Policy{Version: 1, Apps: []App{{"org.example.app", 10123, "Safe"}}, StrictDNS: true, DNSProxy: "Safe"}
+	if err := f.Hold(Policy{}, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Activate(p); err != nil {
+		t.Fatal(err)
+	}
+	before := append([][]string(nil), mock.chains["4"][active]...)
+	mock.chains["4"]["OUTPUT"] = [][]string{{"-j", "VENDOR_PREEMPT"}, {"-j", hold}}
+	if err := f.Activate(p); err == nil {
+		t.Fatal("expected error when HOLD is not at OUTPUT[0]")
+	}
+	if len(mock.chains["4"][active]) != len(before) {
+		t.Fatalf("active chain was flushed even though HOLD check failed: %v", mock.chains["4"][active])
+	}
+}
+
+func TestProtectionBatchPackageVerification(t *testing.T) {
 	p := Policy{Version: 1, Apps: []App{{"org.example.one", 10123, "Safe"}, {"org.example.two", 10124, "Safe"}, {"org.example.work", 1010123, "Safe"}}}
 	calls := make(map[uint32]int)
 	list := func(user uint32) ([]byte, error) {

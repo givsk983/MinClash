@@ -22,32 +22,54 @@ final class TrafficCard extends LinearLayout {
         setOrientation(VERTICAL);
         setFocusable(true);
         setScreenReaderFocusable(true);
-        setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(12));
-        setBackground(new RippleDrawable(ColorStateList.valueOf(0x2279e7c9), ui.overviewCardSurface(), null));
+        setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(16));
+        setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE), ui.overviewCardSurface(), null));
+        ui.styleCardElevation(this);
 
-        LinearLayout heading = new LinearLayout(context);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout heading = ui.row();
+        heading.addView(ui.iconBadge(R.drawable.ic_traffic, AppUi.MINT, AppUi.ACCENT_SOFT, 30, 16));
         TextView title = ui.label("实时流量", 15, AppUi.TEXT, true);
         title.setAccessibilityHeading(true);
-        heading.addView(title, new LayoutParams(0, -2, 1));
-        heading.addView(ui.label("流量详情 ›", 12, AppUi.MUTED, false));
+        LayoutParams titleParams = new LayoutParams(0, -2, 1);
+        titleParams.setMarginStart(ui.dp(10));
+        heading.addView(title, titleParams);
+
+        LinearLayout detailCue = ui.row();
+        detailCue.addView(ui.label("详情", 12, AppUi.MUTED, false));
+        LayoutParams chevParams = new LayoutParams(ui.dp(14), ui.dp(14));
+        chevParams.setMarginStart(ui.dp(2));
+        detailCue.addView(ui.icon(R.drawable.ic_chevron_right, 14, AppUi.MUTED), chevParams);
+        heading.addView(detailCue);
         ui.add(this, heading, 0);
 
         LinearLayout rates = new LinearLayout(context);
+        rates.setOrientation(HORIZONTAL);
         rates.setBaselineAligned(false);
-        download = addRate(ui, rates, "↓ 下载");
-        upload = addRate(ui, rates, "↑ 上传");
-        ui.add(this, rates, 8);
+        download = addRateTile(ui, rates, "下载", R.drawable.ic_arrow_down, AppUi.MINT, false);
+        upload = addRateTile(ui, rates, "上传", R.drawable.ic_arrow_up, AppUi.AMBER, true);
+        ui.add(this, rates, 12);
     }
 
-    private TextView addRate(AppUi ui, LinearLayout rates, String title) {
-        LinearLayout column = ui.column();
-        column.setPaddingRelative(0, 0, ui.dp(8), 0);
-        ui.add(column, ui.label(title, 12, AppUi.MUTED, false), 0);
+    private TextView addRateTile(AppUi ui, LinearLayout rates, String title, int iconRes, int tint, boolean marginStart) {
+        LinearLayout tile = ui.column();
+        tile.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
+        tile.setBackground(ui.surface(AppUi.SURFACE_ALT, 14));
+
+        LinearLayout labelRow = ui.row();
+        labelRow.addView(ui.icon(iconRes, 13, tint));
+        TextView label = ui.label(title, 12, AppUi.MUTED, false);
+        LayoutParams labelParams = new LayoutParams(-2, -2);
+        labelParams.setMarginStart(ui.dp(5));
+        labelRow.addView(label, labelParams);
+        ui.add(tile, labelRow, 0);
+
         TextView value = ui.label("—", 22, AppUi.TEXT, true);
-        value.setFontFeatureSettings("tnum");
-        ui.add(column, value, 1);
-        rates.addView(column, new LayoutParams(0, -2, 1));
+        ui.tnum(value);
+        ui.add(tile, value, 6);
+
+        LayoutParams params = new LayoutParams(0, -2, 1);
+        if (marginStart) params.setMarginStart(ui.dp(10));
+        rates.addView(tile, params);
         return value;
     }
 
@@ -67,7 +89,7 @@ final class TrafficCard extends LinearLayout {
         SpannableString text = new SpannableString(formatted);
         int unit = formatted.indexOf(' ') + 1;
         if (unit > 0) {
-            text.setSpan(new RelativeSizeSpan(.6f), unit, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new RelativeSizeSpan(.56f), unit, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             text.setSpan(new ForegroundColorSpan(AppUi.MUTED), unit, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         target.setText(text);

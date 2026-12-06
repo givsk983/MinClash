@@ -53,7 +53,7 @@ mock_ip() {
                 printf '%s\n' "$key" >> "$file"
             else
                 [ "$fail_delete" = 0 ] || return 1
-                awk -v key="$key" '$0 != key' "$file" > "$file.new"
+                awk -v key="$key" '$0 == key { removed=1; next } { print } END { exit !removed }' "$file" > "$file.new" || { rm -f "$file.new"; return 1; }
                 mv "$file.new" "$file"
             fi
             ;;
@@ -69,13 +69,19 @@ hotspot_iptables() {
     [ "$family $table $action $chain $key" != "$fail_command" ] || return 1
     case "$action" in
         -N) [ ! -f "$file" ] || return 1; : > "$file" ;;
-        -S) [ -f "$file" ] ;;
-        -A|-I) printf '%s\n' "$key" >> "$file" ;;
-        -C) [ -f "$file" ] && grep -Fqx -- "-j $HOTSPOT_FWD" "$file" && return 0
-            [ -f "$file" ] && grep -Fqx -- "1 $key" "$file" ;;
+        -S) [ -f "$file" ] || return 1; printf -- '-N %s\n' "$chain"; cat "$file" ;;
+        -A) printf -- '-A %s %s\n' "$chain" "$key" >> "$file" ;;
+        -I) local rule=${key#1 }
+            { printf -- '-A %s %s\n' "$chain" "$rule"; [ ! -f "$file" ] || cat "$file"; } > "$file.new"
+            mv "$file.new" "$file" ;;
+        -C) [ -f "$file" ] && grep -Fqx -- "-A $chain -j $HOTSPOT_FWD" "$file" && return 0
+            [ -f "$file" ] && grep -Fqx -- "-A $chain $key" "$file" ;;
         -D)
             [ -f "$file" ] || return 1
-            awk -v key="$key" '$0 != key && $0 != "1 " key' "$file" > "$file.new"
+            awk -v chain="$chain" -v key="$key" '
+                $0 == ("-A " chain " " key) || $0 == key || $0 == ("1 " key) { removed=1; next }
+                { print }
+                END { exit !removed }' "$file" > "$file.new" || { rm -f "$file.new"; return 1; }
             mv "$file.new" "$file"
             ;;
         -F) [ "$fail_delete" = 0 ] || return 1; : > "$file" ;;
@@ -150,6 +156,11 @@ grep -q -- '-i ap0 -j REJECT --reject-with icmp6-adm-prohibited' "$DATA/ipt6-fil
 [ ! -f "$DATA/ipt6-nat-$HOTSPOT_DNS" ]
 sync_hotspot
 [ "$(wc -l < "$DATA/ipt6-filter-FORWARD")" -eq 1 ]
+# Regression: preempting position 1 on FORWARD triggers repair on next poll.
+{ printf -- '-A FORWARD -j FOREIGN\n'; cat "$DATA/ipt4-filter-FORWARD"; } > "$DATA/ipt4-filter-FORWARD.new"
+mv "$DATA/ipt4-filter-FORWARD.new" "$DATA/ipt4-filter-FORWARD"
+sync_hotspot
+[ "$(head -n 1 "$DATA/ipt4-filter-FORWARD")" = "-A FORWARD -j $HOTSPOT_FWD" ]
 clean_hotspot
 ipv6_nat=1
 uplink_available=0
@@ -245,4 +256,22 @@ else
     [ "$?" = 7 ]
 fi
 [ "$output" = "$(printf 'output\nerror')" ]
+
+# Regression: truncated hotspot-offload line deletes device_config setting instead of failing.
+hotspot_settings() { mock_setting "$DATA/hardware-setting" "$@"; }
+hotspot_device_config() { mock_setting "$DATA/bpf-setting" "$@"; }
+hotspot_has_device_config() { return 0; }
+printf '1\n' > "$DATA/hardware-setting"
+printf 'false\n' > "$DATA/bpf-setting"
+printf '0\n' > "$DATA/hotspot-offload"
+restore_hotspot_offload
+[ "$(cat "$DATA/hardware-setting")" = 0 ] && [ "$(cat "$DATA/bpf-setting")" = null ]
+
+# Regression: hotspot_reason avoids rewriting the file when unchanged.
+hotspot_reason no_uplink4
+inode_before=$(ls -i "$DATA/hotspot-reason")
+hotspot_reason no_uplink4
+inode_after=$(ls -i "$DATA/hotspot-reason")
+[ "$inode_before" = "$inode_after" ]
+
 echo 'PASS: hotspot dual-stack routing, DNS, interface changes, recovery, collisions, and offload setting restoration.'

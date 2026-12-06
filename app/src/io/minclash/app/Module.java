@@ -7,8 +7,12 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.concurrent.FutureTask;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 final class Module {
     enum Command {
@@ -168,13 +172,18 @@ final class Module {
         }
     }
 
+    private static final ExecutorService ROOT_IO = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "minclash-root-io");
+        thread.setDaemon(true);
+        return thread;
+    });
+
     static Status status() throws Exception {
         return parseStatus(run(Command.STATUS, null));
     }
 
     static byte[] readProfile() throws Exception {
-        String source = runRoot("exec /system/bin/cat /data/adb/minclash/config.yaml", Command.API, null, 15);
-        byte[] bytes = source.getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = runRootBytes("exec /system/bin/cat /data/adb/minclash/config.yaml", Command.API, null, 15);
         if (bytes.length > Profile.MAX_BYTES) throw new Profile.TooLarge();
         return bytes;
     }
@@ -390,6 +399,11 @@ final class Module {
     }
 
     static String runRoot(String action, Command command, byte[] payload, int timeoutSeconds) throws Exception {
+        String result = new String(runRootBytes(action, command, payload, timeoutSeconds), StandardCharsets.UTF_8);
+        return command == Command.API ? result : result.trim();
+    }
+
+    private static byte[] runRootBytes(String action, Command command, byte[] payload, int timeoutSeconds) throws Exception {
         action = "if [ \"$(id -u)\" != 0 ]; then echo MINCLASH_NO_ROOT; exit 71; fi; " + action;
         Process process;
         try {
@@ -397,17 +411,22 @@ final class Module {
         } catch (IOException error) {
             throw new IOException("找不到 su。请确认手机已通过 KernelSU / Magisk 获取 Root。", error);
         }
-        FutureTask<String> exchange = new FutureTask<>(() -> exchange(process, command, payload));
-        Thread io = new Thread(exchange, "minclash-root-io");
-        io.setDaemon(true);
-        io.start();
+        Future<byte[]> exchange = ROOT_IO.submit(() -> exchange(process, command, payload));
         try {
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 throw new IOException("Root 命令超时。请检查 KernelSU / Magisk 授权或查看日志。");
             }
-            String result = exchange.get(3, TimeUnit.SECONDS);
-            if (process.exitValue() == 0) return command == Command.API ? result : result.trim();
-            result = result.trim();
+            byte[] raw;
+            try {
+                raw = exchange.get(3, TimeUnit.SECONDS);
+            } catch (TimeoutException error) {
+                throw new IOException("读取 Root 命令结果超时。", error);
+            } catch (ExecutionException error) {
+                if (error.getCause() instanceof IOException io) throw io;
+                throw new IOException("读取 Root 命令结果失败。", error.getCause());
+            }
+            if (process.exitValue() == 0) return raw;
+            String result = new String(raw, StandardCharsets.UTF_8).trim();
             if (result.contains("MINCLASH_NO_MODULE")) {
                 throw new IOException("请到设置页安装内置模块，并重启手机。");
             }
@@ -432,22 +451,29 @@ final class Module {
             }
             throw new IOException(result.length() > 1600 ? result.substring(result.length() - 1600) : result);
         } finally {
+            exchange.cancel(true);
             if (process.isAlive()) process.destroyForcibly();
         }
     }
 
-    private static String exchange(Process process, Command command, byte[] payload) throws IOException {
+    private static byte[] exchange(Process process, Command command, byte[] payload) throws IOException {
         // The import command consumes stdin before returning its result. A denied su can close it early.
-        IOException writeFailure = null;
-        try (OutputStream stdin = process.getOutputStream()) {
-            if (payload != null) {
-                if (command == Command.IMPORT || command == Command.VALIDATE) {
-                    stdin.write((payload.length + "\n").getBytes(StandardCharsets.US_ASCII));
+        Future<IOException> writer = null;
+        if (payload != null) {
+            writer = ROOT_IO.submit(() -> {
+                try (OutputStream stdin = process.getOutputStream()) {
+                    if (command == Command.IMPORT || command == Command.VALIDATE) {
+                        stdin.write((payload.length + "\n").getBytes(StandardCharsets.US_ASCII));
+                    }
+                    stdin.write(payload);
+                    return null;
+                } catch (IOException error) {
+                    return error;
                 }
-                stdin.write(payload);
-            }
-        } catch (IOException error) {
-            writeFailure = error;
+            });
+        } else {
+            try (OutputStream ignored = process.getOutputStream()) { }
+            catch (IOException ignored) { }
         }
         try (InputStream stdout = process.getInputStream()) {
             ByteArrayOutputStream result = new ByteArrayOutputStream();
@@ -461,12 +487,21 @@ final class Module {
                 truncated |= keep < count;
             }
             if (truncated && command == Command.API) throw new IOException("内核返回的代理组数据过大。");
+            IOException writeFailure = null;
+            if (writer != null) {
+                try { writeFailure = writer.get(); }
+                catch (ExecutionException error) {
+                    writeFailure = error.getCause() instanceof IOException io ? io : new IOException(error.getCause());
+                }
+            }
             if (writeFailure != null && result.size() == 0 && process.waitFor(1, TimeUnit.SECONDS)
                 && process.exitValue() == 0) throw writeFailure;
-            return new String(result.toByteArray(), StandardCharsets.UTF_8);
+            return result.toByteArray();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IOException("读取 Root 命令结果时中断。", error);
+        } finally {
+            if (writer != null) writer.cancel(true);
         }
     }
 

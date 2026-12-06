@@ -96,9 +96,7 @@ func (m *defaultInterfaceMonitor) updateMinClashAndroidUplink(rules []netlink.Ru
 		}
 	}
 	if linkIndex == 0 {
-		if !tables.vpnRulesSeen {
-			m.publishMinClashAndroidUplink(nil, families, false, "")
-		}
+		m.publishMinClashAndroidUplink(nil, families, false, "")
 		return ErrNoRoute
 	}
 	newInterface, err := m.interfaceFinder.ByIndex(linkIndex)

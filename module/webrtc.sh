@@ -24,13 +24,20 @@ set_webrtc_apps() {
 
 prepare_webrtc() {
     local snapshot="$DATA/webrtc-active-apps.new"
-    : > "$snapshot" || return 1
-    if [ -f "$DATA/webrtc-app-filter-on" ] && [ -f "$DATA/webrtc-apps" ]; then
-        cat "$DATA/webrtc-apps" > "$snapshot" || return 1
+    if ! : > "$snapshot"; then
+        rm -f "$snapshot"
+        return 1
     fi
-    MINCLASH_WEBRTC_APPS=$(cat "$snapshot") &&
-        mv -f "$snapshot" "$DATA/webrtc-active-apps" || return 1
-    export MINCLASH_WEBRTC_APPS
+    if [ -f "$DATA/webrtc-app-filter-on" ] && [ -f "$DATA/webrtc-apps" ]; then
+        if ! cat "$DATA/webrtc-apps" > "$snapshot"; then
+            rm -f "$snapshot"
+            return 1
+        fi
+    fi
+    if ! MINCLASH_WEBRTC_APPS=$(cat "$snapshot") || ! mv -f "$snapshot" "$DATA/webrtc-active-apps"; then
+        rm -f "$snapshot"
+        return 1
+    fi
 }
 
 webrtc_status() {

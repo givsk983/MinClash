@@ -398,7 +398,7 @@ func (d *cDialerInterfaceFinder) MinClashUplinkHealth() *dialer.MinClashUplinkHe
 		return
 	}
 	logMetadata(metadata, rule, remoteConn)''', '''	if err != nil {
-		if metadata.Type == C.TUN && dialer.MinClashShouldResetIPv6(err) {
+		if metadata.Type == C.TUN && dialer.MinClashStopUplinkRetry(err) {
 			if socket, ok := N.FindUpstream[interface{ SetLinger(int) error }](conn, nil); ok {
 				_ = socket.SetLinger(0)
 			}

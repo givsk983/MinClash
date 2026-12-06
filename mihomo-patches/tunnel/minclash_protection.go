@@ -81,7 +81,9 @@ func minclashResolve(m *C.Metadata) (C.Proxy, bool, error) {
 		return nil, false, nil
 	}
 	m.MinClashProtected = true
+	configMux.RLock()
 	p, exists := proxies[target]
+	configMux.RUnlock()
 	if !exists {
 		return nil, true, errors.New("MINCLASH_PROXY_MISSING")
 	}

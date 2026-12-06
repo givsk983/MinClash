@@ -3,11 +3,13 @@ export ASH_STANDALONE=1
 export PATH=/system/bin:/system/xbin
 IP=/system/bin/ip
 MODDIR=${0%/*}
+case "$0" in */*) MODDIR=${0%/*} ;; *) MODDIR=. ;; esac
 . "$MODDIR/root-env.sh" || exit 1
 if [ "${MINCLASH_BUSYBOX_SHELL:-}" != 1 ]; then
     export MINCLASH_BUSYBOX_SHELL=1
     exec "$BB" sh "$0" "$@"
 fi
+unset MINCLASH_BUSYBOX_SHELL
 DATA=/data/adb/minclash
 CORE=$MODDIR/bin/mihomo
 SOCKET_REQUEST=$MODDIR/bin/socket-request
@@ -40,6 +42,7 @@ unset CLASH_POST_UP CLASH_POST_DOWN SKIP_SAFE_PATH_CHECK SAFE_PATHS
 unset CLASH_OVERRIDE_EXTERNAL_UI_DIR CLASH_OVERRIDE_EXTERNAL_CONTROLLER CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS
 unset CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE
 unset CLASH_OVERRIDE_EXTERNAL_CONTROLLER_ROUTING_MARK CLASH_OVERRIDE_SECRET
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
 
 enabled() { [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ]; }
 
@@ -100,11 +103,14 @@ prepare_tether_dns() {
 }
 
 clean_tether_dns() {
-    local family rules
+    local family rules tries
     [ -f "$DATA/tether-dns-owned" ] || return 0
     if [ "$(cat "$DATA/tether-dns-owned")" = "$BOOT_ID" ]; then
         for family in -4 -6; do
-            tether_dns_rule "$family" del 2>/dev/null || :
+            tries=0
+            while [ "$tries" -lt 8 ] && tether_dns_rule "$family" del 2>/dev/null; do
+                tries=$((tries + 1))
+            done
             rules=$("$IP" "$family" rule show) || return 1
             if printf '%s\n' "$rules" | grep -Eq "^$TETHER_DNS_RULE:[[:space:]]+from all iif lo uidrange 1052-1052 goto $LAST_RULE([[:space:]]|$)"; then
                 return 1
@@ -121,11 +127,14 @@ prepare_forwarding() {
 }
 
 clean_forwarding() {
-    local family rules
+    local family rules tries
     [ -f "$DATA/forwarding-owned" ] || return 0
     if [ "$(cat "$DATA/forwarding-owned")" = "$BOOT_ID" ]; then
         for family in -4 -6; do
-            forwarding_rule "$family" del 2>/dev/null || :
+            tries=0
+            while [ "$tries" -lt 8 ] && forwarding_rule "$family" del 2>/dev/null; do
+                tries=$((tries + 1))
+            done
             rules=$("$IP" "$family" rule show) || return 1
             if printf '%s\n' "$rules" | grep -Eq "^$FORWARD_RULE:[[:space:]]+not from all iif lo goto $LAST_RULE([[:space:]]|$)"; then
                 return 1
@@ -184,13 +193,18 @@ stop_core() {
     rm -f "$DATA/controller-ready"
     pid=$(read_pid core) || { rm -f "$DATA/core.pid" "$SOCKET" "$DATA/protection-core"; return; }
     kill -TERM "$pid" 2>/dev/null || :
-    while [ "$(read_pid core)" = "$pid" ] && [ "$count" -lt 8 ]; do
-        sleep 1
+    while [ "$(read_pid core)" = "$pid" ] && [ "$count" -lt 80 ]; do
+        sleep 0.1
         count=$((count + 1))
     done
     if [ "$(read_pid core)" = "$pid" ]; then
         log 'Mihomo did not respond to SIGTERM. Sending SIGKILL.'
         kill -KILL "$pid" 2>/dev/null || :
+        count=0
+        while [ "$(read_pid core)" = "$pid" ] && [ "$count" -lt 10 ]; do
+            sleep 0.1
+            count=$((count + 1))
+        done
     fi
     wait "$pid" 2>/dev/null || :
     if [ "$(read_pid core)" = "$pid" ]; then
@@ -216,15 +230,16 @@ controller_probe() {
 apply_mode() {
     local payload response
     case "$1" in rule|global|direct) ;; *) return 1 ;; esac
+    has_timeout || return 1
     payload=$(printf '{"mode":"%s"}' "$1")
     response=$(printf 'PATCH /configs HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "${#payload}" "$payload" |
-        run_with_timeout 2 "$SOCKET_REQUEST" "$SOCKET" 8>&- 9>&-) || return 1
+        run_with_timeout 2 "$SOCKET_REQUEST" "$SOCKET" 8>&- 9>&- 2>/dev/null) || return 1
     case "$response" in 'HTTP/1.0 204 '*|'HTTP/1.1 204 '*) return 0 ;; *) return 1 ;; esac
 }
 
 set_mode() {
-    [ "$(cat "$DATA/state" 2>/dev/null)" = running ] && read_pid core >/dev/null ||
-        fail 'Mihomo control is not ready. Start TUN and try again.'
+    { [ "$(cat "$DATA/state" 2>/dev/null)" = running ] || [ -f "$DATA/controller-ready" ]; } &&
+        read_pid core >/dev/null || fail 'Mihomo control is not ready. Start TUN and try again.'
     local mode_candidate
     mode_candidate=$(mktemp "$DATA/mode.XXXXXX") || fail 'Cannot save mode.'
     trap 'rm -f "$mode_candidate"' EXIT
@@ -274,9 +289,9 @@ uplink_snapshot() {
     # whose explicit network rules do not require Android's system permissions.
     for family in -4 -6; do
         "$IP" "$family" rule show 2>/dev/null |
-            awk -v routes="$routes" -v family="$family" -v tun_table="$TABLE" -v tun="$IFACE" '
+            ROUTES="$routes" awk -v family="$family" -v tun_table="$TABLE" -v tun="$IFACE" '
                 BEGIN {
-                    size = split(routes, rows, "\n")
+                    size = split(ENVIRON["ROUTES"], rows, "\n")
                     for (i = 1; i <= size; i++) {
                         split(rows[i], columns)
                         if (columns[1] != family) continue
@@ -337,19 +352,22 @@ wait_boot_uplink() {
 
 trim_log() {
     local bytes
-    bytes=$(stat -c %s "$LOG" 2>/dev/null) || return 0
+    [ -f "$LOG" ] || return 0
+    bytes=$(wc -c < "$LOG" 2>/dev/null) || return 0
     if [ "$bytes" -gt 524288 ]; then
-        tail -c 131072 "$LOG" > "$DATA/previous.log" && : > "$LOG"
+        tail -c 131072 "$LOG" > "$DATA/previous.log.new" &&
+            mv -f "$DATA/previous.log.new" "$DATA/previous.log" && : > "$LOG"
+        rm -f "$DATA/previous.log.new"
     fi
 }
 
 run_supervisor() {
     local uplink= delay=3
     local child startup_deadline age was_ready mode_restored failure mode
-    local ready_uplink current_uplink route_failed rebuild_now
+    local ready_uplink current_uplink route_failed rebuild_now policy_stamp
     exec 8>"$DATA/daemon.lock"
     lock_fd 8 || exit 0
-    trap 'exec 6>&-; stop_core && clean_routes; write_state stopped; rm -f "$DATA/daemon.pid"' EXIT
+    trap 'exec 6>&-; if stop_core && clean_routes; then write_state stopped; else write_state orphaned; fi; rm -f "$DATA/daemon.pid"' EXIT
     trap 'exit 0' TERM INT
     save_pid daemon "$$" || fail 'Could not record supervisor PID.'
 
@@ -359,7 +377,6 @@ run_supervisor() {
         write_state waiting_network
         wait_boot_uplink || return 0
     fi
-    export SKIP_SYSTEM_IPV6_CHECK=1
     while enabled; do
         rebuild_now=0
         write_state starting
@@ -369,7 +386,13 @@ run_supervisor() {
             prepare_tether_dns && prepare_forwarding || fail 'Could not preserve Android tethering routes and DNS.'
             prepare_keepalive || fail 'Cannot save TCP keepalive state.'
             prepare_webrtc || fail 'Cannot save WebRTC filter state.'
-            "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
+            if [ -f "$DATA/protection.json" ] && command -v profile_stamp >/dev/null 2>&1; then
+                policy_stamp=$(profile_stamp "$DATA/protection.json") || policy_stamp=error
+            else
+                policy_stamp=absent
+            fi
+            SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
+                "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
             child=$!
             if save_pid core "$child"; then
                 startup_deadline=$(($(runtime_now) + 45))
@@ -400,6 +423,12 @@ run_supervisor() {
                     fi
                     if [ -z "$failure" ]; then
                         if [ ! -f "$DATA/protection-core" ]; then
+                            if command -v profile_stamp >/dev/null 2>&1 &&
+                               [ "$(profile_stamp "$DATA/protection.json" 2>/dev/null || printf error)" != "$policy_stamp" ]; then
+                                log 'Rebuilding the connection because the protection policy changed during startup.'
+                                rebuild_now=1
+                                break
+                            fi
                             protection_command mark || break
                         fi
                         : > "$DATA/controller-ready"
@@ -409,7 +438,7 @@ run_supervisor() {
                             ready_uplink="$uplink"
                             write_state running
                         fi
-                        with_hotspot_lock 0 sync_hotspot_status || :
+                        with_hotspot_lock 0 sync_hotspot_status "$uplink" || :
                         sync_notification
                         delay=3
                         age=0
@@ -441,13 +470,14 @@ run_supervisor() {
                         fi
                     fi
                     trim_log
-                    if [ "$was_ready" = 0 ]; then sleep 1; else sleep 3; fi
+                    if [ "$was_ready" = 0 ]; then supervisor_sleep 1; else supervisor_sleep 3; fi
                 done
             else
                 kill -TERM "$child" 2>/dev/null || :
                 wait "$child" 2>/dev/null || :
             fi
             stop_core && clean_routes || fail 'Could not stop the previous core.'
+            wait "$child" 2>/dev/null || :
             [ "$rebuild_now" = 0 ] || continue
         fi
         enabled || break
@@ -471,11 +501,13 @@ start() {
     [ -c /dev/tun ] || [ -c /dev/net/tun ] || fail 'The Android kernel did not expose a TUN device.'
     [ -x "$IP" ] || fail 'The Android ip command is unavailable.'
     read_pid daemon >/dev/null && return 0
-    protection_command hold && protection_command activate || fail '无法建立完整防泄漏保护；TUN 未启动。请检查保护设置。'
+    if [ "${2:-}" != prepared ]; then
+        protection_command hold && protection_command activate || fail '无法建立完整防泄漏保护；TUN 未启动。请检查保护设置。'
+    fi
     rm -f "$DATA/protection-degraded"
     write_state starting || fail 'Cannot write MinClash state.'
     "$BB" nohup "$BB" sh "$MODDIR/control.sh" run "${1:-manual}" </dev/null >> "$LOG" 2>&1 9>&- &
-    count=0
+    local count=0
     until read_pid daemon >/dev/null; do
         [ "$count" -lt 20 ] || fail 'Could not start the supervisor. Check logs.'
         sleep 0.1
@@ -487,11 +519,20 @@ stop() {
     local pid count=0
     if pid=$(read_pid daemon); then
         kill -TERM "$pid" 2>/dev/null || :
-        while [ "$(read_pid daemon)" = "$pid" ]; do
-            [ "$count" -lt 15 ] || fail 'The supervisor is still stopping. Check logs.'
-            sleep 1
+        while [ "$(read_pid daemon)" = "$pid" ] && [ "$count" -lt 150 ]; do
+            sleep 0.1
             count=$((count + 1))
         done
+        if [ "$(read_pid daemon)" = "$pid" ]; then
+            log 'MinClash supervisor did not respond to SIGTERM. Sending SIGKILL.'
+            kill -KILL "$pid" 2>/dev/null || :
+            count=0
+            while [ "$(read_pid daemon)" = "$pid" ] && [ "$count" -lt 10 ]; do
+                sleep 0.1
+                count=$((count + 1))
+            done
+            [ "$(read_pid daemon)" != "$pid" ] || fail 'The supervisor is still stopping. Check logs.'
+        fi
     fi
     stop_core && clean_routes || fail 'Could not stop the core.'
     write_state stopped
@@ -499,7 +540,7 @@ stop() {
 
 check_profile() {
     enabled || fail 'Enable the MinClash module in Magisk first.'
-    local operation="$1" candidate expected requested validation result=0 profile_hash session policy
+    local operation="$1" candidate expected requested validation result=0 profile_hash session policy started=0 ended=0 elapsed line
     if [ "$operation" != validate ]; then
         session=$(profile_session) || fail 'MINCLASH_PROFILE_REPLACE_STATE'
         if [ "$operation" = import ] && [ "$session" != stopped ]; then
@@ -520,21 +561,32 @@ check_profile() {
     fi
     candidate=$(mktemp "$DATA/import.XXXXXX") || fail 'Cannot create temporary profile.'
     validation="$candidate.log"
-    trap 'rm -f "$candidate" "$validation"' EXIT
+    trap 'rm -f "$candidate" "$validation"' EXIT TERM INT
     head -c "$((LIMIT + 1))" > "$candidate" || fail 'Could not read profile.'
-    [ "$(stat -c %s "$candidate")" -eq "$expected" ] || fail 'Profile transfer was incomplete or oversized.'
+    [ "$(wc -c < "$candidate")" -eq "$expected" ] || fail 'Profile transfer was incomplete or oversized.'
     [ -x "$CORE" ] || fail 'The Root module is missing its Mihomo binary.'
     has_timeout || fail 'MINCLASH_PROFILE_NO_TIMEOUT'
     # Validation may download shared geodata. Serialize validators without blocking
     # service commands, and use the action lock only to compare and install.
     exec 7>"$DATA/profile-validation.lock" || fail 'Cannot lock MinClash validation.'
     lock_fd 7 || fail 'Another MinClash profile is being validated.'
-    run_with_timeout 120 "$CORE" -t -d "$DATA" -f "$candidate" > "$validation" 2>&1 7>&- || result=$?
-    trim_log
+    if [ -r /proc/uptime ] && read -r line _ < /proc/uptime 2>/dev/null; then
+        started=${line%%.*}
+    fi
+    run_with_timeout 120 "$CORE" -t -d "$DATA" -f "$candidate" > "$validation" 2>&1 5>&- 7>&- || result=$?
     tail -c 12000 "$validation" >> "$LOG"
     case "$result" in
         0) ;;
-        124|137) fail 'MINCLASH_PROFILE_TIMEOUT' ;;
+        124) fail 'MINCLASH_PROFILE_TIMEOUT' ;;
+        137)
+            if [ -r /proc/uptime ] && read -r line _ < /proc/uptime 2>/dev/null; then
+                ended=${line%%.*}
+                case "$started" in ''|*[!0-9]*) started=0 ;; esac
+                case "$ended" in ''|*[!0-9]*) ended=0 ;; esac
+                elapsed=$((ended - started))
+                [ "$elapsed" -lt 115 ] && fail 'MINCLASH_PROFILE_REJECTED'
+            fi
+            fail 'MINCLASH_PROFILE_TIMEOUT' ;;
         *)
             if grep -Eiq "can't download (geo(site|ip)\.dat|mmdb|asn)" "$validation"; then
                 fail 'MINCLASH_PROFILE_GEODATA'
@@ -555,7 +607,7 @@ check_profile() {
     fi
     exec 7>&-
     rm -f "$candidate" "$validation"
-    trap - EXIT
+    trap - EXIT TERM INT
 }
 
 profile_stamp() {
@@ -575,7 +627,9 @@ profile_session() {
     elif identity=$(read_pid core session); then
         printf 'core:%s\n' "$identity"
     elif [ "$(cat "$DATA/routes-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
-         [ "$(cat "$DATA/forwarding-owned" 2>/dev/null)" = "$BOOT_ID" ]; then
+         [ "$(cat "$DATA/forwarding-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
+         [ "$(cat "$DATA/tether-dns-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
+         [ "$(cat "$DATA/hotspot-owned" 2>/dev/null)" = "$BOOT_ID" ]; then
         printf 'orphaned\n'
     else
         printf 'stopped\n'
@@ -585,13 +639,16 @@ profile_session() {
 case "${1:-}" in
     run) run_supervisor "${2:-manual}"; exit ;;
     import|validate|replace-profile) check_profile "$1"; exit ;;
+    api) api; exit ;;
     notification-heartbeat) notification_heartbeat; exit ;;
     status|status-notification)
         [ "$1" != status-notification ] || notification_heartbeat
         if read_pid daemon >/dev/null; then
             state=$(cat "$DATA/state" 2>/dev/null) || state=starting
         elif read_pid core >/dev/null || [ "$(cat "$DATA/routes-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
-            [ "$(cat "$DATA/forwarding-owned" 2>/dev/null)" = "$BOOT_ID" ]; then
+            [ "$(cat "$DATA/forwarding-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
+            [ "$(cat "$DATA/tether-dns-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
+            [ "$(cat "$DATA/hotspot-owned" 2>/dev/null)" = "$BOOT_ID" ]; then
             state=orphaned
         else
             state=stopped
@@ -663,18 +720,21 @@ case "${1:-}" in
 esac
 
 exec 9>"$DATA/action.lock"
-if [ "${1:-}" = protection-watch ]; then
-    wait_lock_fd 9 20 || exit 1
-else
-    lock_fd 9 || fail 'Another MinClash operation is in progress or flock is unavailable.'
-fi
+case "${1:-}" in
+    protection-watch)
+        wait_lock_fd 9 20 || exit 1 ;;
+    boot|stop|protection-early|protection-restore|protection-off|hotspot-off)
+        wait_lock_fd 9 30 || fail 'Another MinClash operation is in progress or flock is unavailable.' ;;
+    *)
+        lock_fd 9 || fail 'Another MinClash operation is in progress or flock is unavailable.' ;;
+esac
 case "${1:-}" in
     protection-early) protection_command hold ;;
     protection-restore) protection_command hold && protection_command activate ;;
     protection-watch)
         if [ -f "$DATA/protection-owned" ]; then
             repair=repair
-            if read_pid core >/dev/null; then repair=repair-running; fi
+            if read_pid core >/dev/null && [ -f "$DATA/controller-ready" ]; then repair=repair-running; fi
             if result=$(protection_command "$repair"); then
                 rm -f "$DATA/protection-degraded"
             else
@@ -685,7 +745,7 @@ case "${1:-}" in
         fi ;;
     protection-set) set_protection set ;;
     protection-off) set_protection off ;;
-    boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot; fi ;;
+    boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
     start) start ;;
     stop) stop ;;
     clear-profile)
@@ -694,7 +754,6 @@ case "${1:-}" in
             fail 'Stop TUN before clearing the profile.'
         fi
         rm -f "$PROFILE" ;;
-    api) api ;;
     mode-rule|mode-global|mode-direct) set_mode "${1#mode-}" ;;
     boot-on) rm -f "$DATA/boot-off" ;;
     boot-off) : > "$DATA/boot-off" ;;

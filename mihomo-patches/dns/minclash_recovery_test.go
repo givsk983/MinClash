@@ -44,6 +44,9 @@ func TestMinClashDNSWaitsForFirstUsableFamily(t *testing.T) {
 	if err != nil || len(literal) != 1 || literal[0] != netip.MustParseAddr("192.0.2.1") {
 		t.Fatalf("literal IP should not need a DNS resolver: %v, %v", literal, err)
 	}
+	if ips, err := literalResolver.LookupIP(t.Context(), "host.invalid"); len(ips) != 0 || !errors.Is(err, resolver.ErrIPNotFound) {
+		t.Fatalf("nil resolver hostname lookup must not panic: %v, %v", ips, err)
+	}
 	client := &minClashRecoveryClient{}
 	v6 := netip.MustParseAddr("2001:db8::1")
 	t.Run("unanswered IPv4 cannot hold back available IPv6", func(t *testing.T) {
