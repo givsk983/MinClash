@@ -3,7 +3,6 @@ from pathlib import Path
 import gzip
 import hashlib
 import os
-import platform
 import shutil
 import subprocess
 import tarfile
@@ -15,9 +14,9 @@ COMMIT = "3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8"
 SOURCE_SHA256 = "ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216"
 VENDOR_SHA256 = "7ac4d4da0e6a29ef6ed18d2cf8f4c58d361d049ae364fd841acc883aa3a9e1cc"
 UPSTREAM_VERSION = "v1.19.33"
-VERSION = f"{UPSTREAM_VERSION}-minclash.16"
+VERSION = f"{UPSTREAM_VERSION}-minclash.17"
 GO_VERSION = "go1.26.11"
-BUILD_EPOCH = 1796515200  # 2026-12-06T00:00:00Z
+BUILD_EPOCH = 1796601600  # 2026-12-07T00:00:00Z
 
 
 def extract_source(archive, destination, prefix):
@@ -83,29 +82,30 @@ def build_mihomo(download, clang):
     subprocess.run([go, "test", "-mod=vendor", "./component/keepalive", "./component/protection", "-count=1"],
                    cwd=source, env=host_environment, check=True)
     subprocess.run([go, "test", "-mod=vendor", "./component/dialer", "./component/process", "./adapter/outbound", "./config",
-                    "./dns", "./tunnel", "./tunnel/statistic", "./hub/route", "./listener/sing_tun", "-run", "MinClash|Protection", "-count=1"],
+                    "./dns", "./tunnel", "./tunnel/statistic", "./hub/route", "./listener/sing_tun",
+                    "./vendor/github.com/metacubex/sing-tun", "-run", "MinClash|Protection", "-count=1"],
                    cwd=source, env=host_environment, check=True)
     race_environment = dict(host_environment, CGO_ENABLED="1")
     subprocess.run([go, "test", "-race", "-mod=vendor", "./component/keepalive", "./component/protection", "-count=1"],
                    cwd=source, env=race_environment, check=True)
     subprocess.run([go, "test", "-race", "-mod=vendor", "./component/dialer", "./component/process", "./adapter/outbound", "./config",
-                    "./dns", "./tunnel", "./tunnel/statistic", "./hub/route", "./listener/sing_tun", "-run", "MinClash|Protection", "-count=1"],
+                    "./dns", "./tunnel", "./tunnel/statistic", "./hub/route", "./listener/sing_tun",
+                    "./vendor/github.com/metacubex/sing-tun", "-run", "MinClash|Protection", "-count=1"],
                    cwd=source, env=race_environment, check=True)
     android_check_env = dict(environment, GOOS="android", GOARCH="arm64", CGO_ENABLED="1",
                              CC=f'"{clang}" --target=aarch64-linux-android28')
     subprocess.run([go, "test", "-mod=vendor", "-c", "-o", os.devnull, "./vendor/github.com/metacubex/sing-tun"],
                    cwd=source, env=android_check_env, check=True)
+    subprocess.run([go, "test", "-mod=vendor", "-tags", "with_gvisor", "-c", "-o", os.devnull, "./vendor/github.com/metacubex/sing-tun"],
+                   cwd=source, env=android_check_env, check=True)
     subprocess.run([go, "test", "-mod=vendor", "-c", "-o", os.devnull, "./component/process"],
                    cwd=source, env=android_check_env, check=True)
-    if platform.system() == "Linux":
-        subprocess.run([go, "test", "-mod=vendor", "./vendor/github.com/metacubex/sing-tun", "-run", "MinClash", "-count=1"],
-                       cwd=source, env=host_environment, check=True)
     binary = BUILD / "mihomo-arm64"
     environment.update(GOOS="android", GOARCH="arm64", CGO_ENABLED="1",
                        CC=f'"{clang}" --target=aarch64-linux-android28',
                        CGO_LDFLAGS="-Wl,-z,max-page-size=16384")
     flags = (f"-X github.com/metacubex/mihomo/constant.Version={VERSION} "
-             "-X github.com/metacubex/mihomo/constant.BuildTime=2026-12-06T00:00:00Z -w -s -buildid=")
+             "-X github.com/metacubex/mihomo/constant.BuildTime=2026-12-07T00:00:00Z -w -s -buildid=")
     subprocess.run([go, "build", "-buildvcs=false", "-mod=vendor", "-tags", "with_gvisor", "-trimpath", "-ldflags", flags,
                     "-o", str(binary), "."], cwd=source, env=environment, check=True)
     # Supply the complete patched core source together with the local artifacts deterministically.

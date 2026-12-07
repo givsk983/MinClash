@@ -285,8 +285,8 @@ uplink_snapshot() {
     routes=$(uplink_routes)
     [ -n "$routes" ] || return 0
     # Android can switch the default lookup rule while both physical route tables stay installed.
-    # Prefer the selected table when it matches a live route. Otherwise use routes
-    # whose explicit network rules do not require Android's system permissions.
+    # Prefer the first matching live default policy table per family. Only fall back to physical
+    # routes when that family has no default policy rule, keeping standby families isolated.
     for family in -4 -6; do
         "$IP" "$family" rule show 2>/dev/null |
             ROUTES="$routes" awk -v family="$family" -v tun_table="$TABLE" -v tun="$IFACE" '
@@ -303,11 +303,27 @@ uplink_snapshot() {
                     return length(value) > 6 ? index("0123456789abcdef",
                         substr(tolower(value), length(value)-4, 1))-1 : 0
                 }
+                NF == 8 && $2 == "from" && $3 == "all" && $4 == "fwmark" &&
+                $6 == "iif" && $7 == "lo" &&
+                ($8 == "unreachable" || $8 == "blackhole" || $8 == "prohibit") &&
+                $5 ~ /^0x(0|[[:xdigit:]]+0000)\/0x[[:xdigit:]]*ffff$/ {
+                    policy_seen = 1
+                    if (!selected_done) {
+                        blocked = 1
+                        selected_done = 1
+                    }
+                    next
+                }
                 NF == 9 && $2 == "from" && $3 == "all" && $4 == "fwmark" &&
                 $6 == "iif" && $7 == "lo" && $8 == "lookup" && $9 != tun_table && $9 != tun {
                     if ($5 ~ /^0x(0|[[:xdigit:]]+0000)\/0x[[:xdigit:]]*ffff$/) {
+                        policy_seen = 1
                         tables[++count] = $9
                         marks[count] = $5
+                        if (!selected_done && ($9 in by_table)) {
+                            selected = by_table[$9]
+                            selected_done = 1
+                        }
                     } else if ($5 ~ /^0x[[:xdigit:]]+\/0x[[:xdigit:]]*[13579bBdDfF]ffff$/) {
                         # Android can assign a new netId while reusing the interface and table.
                         net_ids[$9] = net_ids[$9] " " $5
@@ -322,8 +338,8 @@ uplink_snapshot() {
                     }
                 }
                 END {
-                    if (count == 1 && (tables[1] in by_table)) {
-                        selected = by_table[tables[1]]
+                    if (policy_seen) {
+                        if (blocked || selected == "") exit
                     } else {
                         for (i = 1; i <= size; i++) {
                             if (!(i in route_tables)) continue

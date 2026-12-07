@@ -313,6 +313,9 @@ type defaultInterfaceMonitor struct {''')
 		}
 ''')
     replace("listener/sing_tun/server.go",
+            '\t\tInterfaceMonitor:                      defaultInterfaceMonitor,',
+            '\t\tInterfaceMonitor:                      defaultInterfaceMonitor,\n\t\tLogger:                                log.SingLogger,')
+    replace("listener/sing_tun/server.go",
             'defaultInterfaceMonitor.RegisterCallback(func(defaultInterface *control.Interface, event int) {',
             '''defaultInterfaceMonitor.RegisterCallback(func(defaultInterface *control.Interface, event int) {
 			if uplinkHealth != nil {
@@ -418,4 +421,312 @@ func (d *cDialerInterfaceFinder) MinClashUplinkHealth() *dialer.MinClashUplinkHe
 			}''')
     replace(tun + "monitor_android.go", 'func (m *defaultInterfaceMonitor) checkUpdate() error {',
             'func (m *defaultInterfaceMonitor) upstreamAndroidCheckUpdate() error {')
+    replace(tun + "tun_linux.go", '\toptions           Options',
+            '\toptions           Options\n\tminclashRouteAccess     sync.Mutex\n\tminclashClosed          bool\n\tminclashIPv6RoutesActive bool')
+    replace(tun + "tun_linux.go", '\terr = t.setRoute(tunLink)', '\terr = t.minclashSetInitialRoutes(tunLink)')
+    replace(tun + "tun_linux.go", '\t\tt.interfaceCallback = t.options.InterfaceMonitor.RegisterCallback(t.routeUpdate)',
+            '\t\tt.interfaceCallback = t.options.InterfaceMonitor.RegisterCallback(t.routeUpdate)\n\t\tt.syncMinClashAndroidIPv6Routes()')
+    replace(tun + "tun_linux.go", '\tif t.interfaceCallback != nil {\n\t\tt.options.InterfaceMonitor.UnregisterCallback(t.interfaceCallback)\n\t}',
+            '\tif t.interfaceCallback != nil {\n\t\tt.options.InterfaceMonitor.UnregisterCallback(t.interfaceCallback)\n\t}\n\tt.minclashMarkClosed()')
+    replace(tun + "tun_linux.go", 'func (t *NativeTun) routeUpdate(_ *control.Interface, flags int) {\n\tif flags&FlagAndroidVPNUpdate == 0 {',
+            'func (t *NativeTun) routeUpdate(_ *control.Interface, flags int) {\n\tt.syncMinClashAndroidIPv6Routes()\n\tif flags&FlagAndroidVPNUpdate == 0 {')
+
+    replace("component/dialer/dialer.go", '''		if interfaceName == "" {
+			if finder := DefaultInterfaceFinder.Load(); finder != nil {
+				interfaceName = finder.FindInterfaceName(destination)
+			}
+		}
+		if interfaceName != "" {''', '''		if interfaceName == "" {
+			if finder := DefaultInterfaceFinder.Load(); finder != nil {
+				interfaceName = finder.FindInterfaceName(destination)
+			}
+		}
+		if interfaceName == MinClashUnavailableInterface && destination.Unmap().IsGlobalUnicast() {
+			return errMinClashUplinkUnavailable
+		}
+		if interfaceName != "" {''')
+    replace("listener/sing_tun/prepare.go", '''		if err != nil {
+			log.Warnln("[ICMP] failed to connect to %s", destination)
+			return nil, err
+		}''', '''		if err != nil {
+			if dialer.MinClashStopUplinkRetry(err) {
+				return nil, tun.ErrReset
+			}
+			log.Warnln("[ICMP] failed to connect to %s", destination)
+			return nil, err
+		}''')
+    replace("constant/adapters.go", '''// Key is a SNAT key
+func (s *packetAdapter) Key() string {
+	return s.key
+}''', '''// Key is a SNAT key
+func (s *packetAdapter) Key() string {
+	return s.key
+}
+
+func (s *packetAdapter) Upstream() any {
+	return s.UDPPacket
+}''')
+    replace("listener/sing/sing.go", '''func (c *packet) Drop() {
+	c.buff.Release()
+}''', '''func (c *packet) Drop() {
+	c.buff.Release()
+	c.minclashReleaseReject()
+}''')
+    replace("tunnel/tunnel.go", '''		go func() {
+			pc, proxy, err := dial()
+			if err != nil {
+				sender.Close()
+				natTable.Delete(key)
+				return
+			}
+			sender.Process(pc, proxy)
+		}()''', '''		go func() {
+			pc, proxy, err := dial()
+			if err != nil {
+				if metadata.Type == C.TUN && dialer.MinClashStopUplinkRetry(err) {
+					minclashRejectUDPPacket(packet)
+				}
+				sender.Close()
+				natTable.Delete(key)
+				return
+			}
+			sender.Process(pc, proxy)
+		}()''')
+    replace("tunnel/connection.go", '\tN "github.com/metacubex/mihomo/common/net"',
+            '\tN "github.com/metacubex/mihomo/common/net"\n\t"github.com/metacubex/mihomo/component/dialer"')
+    replace("tunnel/connection.go", '\t_ = handleUDPToRemote(packet, pc, addr)', '''\tif err := handleUDPToRemote(packet, pc, addr); err != nil {
+		if metadata := packet.Metadata(); metadata != nil && metadata.Type == C.TUN && dialer.MinClashStopUplinkRetry(err) {
+			minclashRejectUDPPacket(packet)
+		}
+	}''')
+
+    replace(tun + "stack_mipstack.go", '\thandler              Handler\n\tlogger               logger.Logger',
+            '\thandler              Handler\n\tinterfaceMonitor     DefaultInterfaceMonitor\n\tlogger               logger.Logger')
+    replace(tun + "stack_mipstack.go", '\t\thandler:              options.Handler,\n\t\tlogger:               options.Logger,',
+            '\t\thandler:              options.Handler,\n\t\tinterfaceMonitor:     options.TunOptions.InterfaceMonitor,\n\t\tlogger:               options.Logger,')
+    replace(tun + "stack_mipstack_tcp.go", 'func (s *Mipstack) forwardTCP(request *mips.TCPForwarderRequest) {\n\tflow := request.Flow()',
+            '''func (s *Mipstack) forwardTCP(request *mips.TCPForwarderRequest) {
+	flow := request.Flow()
+	if minclashShouldRejectTCP(s.interfaceMonitor, s.handler, flow.Source, flow.Destination) {
+		_ = request.Reject()
+		return
+	}''')
+    replace(tun + "stack_mipstack_udp.go", '''import (
+	"os"
+
+	mips "github.com/metacubex/mipstack"
+	"github.com/metacubex/sing/common/buf"
+	E "github.com/metacubex/sing/common/exceptions"
+	M "github.com/metacubex/sing/common/metadata"
+	N "github.com/metacubex/sing/common/network"
+)''', '''import (
+	"sync"
+	"sync/atomic"
+
+	mips "github.com/metacubex/mipstack"
+	"github.com/metacubex/sing/common/buf"
+	M "github.com/metacubex/sing/common/metadata"
+	N "github.com/metacubex/sing/common/network"
+)''')
+    replace(tun + "stack_mipstack_udp.go", '''	responder, err := request.DetachForReplies()
+	if err != nil {
+		buffer.Release()
+		return
+	}''', '''	detachable := minclashShouldDetachUDP(s.interfaceMonitor, s.handler, flow.Destination)
+	var (
+		responder *mips.UDPForwarderResponder
+		err       error
+	)
+	if detachable {
+		responder, err = request.Detach()
+	} else {
+		responder, err = request.DetachForReplies()
+	}
+	if err != nil {
+		buffer.Release()
+		return
+	}''')
+    replace(tun + "stack_mipstack_udp.go", '''		func(N.PacketConn) N.PacketWriter {
+			return &mipsUDPWriter{responder: responder}
+		},''', '''		func(N.PacketConn) N.PacketWriter {
+			return &mipsUDPWriter{responder: responder, detachable: detachable}
+		},''')
+    replace(tun + "stack_mipstack_udp.go", '''type mipsUDPWriter struct {
+	responder *mips.UDPForwarderResponder
+}
+
+func (w *mipsUDPWriter) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	defer buffer.Release()
+	if !destination.IsIP() {
+		return E.Cause(os.ErrInvalid, "invalid destination")
+	}
+	_, err := w.responder.ReplyFrom(buffer.Bytes(), destination.AddrPort())
+	return err
+}''', '''type mipsUDPWriter struct {
+	responder  *mips.UDPForwarderResponder
+	detachable bool
+	released   atomic.Bool
+	mu         sync.RWMutex
+	done       bool
+}
+
+func (w *mipsUDPWriter) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	return w.writePacket(buffer, destination)
+}''')
+
+    replace(tun + "stack_system.go", '\t"net/netip"\n\t"syscall"', '\t"net/netip"\n\t"sync/atomic"\n\t"syscall"')
+    replace(tun + "stack_system.go", '\thandler              Handler\n\tlogger               logger.Logger',
+            '\thandler              Handler\n\tinterfaceMonitor     DefaultInterfaceMonitor\n\tlogger               logger.Logger')
+    replace(tun + "stack_system.go", '\t\thandler:              options.Handler,\n\t\tlogger:               options.Logger,',
+            '\t\thandler:              options.Handler,\n\t\tinterfaceMonitor:     options.TunOptions.InterfaceMonitor,\n\t\tlogger:               options.Logger,')
+    replace(tun + "stack_system.go", '''	s.handler.NewPacket(s.ctx, source, data.ToOwned(), metadata, func(natConn N.PacketConn) N.PacketWriter {
+		headerLen := ipHdr.HeaderLength() + header.UDPMinimumSize
+		headerCopy := make([]byte, headerLen)
+		copy(headerCopy, ipHdr[:headerLen])
+		return &systemUDPPacketWriter4{
+			s.tun,
+			s.frontHeadroom + PacketOffset,
+			headerCopy,
+			source,
+			s.txChecksumOffload,
+		}
+	})''', '''	var rejectSystem *System
+	if minclashShouldDetachUDP(s.interfaceMonitor, s.handler, destination) {
+		rejectSystem = s
+	}
+	s.handler.NewPacket(s.ctx, source, data.ToOwned(), metadata, func(natConn N.PacketConn) N.PacketWriter {
+		headerLen := ipHdr.HeaderLength() + header.UDPMinimumSize
+		headerCopy := make([]byte, headerLen)
+		copy(headerCopy, ipHdr[:headerLen])
+		return &systemUDPPacketWriter4{
+			tun:               s.tun,
+			frontHeadroom:     s.frontHeadroom + PacketOffset,
+			header:            headerCopy,
+			source:            source,
+			txChecksumOffload: s.txChecksumOffload,
+			system:            rejectSystem,
+		}
+	})''')
+    replace(tun + "stack_system.go", '''	s.handler.NewPacket(s.ctx, source, data.ToOwned(), metadata, func(natConn N.PacketConn) N.PacketWriter {
+		headerLen := len(ipHdr) - int(ipHdr.PayloadLength()) + header.UDPMinimumSize
+		headerCopy := make([]byte, headerLen)
+		copy(headerCopy, ipHdr[:headerLen])
+		return &systemUDPPacketWriter6{
+			s.tun,
+			s.frontHeadroom + PacketOffset,
+			headerCopy,
+			source,
+			s.txChecksumOffload,
+		}
+	})''', '''	var rejectSystem *System
+	if minclashShouldDetachUDP(s.interfaceMonitor, s.handler, destination) {
+		rejectSystem = s
+	}
+	s.handler.NewPacket(s.ctx, source, data.ToOwned(), metadata, func(natConn N.PacketConn) N.PacketWriter {
+		headerLen := len(ipHdr) - int(ipHdr.PayloadLength()) + header.UDPMinimumSize
+		headerCopy := make([]byte, headerLen)
+		copy(headerCopy, ipHdr[:headerLen])
+		return &systemUDPPacketWriter6{
+			tun:               s.tun,
+			frontHeadroom:     s.frontHeadroom + PacketOffset,
+			header:            headerCopy,
+			source:            source,
+			txChecksumOffload: s.txChecksumOffload,
+			system:            rejectSystem,
+		}
+	})''')
+    replace(tun + "stack_system.go", '''type systemUDPPacketWriter4 struct {
+	tun               Tun
+	frontHeadroom     int
+	header            []byte
+	source            netip.AddrPort
+	txChecksumOffload bool
+}''', '''type systemUDPPacketWriter4 struct {
+	tun               Tun
+	frontHeadroom     int
+	header            []byte
+	source            netip.AddrPort
+	txChecksumOffload bool
+	system            *System
+	rejected          atomic.Bool
+}''')
+    replace(tun + "stack_system.go", '''type systemUDPPacketWriter6 struct {
+	tun               Tun
+	frontHeadroom     int
+	header            []byte
+	source            netip.AddrPort
+	txChecksumOffload bool
+}''', '''type systemUDPPacketWriter6 struct {
+	tun               Tun
+	frontHeadroom     int
+	header            []byte
+	source            netip.AddrPort
+	txChecksumOffload bool
+	system            *System
+	rejected          atomic.Bool
+}''')
+
+    replace(tun + "stack_gvisor.go", '\thandler              Handler\n\tlogger               logger.Logger',
+            '\thandler              Handler\n\tinterfaceMonitor     DefaultInterfaceMonitor\n\tlogger               logger.Logger')
+    replace(tun + "stack_gvisor.go", '\t\thandler:              options.Handler,\n\t\tlogger:               options.Logger,',
+            '\t\thandler:              options.Handler,\n\t\tinterfaceMonitor:     options.TunOptions.InterfaceMonitor,\n\t\tlogger:               options.Logger,')
+    replace(tun + "stack_gvisor.go", '''	ipStack.SetTransportProtocolHandler(tcp.ProtocolNumber, NewTCPForwarderWithLoopback(t.ctx, ipStack, t.handler, t.inet4LoopbackAddress, t.inet6LoopbackAddress, t.tun).HandlePacket)
+	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, NewUDPForwarder(t.ctx, ipStack, t.handler).HandlePacket)''', '''	tcpForwarder := NewTCPForwarderWithLoopback(t.ctx, ipStack, t.handler, t.inet4LoopbackAddress, t.inet6LoopbackAddress, t.tun)
+	tcpForwarder.interfaceMonitor = t.interfaceMonitor
+	ipStack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
+	udpForwarder := NewUDPForwarder(t.ctx, ipStack, t.handler)
+	udpForwarder.interfaceMonitor = t.interfaceMonitor
+	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)''')
+    replace(tun + "stack_mixed.go",
+            '\tipStack.SetTransportProtocolHandler(udp.ProtocolNumber, NewUDPForwarder(m.ctx, ipStack, m.handler).HandlePacket)',
+            '''\tudpForwarder := NewUDPForwarder(m.ctx, ipStack, m.handler)
+	udpForwarder.interfaceMonitor = m.System.interfaceMonitor
+	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)''')
+    replace(tun + "stack_gvisor_tcp.go", '\thandler              Handler\n\tinet4LoopbackAddress',
+            '\thandler              Handler\n\tinterfaceMonitor     DefaultInterfaceMonitor\n\tinet4LoopbackAddress')
+    replace(tun + "stack_gvisor_tcp.go", 'func (f *TCPForwarder) Forward(r *tcp.ForwarderRequest) {',
+            '''func (f *TCPForwarder) Forward(r *tcp.ForwarderRequest) {
+	id := r.ID()
+	if minclashShouldRejectTCP(f.interfaceMonitor, f.handler,
+		netip.AddrPortFrom(AddrFromAddress(id.RemoteAddress), id.RemotePort),
+		netip.AddrPortFrom(AddrFromAddress(id.LocalAddress), id.LocalPort)) {
+		r.Complete(true)
+		return
+	}''')
+    replace(tun + "stack_gvisor_udp.go", '\thandler Handler\n}', '\thandler          Handler\n\tinterfaceMonitor DefaultInterfaceMonitor\n}')
+    replace(tun + "stack_gvisor_udp.go", '''	f.handler.NewPacket(
+		f.ctx,
+		upstreamMetadata.Source.AddrPort(),
+		sBuffer,
+		upstreamMetadata,
+		func(natConn N.PacketConn) N.PacketWriter {
+			return &UDPBackWriter{
+				stack:         f.stack,
+				source:        id.RemoteAddress,
+				sourcePort:    id.RemotePort,
+				sourceNetwork: proto,
+			}
+		},
+	)''', '''	var rejectPacket *stack.PacketBuffer
+	if minclashShouldDetachUDP(f.interfaceMonitor, f.handler, upstreamMetadata.Destination.AddrPort()) {
+		rejectPacket = pkt.Clone()
+	}
+	f.handler.NewPacket(
+		f.ctx,
+		upstreamMetadata.Source.AddrPort(),
+		sBuffer,
+		upstreamMetadata,
+		func(natConn N.PacketConn) N.PacketWriter {
+			return &UDPBackWriter{
+				stack:         f.stack,
+				source:        id.RemoteAddress,
+				sourcePort:    id.RemotePort,
+				sourceNetwork: proto,
+				rejectPacket:  rejectPacket,
+			}
+		},
+	)''')
+    replace(tun + "stack_gvisor_udp.go", '\tsourceNetwork tcpip.NetworkProtocolNumber\n}',
+            '\tsourceNetwork tcpip.NetworkProtocolNumber\n\trejectPacket  *stack.PacketBuffer\n}')
+
 

@@ -81,3 +81,77 @@ func TestMinClashAndroidClearsLostUplink(t *testing.T) {
 		t.Fatal("stale uplink survived total route drop when VPN rules were present")
 	}
 }
+
+func TestMinClashAndroidIPv6RouteEnabled(t *testing.T) {
+	wifi := control.Interface{Index: 7, Name: "wlan0"}
+	cellular := control.Interface{Index: 8, Name: "rmnet_data3"}
+	finder := control.NewDefaultInterfaceFinder()
+	finder.UpdateInterfaces([]control.Interface{wifi, cellular})
+	m := &defaultInterfaceMonitor{logger: logger.NOP(), interfaceFinder: finder, androidTunTable: 20882, overrideAndroidVPN: true}
+	var updates int
+	m.RegisterCallback(func(*control.Interface, int) { updates++ })
+
+	if !m.MinClashIPv6RouteEnabled() {
+		t.Fatal("expected IPv6 TUN routes enabled before initial probe")
+	}
+
+	wifi4 := netlink.Route{Family: unix.AF_INET, Table: 1016, LinkIndex: wifi.Index, Type: unix.RTN_UNICAST}
+	wifi6 := netlink.Route{Family: unix.AF_INET6, Table: 1016, LinkIndex: wifi.Index, Type: unix.RTN_UNICAST}
+	cell6 := netlink.Route{Family: unix.AF_INET6, Table: 1020, LinkIndex: cellular.Index, Type: unix.RTN_UNICAST}
+	rule4 := netlink.Rule{Family: unix.AF_INET, Table: 1016, IifName: "lo", Mask: androidNetIDMask}
+	rule6 := netlink.Rule{Family: unix.AF_INET6, Table: 1016, IifName: "lo", Mask: androidNetIDMask}
+	cellExplicit6 := netlink.Rule{Family: unix.AF_INET6, Table: 1020, IifName: "lo", Mark: 0x10088, Mask: androidExplicitNetID | androidNetIDMask}
+
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{rule4, rule6, cellExplicit6}, []netlink.Route{wifi4, wifi6, cell6}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.MinClashIPv6RouteEnabled() {
+		t.Fatal("dual-stack default network disabled IPv6 TUN routes")
+	}
+	prevUpdates := updates
+
+	// IPv4-only Wi-Fi with standby cellular IPv6 must disable IPv6 TUN routes and notify listeners.
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{rule4, rule6, cellExplicit6}, []netlink.Route{wifi4, cell6}); err != nil {
+		t.Fatal(err)
+	}
+	if m.MinClashIPv6RouteEnabled() {
+		t.Fatal("IPv4-only Wi-Fi kept IPv6 TUN routes enabled")
+	}
+	if updates <= prevUpdates {
+		t.Fatal("IPv6 route disable transition did not emit update")
+	}
+	prevUpdates = updates
+
+	// Even if uplink string/interface match, an IPv6 availability flip must emit.
+	m.publishMinClashAndroidUplink(&wifi, androidUplinkInterfaces{ipv4: &wifi, ipv6: &wifi, ipv6Blocked: false}, false, m.androidUplink)
+	if !m.MinClashIPv6RouteEnabled() || updates <= prevUpdates {
+		t.Fatal("IPv6 route re-enable transition did not emit update")
+	}
+	prevUpdates = updates
+
+	// Restoring dual-stack via updateMinClashAndroidUplink keeps IPv6 enabled.
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{rule4, rule6, cellExplicit6}, []netlink.Route{wifi4, wifi6, cell6}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.MinClashIPv6RouteEnabled() {
+		t.Fatal("restored dual-stack network did not re-enable IPv6 TUN routes")
+	}
+
+	// Offline must report disabled without panicking.
+	if err := m.updateMinClashAndroidUplink(nil, nil); err != ErrNoRoute {
+		t.Fatalf("expected ErrNoRoute when offline, got %v", err)
+	}
+	if m.MinClashIPv6RouteEnabled() {
+		t.Fatal("offline state left IPv6 TUN routes enabled")
+	}
+
+	// Overriding an active Android VPN keeps IPv6 enabled.
+	vpnRule := netlink.Rule{Family: unix.AF_INET, Table: 1000, IifName: "lo", Mask: androidProtectedVPN, UIDRange: netlink.NewRuleUIDRange(10000, 19999)}
+	vpnRoute := netlink.Route{Family: unix.AF_INET, Table: 1000, LinkIndex: wifi.Index, Type: unix.RTN_UNICAST}
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{vpnRule}, []netlink.Route{vpnRoute}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.MinClashIPv6RouteEnabled() {
+		t.Fatal("overrideAndroidVPN should keep IPv6 routes enabled")
+	}
+}

@@ -1,7 +1,7 @@
 id=minclash
 name=MinClash Root TUN
-version=0.2.9
-versionCode=40
-revision=30
+version=3.0.0
+versionCode=41
+revision=31
 author=MinClash
-description=Mihomo v1.19.33-minclash.16 ARM64 with application protection, network recovery and per-app traffic statistics.
+description=Mihomo v1.19.33-minclash.17 ARM64 with application protection, network recovery and per-app traffic statistics.

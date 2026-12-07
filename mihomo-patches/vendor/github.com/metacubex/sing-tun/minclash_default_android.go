@@ -108,14 +108,16 @@ func (m *defaultInterfaceMonitor) updateMinClashAndroidUplink(rules []netlink.Ru
 }
 
 func (m *defaultInterfaceMonitor) publishMinClashAndroidUplink(newInterface *control.Interface, families androidUplinkInterfaces, vpnEnabled bool, uplink string) {
+	oldIPv6Enabled := m.MinClashIPv6RouteEnabled()
 	m.androidFamilies.Store(&families)
 	oldVPNEnabled := m.androidVPNEnabled.Swap(vpnEnabled)
+	newIPv6Enabled := m.MinClashIPv6RouteEnabled()
 	oldInterface := m.defaultInterface.Swap(newInterface)
 	knownUplink := m.androidUplink != ""
 	uplinkChanged := uplink != m.androidUplink || newInterface != nil && m.noRoute.Load()
 	m.androidUplink = uplink
 	sameInterface := oldInterface == newInterface || oldInterface != nil && newInterface != nil && oldInterface.Equals(*newInterface)
-	if !uplinkChanged && sameInterface && oldVPNEnabled == vpnEnabled {
+	if !uplinkChanged && sameInterface && oldVPNEnabled == vpnEnabled && oldIPv6Enabled == newIPv6Enabled {
 		return
 	}
 	var flags int
@@ -126,6 +128,19 @@ func (m *defaultInterfaceMonitor) publishMinClashAndroidUplink(newInterface *con
 	if newInterface != nil && (knownUplink || m.noRoute.Load()) {
 		m.logger.Info("MinClash refreshed Android default network")
 	}
+}
+
+// MinClashIPv6RouteEnabled reports whether the active Android default network
+// should route IPv6 traffic through TUN.
+func (m *defaultInterfaceMonitor) MinClashIPv6RouteEnabled() bool {
+	if m.androidTunTable == 0 || (m.overrideAndroidVPN && m.androidVPNEnabled.Load()) {
+		return true
+	}
+	families := m.androidFamilies.Load()
+	if families == nil {
+		return true
+	}
+	return !families.ipv6Blocked
 }
 
 func (m *defaultInterfaceMonitor) DefaultInterfaceForDestination(destination netip.Addr) (*control.Interface, bool) {

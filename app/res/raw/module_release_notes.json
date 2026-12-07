@@ -1,5 +1,13 @@
 [
   {
+    "revision": 31,
+    "version": "3.0.0",
+    "changes": [
+      "纯 IPv4 Wi-Fi 下自动暂停 IPv6 TUN 路由接管（绝不借用蜂窝流量），恢复双栈或切回蜂窝时无感自动恢复，无需重连核心。",
+      "无可用出口时直连 UDP/QUIC 主动返回 ICMP 不可达、直连 TCP 在握手前拒连、ICMP 停止返回本地假回包，帮助应用立即回退 IPv4。"
+    ]
+  },
+  {
     "revision": 30,
     "version": "0.2.9",
     "changes": [

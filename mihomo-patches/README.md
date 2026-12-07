@@ -1,6 +1,6 @@
 # MinClash Mihomo modifications
 
-Modified through 2026-12-06, based on Mihomo v1.19.33, commit
+Modified through 2026-12-07, based on Mihomo v1.19.33, commit
 `3f27ef39f8c96bbfbc8b0b9bb10f5c9ef60149d8`. The upstream GPL v3 license applies.
 The source archive SHA-256 is
 `ecda5f8c8a8a1d60bc088c2640c85d92c8f002c0686234a26bdf671735afe216`.
@@ -57,7 +57,7 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
   CC='clang --target=aarch64-linux-android28' \
   CGO_LDFLAGS='-Wl,-z,max-page-size=16384' \
   go build -buildvcs=false -mod=vendor -tags with_gvisor -trimpath \
-  -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.33-minclash.16 -X github.com/metacubex/mihomo/constant.BuildTime=2026-12-06T00:00:00Z -w -s -buildid=' \
+  -ldflags '-X github.com/metacubex/mihomo/constant.Version=v1.19.33-minclash.17 -X github.com/metacubex/mihomo/constant.BuildTime=2026-12-07T00:00:00Z -w -s -buildid=' \
   -o mihomo .
 ```
 
@@ -74,6 +74,13 @@ tunnel retries. Dual-stack dials keep trying their IPv4 addresses. Recent
 successful IPv6 dials and route changes clear the failure evidence. The evidence
 expires within 30 seconds, and shortened attempts cannot extend it. No probe
 traffic, DNS changes, or selection of an alternate interface is added.
+
+When the active Android default network lacks IPv6 routing, IPv6 TUN routes in
+the managed routing table pause automatically without borrowing standby cellular
+links, and restore in place when IPv6 becomes available again. Direct TUN TCP
+(before handshake when safe), UDP (via ICMP port unreachable), and ICMP echo
+(via destination unreachable) reject unavailable uplinks explicitly instead of
+dropping silently or sending synthetic local echo replies.
 
 ## DNS and UDP handoff
 

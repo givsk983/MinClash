@@ -24,6 +24,7 @@ type minclashPacket struct {
 }
 
 func (p *minclashPacket) Metadata() *C.Metadata { return p.metadata }
+func (p *minclashPacket) Upstream() any        { return p.PacketAdapter }
 func minclashIsolatePacket(p C.PacketAdapter) C.PacketAdapter {
 	if len(protection.Runtime.Apps) == 0 || p.Metadata().Type != C.TUN {
 		return p

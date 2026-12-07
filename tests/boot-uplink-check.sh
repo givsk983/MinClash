@@ -17,7 +17,11 @@ mock_ip() {
             [ "${public_ims:-0}" = 0 ] || printf '%s\n' '16000: from all fwmark 0x10065/0x1ffff iif lo lookup ims'
         fi
         case "$1" in
-            -4) [ -z "$default4" ] || printf '31000:\tfrom all fwmark 0x0/0xffff iif lo lookup %s\n' "$default4" ;;
+            -4) [ -z "$default4" ] || {
+                    [ "${empty_default:-0}" = 0 ] || printf '30900:\tfrom all fwmark 0x0/0xffff iif lo lookup empty_tbl\n'
+                    [ "${unreachable:-0}" = 0 ] || printf '30950:\tfrom all fwmark 0x0/0xffff iif lo unreachable\n'
+                    printf '31000:\tfrom all fwmark 0x0/0xffff iif lo lookup %s\n' "$default4"
+                } ;;
             -6) [ -z "$default6" ] || printf '22000:\tfrom all fwmark 0x40000/0x4ffff iif lo lookup %s\n' "$default6" ;;
         esac
         return
@@ -73,14 +77,26 @@ net_id=0x65
 changed_net_id=$(uplink_snapshot)
 [ "$changed_net_id" != "$baseline" ] || { echo 'Network ID change was missed'; exit 1; }
 default6=wlan0
-[ "$(uplink_snapshot)" != "$changed_net_id" ] || { echo 'IPv6 lookup change was missed'; exit 1; }
+ipv4_wifi=$(uplink_snapshot)
+[ "$ipv4_wifi" != "$changed_net_id" ] || { echo 'IPv6 lookup change was missed'; exit 1; }
+if printf '%s\n' "$ipv4_wifi" | grep -q '^-6 '; then
+    echo 'IPv4-only Wi-Fi borrowed standby cellular IPv6'; exit 1
+fi
+printf '%s\n' "$ipv4_wifi" | grep -q '^-4 wlan0 ' || { echo 'IPv4-only Wi-Fi lost IPv4 uplink'; exit 1; }
+default6=
+empty_default=1
+uplink_snapshot | grep -q '^-4 wlan0 ' || { echo 'Earlier empty default rule blocked live fallback rule'; exit 1; }
+empty_default=0
+unreachable=1
+if uplink_snapshot | grep -q '^-4 '; then
+    echo 'Terminal unreachable rule failed to block IPv4 fallback'; exit 1
+fi
+unreachable=0
 default4= default6=
 [ "$(uplink_snapshot)" = "$expected" ] || { echo 'Route-only fallback failed'; exit 1; }
 default4=unknown
-[ "$(uplink_snapshot)" = '-4 rmnet0 - 1017
--4 wlan0 192.0.2.1 1016
-default-rule -4 0x0/0xffff unknown
--6 rmnet0 fe80::1 rmnet0' ] || { echo 'Unmatched rule discarded a candidate route'; exit 1; }
+[ "$(uplink_snapshot)" = '-6 rmnet0 fe80::1 rmnet0' ] || { echo 'Unmatched default rule borrowed standby routes'; exit 1; }
+default4=
 
 # A permission-only IMS route must not be a fallback or make IPv6 required.
 ims_route=1
