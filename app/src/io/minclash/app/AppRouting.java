@@ -50,6 +50,29 @@ final class AppRouting {
         return List.copyOf(result);
     }
 
+    // Pin both the package and the active profile while the user searches the overlay.
+    record QuickRule(ForegroundApp.App app, RoutingStore.State state, List<Choice> choices) {
+        static QuickRule open(ForegroundApp.App app, RoutingStore.State state) throws IOException {
+            if (state.bypassedApps().contains(app.packageName())) {
+                throw new IOException("此应用已绕过 TUN，请先在「分流规则」中取消绕过。");
+            }
+            return new QuickRule(app, state, AppRouting.choices(state.selectableRoutingTargets(), false));
+        }
+
+        Choice current() {
+            return new Choice(state.applications().getOrDefault(app.packageName(), ""), false);
+        }
+
+        Map<String, Choice> edit(Choice choice) throws IOException {
+            if (!choices.contains(choice)) throw new IOException("请选择可用的分流出口。");
+            return Map.of(app.packageName(), choice);
+        }
+
+        RoutingStore.ApplyMethod save(Context context, Choice choice) throws Exception {
+            return new RoutingStore(context).saveAppRouting(new RoutingStore.SavedProfile(state, -1), edit(choice), false);
+        }
+    }
+
     /** Cache inventory only: every open still reads the current subscription and personal policies. */
     static final class Loader {
         private record Inventory(List<Entry> entries, boolean root, boolean empty, boolean allowRoot,

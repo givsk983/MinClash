@@ -76,11 +76,11 @@ final class Controller {
     }
 
     static long coreMemory() throws Exception {
-        String value = Module.runRoot("""
+        String value = Module.runRoot(Module.MODULE_DIR + """
             read -r pid stamp boot < /data/adb/minclash/core.pid || exit 1
             case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
             case "$(readlink /proc/$pid/exe)" in
-                /data/adb/modules/minclash/bin/mihomo|/data/adb/modules/minclash/bin/meow) ;;
+                "$MODDIR/bin/mihomo"|"$MODDIR/bin/meow") ;;
                 *) exit 1 ;;
             esac
             [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || exit 1
@@ -312,7 +312,7 @@ final class Controller {
             + "\r\n\r\n" + body;
         byte[] payload = request.getBytes(StandardCharsets.UTF_8);
         // Read-only probes can outlive a core restart and must not hold the module's action lock.
-        String reply = probe ? Module.runRoot("exec /data/adb/modules/minclash/bin/socket-request /data/adb/minclash/control.sock",
+        String reply = probe ? Module.runRoot(Module.MODULE_DIR + "exec $MODDIR/bin/socket-request /data/adb/minclash/control.sock",
             Module.Command.API, payload, 10) : Module.run(Module.Command.API, payload);
         return ControlResponse.body(reply, missingOkay);
     }

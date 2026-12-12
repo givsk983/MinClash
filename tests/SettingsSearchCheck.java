@@ -1,0 +1,31 @@
+package io.minclash.app;
+
+public final class SettingsSearchCheck {
+    private static String notification(String query) {
+        return new SettingsSearch(query).match("notification", "常用", "通知栏控制",
+            "已开启 · 连接、网速与快捷切换", "连接、网速与快捷切换");
+    }
+
+    public static void main(String[] args) {
+        require("".equals(notification(" 　")), "clear restores the index");
+        require("".equals(notification("常用 通知栏 已开启")), "section, title and live summary");
+        require(notification("悬浮窗").contains("悬浮窗权限"), "nested permission label");
+        require(notification("节点　代理组").equals("节点浮窗使用「代理组与节点」"), "deduplicated switch match");
+        require(notification("通知 代理组").contains("代理组"), "match across title and switch");
+        require(notification("通知 MTU") == null, "all query terms are required");
+        require(notification("不存在") == null, "no results");
+        require(new SettingsSearch("Tun  mtu").match("tun-settings", "连接", "TUN 高级设置",
+            "调整协议栈和 MTU", "").isEmpty(), "case-insensitive multiple words");
+        require(new SettingsSearch("fake_ip").match("dns-settings", "DNS 与规则集", "DNS 高级设置",
+            "解析器", "").contains("Fake-IP"), "DNS aliases");
+        require(new SettingsSearch("dns查询").match("proxy-dns", "DNS 与规则集", "DNS 查询出口",
+            "", "").isEmpty(), "optional space inside a bilingual title");
+        require(new SettingsSearch("密码").match("backup", "管理", "备份与恢复",
+            "", "").contains("加密"), "lazy settings available before opening");
+        System.out.println("PASS: settings search, nested options, multi-term, empty and no results.");
+    }
+
+    private static void require(boolean result, String message) {
+        if (!result) throw new AssertionError(message);
+    }
+}

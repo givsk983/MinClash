@@ -4,25 +4,38 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /** Compact settings index with one detail page visible at a time. */
 final class SettingsNavigation {
-    private record Page(String title, LinearLayout body, TextView summary, View row, View divider) {}
+    private record Page(String title, LinearLayout body, TextView summary, View row, View divider,
+                        String description, TextView hint, LinearLayout group) {}
     private final AppUi ui;
     private final ScrollView scroll;
     private final LinearLayout root;
     private final LinearLayout index;
+    private final EditText search;
+    private final TextView empty;
+    private final Map<LinearLayout, TextView> headings = new LinkedHashMap<>();
+    private final Set<String> hidden = new HashSet<>();
+    private SettingsSearch filter = new SettingsSearch("");
     private final LinearLayout headerRow;
     private final FrameLayout back;
     private final TextView title;
@@ -57,12 +70,39 @@ final class SettingsNavigation {
         ui.add(root, headerRow, 0);
 
         index = ui.column();
+        index.setFocusableInTouchMode(true);
         ui.add(root, index, 6);
+        AppUi.SearchBar bar = ui.searchBar("搜索设置，例如悬浮窗、DNS");
+        search = bar.input();
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        ui.add(index, bar.container(), 10);
+        empty = ui.label("没有找到相关设置，试试其他关键词", 14, AppUi.MUTED, false);
+        empty.setGravity(Gravity.CENTER);
+        empty.setVisibility(View.GONE);
+        empty.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(index, empty, 32);
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void afterTextChanged(Editable text) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                filter = new SettingsSearch(text.toString());
+                filterRows();
+                scroll.scrollTo(0, 0);
+                changed.run();
+            }
+        });
+        search.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            finishTyping();
+            return true;
+        });
     }
 
     LinearLayout group(String name) {
-        ui.add(index, ui.sectionTitle(name), 16);
+        TextView heading = ui.sectionTitle(name);
+        ui.add(index, heading, 16);
         LinearLayout group = ui.column();
+        headings.put(group, heading);
         group.setBackground(ui.overviewCardSurface());
         group.setClipToOutline(true);
         ui.styleCardElevation(group);
@@ -127,12 +167,21 @@ final class SettingsNavigation {
         ui.add(text, ui.label(name, 15, AppUi.TEXT, true), 0);
         TextView detail = ui.label(summary, 12, AppUi.MUTED, false);
         ui.add(text, detail, 4);
+        TextView hint = ui.label("", 12, AppUi.MINT, false);
+        hint.setVisibility(View.GONE);
+        ui.add(text, hint, 4);
         row.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         ImageView arrow = ui.icon(R.drawable.ic_chevron_right, 16, AppUi.SUBTLE);
         LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
         arrowParams.setMarginStart(ui.dp(10));
         row.addView(arrow, arrowParams);
-        row.setOnClickListener(view -> { if (action == null) show(id); else action.run(); });
+        row.setOnClickListener(view -> {
+            if (action == null) show(id);
+            else {
+                finishTyping();
+                action.run();
+            }
+        });
         group.addView(row, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout body = null;
@@ -141,28 +190,52 @@ final class SettingsNavigation {
             body.setVisibility(View.GONE);
             ui.add(root, body, 16);
         }
-        pages.put(id, new Page(name, body, detail, row, divider));
+        pages.put(id, new Page(name, body, detail, row, divider, summary, hint, group));
         return body;
     }
 
     void visible(String id, boolean visible) {
-        Page target = pages.get(id);
-        if (target == null) return;
-        target.row().setVisibility(visible ? View.VISIBLE : View.GONE);
-        boolean previousVisible = false;
-        for (Page page : pages.values()) {
-            if (page.row().getParent() != target.row().getParent()) continue;
-            boolean shown = page.row().getVisibility() == View.VISIBLE;
+        if (visible ? hidden.remove(id) : hidden.add(id)) filterRows();
+    }
+
+    private void filterRows() {
+        Set<LinearLayout> shownGroups = new HashSet<>();
+        for (var entry : pages.entrySet()) {
+            String id = entry.getKey();
+            Page page = entry.getValue();
+            LinearLayout group = page.group();
+            String hint = hidden.contains(id) ? null : filter.match(id, headings.get(group).getText().toString(),
+                page.title(), page.summary().getText().toString(), page.description());
+            boolean shown = hint != null;
+            page.row().setVisibility(shown ? View.VISIBLE : View.GONE);
+            page.hint().setVisibility(shown && !hint.isEmpty() ? View.VISIBLE : View.GONE);
+            if (shown) page.hint().setText(hint);
+            boolean previousVisible = shownGroups.contains(group);
             if (page.divider() != null) page.divider().setVisibility(shown && previousVisible ? View.VISIBLE : View.GONE);
-            previousVisible |= shown;
+            if (shown) shownGroups.add(group);
         }
+        headings.forEach((group, heading) -> {
+            int visibility = shownGroups.contains(group) ? View.VISIBLE : View.GONE;
+            group.setVisibility(visibility);
+            heading.setVisibility(visibility);
+        });
+        empty.setVisibility(shownGroups.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    void finishTyping() {
+        if (!search.hasFocus()) return;
+        search.getContext().getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(), 0);
+        search.clearFocus();
     }
 
     void summary(String id, String value) {
         Page page = pages.get(id);
         if (page == null) return;
         TextView text = page.summary();
-        if (!value.contentEquals(text.getText())) text.setText(value);
+        if (!value.contentEquals(text.getText())) {
+            text.setText(value);
+            if (filter.active()) filterRows();
+        }
     }
 
     void enabled(String id, boolean enabled) {
@@ -174,6 +247,7 @@ final class SettingsNavigation {
     }
 
     void show(String id) {
+        finishTyping();
         if (!id.isEmpty() && (!pages.containsKey(id) || pages.get(id).body() == null)) id = "";
         positions.put(selected, scroll.getScrollY());
         selected = id;
@@ -205,22 +279,28 @@ final class SettingsNavigation {
         changed.run();
     }
 
-    boolean inDetail() { return !selected.isEmpty(); }
+    boolean handlesBack() { return !selected.isEmpty() || search.length() > 0; }
 
     boolean back() {
-        if (!inDetail()) return false;
-        show("");
+        if (!selected.isEmpty()) show("");
+        else if (search.length() > 0) {
+            finishTyping();
+            search.setText("");
+        } else return false;
         return true;
     }
 
     void save(Bundle state) {
         positions.put(selected, scroll.getScrollY());
         state.putString("settings_section", selected);
+        state.putString("settings_search", search.getText().toString());
         for (Map.Entry<String, Integer> entry : positions.entrySet()) state.putInt("settings_scroll_" + entry.getKey(), entry.getValue());
     }
 
     void restore(Bundle state) {
         String target = state.getString("settings_section", "");
+        search.setText(state.getString("settings_search", ""));
+        search.setSelection(search.length());
         show(target);
         positions.put("", state.getInt("settings_scroll_", 0));
         for (String id : pages.keySet()) positions.put(id, state.getInt("settings_scroll_" + id, 0));

@@ -26,7 +26,7 @@ final class ForegroundApp {
             == AppOpsManager.MODE_ALLOWED;
     }
 
-    App current() {
+    synchronized App current() {
         if (!allowed(context)) {
             lastQuery = 0;
             lastEvent = 0;

@@ -143,7 +143,7 @@ public final class ServiceCheckActivity extends ThemedActivity {
         }));
     }
 
-    private static Route readRoute() throws Exception {
+    private Route readRoute() throws Exception {
         Module.Status module = Module.status();
         if (!module.running() || !module.control) throw new IOException("TUN 未就绪");
         Controller.Overview overview = Controller.overview();
@@ -154,7 +154,7 @@ public final class ServiceCheckActivity extends ThemedActivity {
         if (session.isEmpty() && module.runtime.trafficSummary()) {
             session = Controller.trafficStatistics(false).optString("session");
         }
-        return new Route(overview.mode(), overview.node(), RoutingStore.generation(), session);
+        return new Route(overview.mode(), overview.node(), RoutingStore.generation(this), session);
     }
 
     private void launch(int run, Route route, List<ServiceProbe.Site> sites) {

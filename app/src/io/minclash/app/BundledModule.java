@@ -45,7 +45,21 @@ final class BundledModule {
         }
     }
 
-    static void install(Context context) throws Exception {
+    private static String standaloneScript(Context context) throws IOException {
+        try (InputStream input = context.getResources().openRawResource(R.raw.skroot_install);
+             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            return bytes.toString("UTF-8");
+        }
+    }
+
+    static void removeStandalone(Context context) throws Exception {
+        Module.runRoot("operation=remove\n" + standaloneScript(context), null, null, 30);
+    }
+
+    static void install(Context context, boolean standalone) throws Exception {
         File archive = File.createTempFile("minclash-module-", ".zip", context.getCacheDir());
         try {
             try (OutputStream output = new FileOutputStream(archive)) { copy(context, output); }
@@ -65,7 +79,13 @@ final class BundledModule {
                 expected = new String(checksum, 0, count, StandardCharsets.US_ASCII).trim();
             }
             if (!actual.toString().equals(expected)) throw new IOException("内置模块校验失败，请重新安装 App。");
+            if (standalone) {
+                String action = "operation=install\nexpected=" + expected + "\n" + standaloneScript(context);
+                Module.runRoot(action, null, java.nio.file.Files.readAllBytes(archive.toPath()), 180);
+                return;
+            }
             String action = "umask 077; "
+                + "[ ! -f /data/adb/minclash/standalone/.app-managed ] || { echo '请先移除独立安装。'; exit 1; }; "
                 + "stage=$(mktemp -d /data/local/tmp/minclash-install.XXXXXX) || exit 1; "
                 + "trap 'rm -rf \"$stage\"' EXIT; "
                 + "cp " + quote(archive.getAbsolutePath()) + " \"$stage/module.zip\" || exit 1; "
@@ -79,7 +99,7 @@ final class BundledModule {
                 + "apd module install \"$stage/module.zip\"; "
                 + "elif command -v magisk >/dev/null 2>&1; then "
                 + "magisk --install-module \"$stage/module.zip\"; "
-                + "else echo '未找到 KernelSU / APatch / Magisk 安装服务。可导出模块后手动安装。'; exit 1; fi";
+                + "else echo '未找到模块安装服务。SKRoot 用户可选择独立安装，或导出 ZIP 交给兼容的管理器安装。'; exit 1; fi";
             Module.runRoot(action, null, null, 180);
         } finally {
             archive.delete();

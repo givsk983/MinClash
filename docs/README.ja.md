@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) · [English](README.en.md) · **日本語** · [한국어](README.ko.md)
 
-KernelSU、APatch、Magisk 用のモジュールを同梱した Android 向けの root 対応 TUN クライアントです。4.5.2 の配布版は Rust コア（meow-rs）のみを使用し、Go 版 Mihomo には切り替えられません。
+KernelSU、APatch、Magisk 用のモジュールを同梱した Android 向けの root 対応 TUN クライアントです。4.5.3 の配布版は Rust コア（meow-rs）のみを使用し、Go 版 Mihomo には切り替えられません。
 
 [最新版をダウンロード](https://github.com/givsk983/MinClash/releases/latest) · [変更履歴（中国語）](../CHANGELOG.md)
 

@@ -1,5 +1,5 @@
 if [ "${BOOTMODE:-false}" != true ]; then
-    abort "Install this module from KernelSU, APatch, or Magisk."
+    abort "Install this module from a compatible Android root manager."
 fi
 
 if [ -f "$MODPATH/rust-only-test" ]; then
@@ -18,7 +18,7 @@ if [ "$sdk" -lt 28 ]; then
 fi
 
 . "$MODPATH/root-env.sh"
-[ -x "$BB" ] || abort "Root manager BusyBox unavailable: $BB"
+[ -x "$BB" ] || abort "No supported shell tools found: $BB"
 if ! [ -x /system/bin/flock ] && ! has_applet flock; then
     abort "Neither Android nor the root manager provides flock."
 fi
@@ -27,7 +27,7 @@ if ! has_timeout; then
 fi
 for applet in nohup sha256sum mktemp stat cmp awk sort head tail; do
     if ! has_applet "$applet"; then
-        abort "Root manager BusyBox is missing required applet: $applet"
+        abort "Missing required command: $applet"
     fi
 done
 

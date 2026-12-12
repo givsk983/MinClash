@@ -53,8 +53,7 @@ final class LiveProfile {
     }
 
     // Probe before consuming the packet. A failed write must go through recovery, never through a second implementation.
-    static final String NATIVE_DISPATCH = """
-        MODDIR=/data/adb/modules/minclash
+    static final String NATIVE_DISPATCH = Module.MODULE_DIR + """
         native="$MODDIR/bin/live-profile"
         if [ -x "$native" ] && [ "$("$native" --protocol </dev/null 2>/dev/null)" = 1 ]; then
             export ASH_STANDALONE=1
@@ -77,12 +76,11 @@ final class LiveProfile {
         }
     }
 
-    private static final String ROOT_LOCK = """
+    private static final String ROOT_LOCK = Module.MODULE_DIR + """
         export ASH_STANDALONE=1
         export PATH=/system/bin:/system/xbin
         failure=MINCLASH_LIVE_UNCHANGED
         abort() { echo "$failure"; exit 1; }
-        MODDIR=/data/adb/modules/minclash
         DATA=/data/adb/minclash
         PROFILE=$DATA/config.yaml
         . "$MODDIR/root-env.sh" || abort
@@ -205,9 +203,8 @@ final class LiveProfile {
         if (!token.matches("[0-9a-f]{32}")) throw new IllegalArgumentException("Invalid profile transaction");
     }
 
-    private static final String GUARD = """
+    private static final String GUARD = Module.MODULE_DIR + """
         export PATH=/system/bin:/system/xbin
-        MODDIR=/data/adb/modules/minclash
         DATA=/data/adb/minclash
         . "$MODDIR/root-env.sh" || exit 1
         umask 077

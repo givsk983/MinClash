@@ -156,7 +156,7 @@ final class ProfilesTabView {
         LinearLayout instructions = ui.card(20);
         configGuide = instructions;
         ui.add(instructions, ui.label("开始使用", 16, AppUi.TEXT, true), 0);
-        addStep(ui, instructions, "01", "在设置页安装内置模块并重启", 12);
+        addStep(ui, instructions, "01", "在设置页安装内置模块，按提示操作", 12);
         addStep(ui, instructions, "02", "导入订阅链接或本地 YAML 配置", 10);
         addStep(ui, instructions, "03", "回到概览，启动 TUN 连接", 10);
         ui.add(page, instructions, 14);

@@ -8,6 +8,10 @@ public final class ModuleStatusCheck {
         require(active.installed() && active.state.equals("running") && active.profile && active.boot
             && active.enabled && active.control && active.version.equals("0.0.1"), "active module");
         Module.Status fresh = Module.parseStatus("state=missing\n");
+        Module.Status standalone = Module.parseStatus("state=stopped\nversion=1.2.5\nrevision=36\napp_managed=1\nboot=1\nenabled=1\n");
+        require(standalone.appManaged && standalone.boot && !standalone.protection
+            && !standalone.updateAvailable(36) && standalone.updateAvailable(37), "SKRoot standalone capabilities");
+        require(!active.appManaged && !fresh.appManaged, "legacy and missing modules stay manager-owned");
         require(!active.protection && Module.parseStatus("state=stopped\nrevision=9\nprotection=1\n").protection,
             "protection requires explicit capability, not app or module version text");
         require(!fresh.installed() && !fresh.enabled && !fresh.control && !fresh.profile, "first installation");

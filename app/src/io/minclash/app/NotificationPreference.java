@@ -13,7 +13,13 @@ final class NotificationPreference {
     private static final Object LOCK = new Object();
     private final File file;
 
-    NotificationPreference(File directory) { file = new File(directory, "notification-control"); }
+    NotificationPreference(File directory) { this(directory, "notification-control"); }
+
+    private NotificationPreference(File directory, String name) { file = new File(directory, name); }
+
+    static NotificationPreference groupPicker(File directory) {
+        return new NotificationPreference(directory, "notification-group-picker");
+    }
 
     boolean enabled(boolean legacy) throws IOException {
         synchronized (LOCK) {

@@ -50,6 +50,9 @@ public final class ModuleReleaseNotesCheck {
         require(repair.contains("当前模块 1.2.3 → 内置模块 1.2.4"), "Rust module upgrade keeps the 1.x series");
         require(repair.contains("#DIRECT") && repair.contains("私人出口") && !repair.contains("热点共享"),
             "revision 35 describes the Rust DNS and inline provider fixes only");
+        String wifi = notes.message(new BundledModule.Info("1.2.5", 46, 36, true), status("3.1.3", 35));
+        require(wifi.contains("Wi-Fi") && wifi.contains("SKRoot") && wifi.contains("35 → 36")
+            && !wifi.contains("#DIRECT"), "revision 36 upgrades the historical 3.1.3 by functionality");
         System.out.println("PASS: module release notes, skipped revisions, legacy equivalence and fallback.");
     }
 

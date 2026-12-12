@@ -446,7 +446,8 @@ public final class ProxyNotificationService extends Service {
                     context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
                 }
             }
-            ProxyQuickControls next = new ProxyQuickControls(context, mode);
+            boolean appRouting = !mode && !NotificationPreference.groupPicker(getFilesDir()).enabled(false);
+            ProxyQuickControls next = new ProxyQuickControls(context, mode, appRouting ? foregroundApp : null);
             next.setOnDismissListener(dialog -> {
                 if (panel == next) panel = null;
             });
@@ -456,6 +457,8 @@ public final class ProxyNotificationService extends Service {
                 overlayFailed = false;
                 publishNotification();
             }
+        } catch (java.io.IOException error) {
+            Toast.makeText(this, "无法读取节点浮窗设置，请在「通知栏控制」中重新选择", Toast.LENGTH_SHORT).show();
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException error) {
             Log.w("MinClash", "Cannot show proxy overlay", error);
             reportOverlayFailure("系统未能打开浮窗，请点通知检查权限");

@@ -15,6 +15,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 final class Module {
+    // Disabled manager modules must not fall through to a second installation.
+    static final String MODULE_DIR = """
+        MODDIR=/data/adb/modules/minclash
+        if [ ! -e "$MODDIR" ] && [ -f /data/adb/minclash/standalone/.app-managed ]; then
+            MODDIR=/data/adb/minclash/standalone
+        fi
+        """;
+
     enum Command {
         STATUS("status"), START("start"), STOP("stop"), IMPORT("import"), VALIDATE("validate"), CLEAR_PROFILE("clear-profile"),
         REPLACE_PROFILE("replace-profile"),
@@ -56,6 +64,7 @@ final class Module {
 
     static final class Status {
         final String state;
+        final boolean appManaged;
         final boolean profile;
         final boolean boot;
         final boolean enabled;
@@ -75,11 +84,12 @@ final class Module {
         final boolean protection;
         final boolean protectionArmed;
 
-        Status(String state, boolean profile, boolean boot, boolean enabled, boolean control, boolean validate, boolean replaceProfile,
+        Status(String state, boolean appManaged, boolean profile, boolean boot, boolean enabled, boolean control, boolean validate, boolean replaceProfile,
                String version, String pendingVersion, int revision, int pendingRevision,
                boolean hotspot, boolean hotspotEnabled, String hotspotState,
                RuntimeStatus runtime, TcpKeepAlive.Status keepAlive, WebRtcStatus webRtc, boolean protection, boolean protectionArmed) {
             this.state = state;
+            this.appManaged = appManaged;
             this.profile = profile;
             this.boot = boot;
             this.enabled = enabled;
@@ -250,6 +260,7 @@ final class Module {
 
     static Status parseStatus(String output) throws IOException {
         String state = "";
+        boolean appManaged = false;
         boolean profile = false;
         boolean boot = false;
         boolean enabled = false;
@@ -276,6 +287,7 @@ final class Module {
         long hotspotSent = 0, hotspotReceived = 0;
         for (String line : output.split("\\r?\\n")) {
             if (line.startsWith("state=")) state = line.substring(6);
+            if (line.equals("app_managed=1")) appManaged = true;
             if (line.equals("profile=1")) profile = true;
             if (line.equals("boot=1")) boot = true;
             if (line.equals("enabled=1")) enabled = true;
@@ -336,9 +348,9 @@ final class Module {
         }
         switch (state) {
             case "running", "starting", "waiting_network", "retrying", "orphaned", "stopped", "missing" -> { }
-            default -> throw new IOException("无法读取 KernelSU / Magisk 模块的状态。");
+            default -> throw new IOException("无法读取 MinClash 模块状态。");
         }
-        return new Status(state, profile, boot, enabled, control, validate, replaceProfile, version, pendingVersion, revision, pendingRevision,
+        return new Status(state, appManaged, profile, boot, enabled, control, validate, replaceProfile, version, pendingVersion, revision, pendingRevision,
             hotspot, hotspotEnabled, hotspotState, new RuntimeStatus(health, core, tun4, tun6, tun6Required, controller,
                 notificationRecovery, notificationEnabled, hotspotReason, hotspotSent, hotspotReceived, trafficSummary, protectionDegraded,
                 core ? coreSession : "", notificationRecovery && notificationHeartbeat, trafficSummary && appTraffic),
@@ -354,15 +366,15 @@ final class Module {
     }
 
     static String run(Command command, byte[] payload) throws Exception {
-        String script = "/data/adb/modules/minclash/control.sh";
+        String script = "$MODDIR/control.sh";
         String metadata = command == Command.STATUS || command == Command.STATUS_NOTIFICATION
-            ? "grep -E '^(version|revision)=' /data/adb/modules/minclash/module.prop 2>/dev/null; "
+            ? "grep -E '^(version|revision)=' $MODDIR/module.prop 2>/dev/null; "
                 + "if [ -f /data/adb/modules_update/minclash/module.prop ]; then "
                 + "sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "
                 + "/data/adb/modules_update/minclash/module.prop; fi; "
                 + "if [ ! -f " + script + " ]; then echo state=missing; exit 0; fi; "
             : "if [ ! -f " + script + " ]; then echo MINCLASH_NO_MODULE; exit 72; fi; ";
-        String action = metadata
+        String action = MODULE_DIR + metadata
             + "exec /system/bin/sh " + script + " " + command.argument;
         int timeout = switch (command) {
             case NOTIFICATION_HEARTBEAT -> 8;
@@ -409,12 +421,12 @@ final class Module {
         try {
             process = new ProcessBuilder("su", "-c", action).redirectErrorStream(true).start();
         } catch (IOException error) {
-            throw new IOException("找不到 su。请确认手机已通过 KernelSU / Magisk 获取 Root。", error);
+            throw new IOException("找不到 su。请在 Root 管理器中为 MinClash 开启 su 授权。SKRoot 需要支持 su -c。", error);
         }
         Future<byte[]> exchange = ROOT_IO.submit(() -> exchange(process, command, payload));
         try {
             if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-                throw new IOException("Root 命令超时。请检查 KernelSU / Magisk 授权或查看日志。");
+                throw new IOException("Root 命令超时。请检查 su 授权或查看日志。");
             }
             byte[] raw;
             try {
@@ -428,10 +440,10 @@ final class Module {
             if (process.exitValue() == 0) return raw;
             String result = new String(raw, StandardCharsets.UTF_8).trim();
             if (result.contains("MINCLASH_NO_MODULE")) {
-                throw new IOException("请到设置页安装内置模块，并重启手机。");
+                throw new IOException("请到设置页安装内置模块。SKRoot 可选择独立安装。");
             }
             if (result.contains("MINCLASH_NO_ROOT") || result.isEmpty()) {
-                throw new IOException("请在 KernelSU / Magisk 为 MinClash 授予超级用户权限。");
+                throw new IOException("请在 Root 管理器中为 MinClash 授予 su 权限。");
             }
             if (command == Command.IMPORT || command == Command.VALIDATE || command == Command.REPLACE_PROFILE) {
                 switch (result.substring(result.lastIndexOf('\n') + 1)) {

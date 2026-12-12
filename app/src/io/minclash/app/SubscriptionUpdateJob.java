@@ -103,7 +103,7 @@ public final class SubscriptionUpdateJob extends JobService {
             RoutingStore routing = new RoutingStore(this);
             SubscriptionCatalog.Entry current = new SubscriptionCatalog(preferences, routing).load().active();
             if (current == null) { finish(params, null, request); return; }
-            int generation = RoutingStore.generation();
+            int generation = RoutingStore.generation(this);
             if (retry != null && !retry.stillCurrent(current.address(), generation)) {
                 finish(params, "跳过，等待重试期间配置或当前订阅已变化", request);
                 return;
@@ -173,7 +173,7 @@ public final class SubscriptionUpdateJob extends JobService {
             downloaded.usage().cache(preferences, attempt.address());
             SubscriptionReminders.reconcile(this, catalog.load());
         }
-        if (latest == null || !attempt.stillCurrent(latest.address(), RoutingStore.generation())) {
+        if (latest == null || !attempt.stillCurrent(latest.address(), RoutingStore.generation(this))) {
             return new ApplyResult("跳过，下载期间配置或当前订阅已变化", false);
         }
         Module.Status status = Module.status();

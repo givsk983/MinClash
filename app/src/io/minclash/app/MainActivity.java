@@ -207,6 +207,7 @@ public final class MainActivity extends ThemedActivity {
     private LinearLayout aboutPage;
     private ImageView aboutLogo;
     private Button installButton;
+    private Button standaloneButton;
     private Button moduleNotesButton;
     private Button exportButton;
     private TextView moduleSummary;
@@ -463,7 +464,9 @@ public final class MainActivity extends ThemedActivity {
             if (updatingSwitch) return;
             mutate(checked ? "已开启开机自启。" : "已关闭开机自启。", () -> {
                 Module.run(checked ? Module.Command.BOOT_ON : Module.Command.BOOT_OFF, null);
-                return Module.status();
+                Module.Status bootStatus = Module.status();
+                NotificationRestoreReceiver.setStandaloneBoot(this, bootStatus.appManaged && bootStatus.boot);
+                return bootStatus;
             });
         });
         add(service, bootSwitch, 0);
@@ -488,7 +491,22 @@ public final class MainActivity extends ThemedActivity {
         notificationButton = button("开启通知栏控制", false);
         notificationButton.setOnClickListener(view -> toggleNotificationControl());
         add(notificationControls, notificationButton, 0);
-        add(notificationControls, label("显示连接与网速，点模式或节点名即可切换。", 13, MUTED, false), 10);
+        add(notificationControls, label("显示连接与网速。点模式可切换代理模式，点节点名可打开节点浮窗。", 13, MUTED, false), 10);
+        Switch groupPicker = new Switch(this);
+        groupPicker.setText("节点浮窗使用「代理组与节点」");
+        ui.styleSwitch(groupPicker);
+        NotificationPreference pickerPreference = NotificationPreference.groupPicker(getFilesDir());
+        try { groupPicker.setChecked(pickerPreference.enabled(false)); }
+        catch (IOException error) { groupPicker.post(() -> showMessage("无法读取节点浮窗设置。")); }
+        groupPicker.setOnCheckedChangeListener((button, checked) -> {
+            try { pickerPreference.setEnabled(checked); }
+            catch (IOException error) {
+                button.setChecked(!checked);
+                showMessage("无法保存节点浮窗设置，请重试。");
+            }
+        });
+        add(notificationControls, groupPicker, 10);
+        add(notificationControls, label("默认只修改当前应用的分流出口，需允许使用情况访问。开启后可切换代理组内的节点，影响使用该组的所有应用。", 12, MUTED, false), 2);
         LinearLayout notificationPosition = card(notificationPage, 14);
         add(notificationPosition, label("通知显示位置", 16, TEXT, true), 0);
         add(notificationPosition, label("默认以较高优先级静音常驻。亮屏时约每分钟刷新一次排序时间。切换模式或节点会及时显示，排列顺序由系统决定。", 13, MUTED, false), 8);
@@ -510,7 +528,7 @@ public final class MainActivity extends ThemedActivity {
             catch (android.content.ActivityNotFoundException error) { showMessage("此设备没有使用情况访问的设置入口。"); }
         });
         add(notificationPermissions, foregroundAppButton, 8);
-        add(notificationPermissions, label("悬浮窗用于切换模式与节点。使用情况访问用于显示当前应用及其实际出口。划掉后台后通知消失时，请检查自启动与省电策略。", 12, MUTED, false), 10);
+        add(notificationPermissions, label("悬浮窗用于切换模式与节点。使用情况访问用于识别当前应用、显示实际出口和修改应用分流。划掉后台后通知消失时，请检查自启动与省电策略。", 12, MUTED, false), 10);
 
         LinearLayout webRtc = card(webRtcPage, 0);
         webRtcSwitch = new Switch(this);
@@ -584,9 +602,15 @@ public final class MainActivity extends ThemedActivity {
         installButton = button("安装内置模块", true);
         installButton.setOnClickListener(view -> {
             if (status == null) execute("", Module::status);
-            else confirmInstall();
+            else confirmInstall(status.appManaged);
         });
         add(moduleCard, installButton, 14);
+        standaloneButton = button("SKRoot 独立安装", false);
+        standaloneButton.setOnClickListener(view -> {
+            if (status != null && status.appManaged) confirmStandaloneRemoval();
+            else confirmInstall(true);
+        });
+        add(moduleCard, standaloneButton, 10);
         exportButton = button("导出模块安装包", false);
         exportButton.setOnClickListener(view -> exportModule());
         add(moduleCard, exportButton, 10);
@@ -1452,18 +1476,33 @@ public final class MainActivity extends ThemedActivity {
         trackManagement(shown);
     }
 
-    private void confirmInstall() {
+    private void confirmStandaloneRemoval() {
+        AlertDialog shown = new AlertDialog.Builder(this).setTitle("移除 SKRoot 独立安装")
+            .setMessage("移除独立程序并关闭其开机自启，保留配置与订阅。请先停止 TUN 并关闭热点共享代理。")
+            .setNegativeButton("取消", null).setPositiveButton("移除", (dialog, which) ->
+                mutate("已移除独立安装。", () -> {
+                    BundledModule.removeStandalone(this);
+                    NotificationRestoreReceiver.setStandaloneBoot(this, false);
+                    return Module.status();
+                })).show();
+        BottomSheetHelper.styleAlert(shown);
+        trackManagement(shown);
+    }
+
+    private void confirmInstall(boolean standalone) {
         boolean replacePending = status != null && status.pendingUpdateAvailable(bundledModule.revision());
         boolean update = replacePending || status != null && status.updateAvailable(bundledModule.revision());
-        String installExplanation = replacePending
+        String installExplanation = standalone
+            ? "适用于已授权 su -c 的 SKRoot Lite、Pro 和 Skroot-Next。直接安装到 /data/adb/minclash/standalone，保留配置，无需重启。请先停止 TUN 并关闭热点共享代理。独立模式可在解锁后自启，不支持应用防泄漏。卸载 App 前请先在此移除独立安装。"
+            : replacePending
             ? "将待生效的 " + status.pendingVersion + " 更新为内置模块 " + bundledModule.version()
                 + "。安装完成后，重启一次即可启用新版。"
             : "通过 Root 管理器安装模块，保留已有配置。安装完成后，请手动重启手机使其生效。";
-        AlertDialog shown = new AlertDialog.Builder(this).setTitle(update ? "确认更新模块" : "确认安装模块")
+        AlertDialog shown = new AlertDialog.Builder(this).setTitle(standalone ? "SKRoot 独立安装" : update ? "确认更新模块" : "确认安装模块")
             .setMessage(installExplanation + "\n\n" + moduleReleaseNotes.message(bundledModule, status))
             .setNegativeButton("取消", null).setPositiveButton(update ? "更新" : "安装", (dialog, which) -> {
                 showMessage("正在安装内置模块，请稍候…");
-                mutate("模块安装完成，重启手机后生效。", () -> {
+                mutate(standalone ? "独立安装完成，可直接使用。" : "模块安装完成，重启手机后生效。", () -> {
                     Module.Status before = Module.status();
                     if (before.functionalRevision() > bundledModule.revision()) {
                         throw new IOException("检测到更新的模块，请刷新模块状态。");
@@ -1473,8 +1512,16 @@ public final class MainActivity extends ThemedActivity {
                         throw new IOException("待生效模块状态已变化，请刷新模块状态。");
                     }
                     if (bundledModule.rustOnly() && before.profile) Profile.checkRustOnlyTun(Module.readProfile());
-                    BundledModule.install(this);
+                    if (standalone && (before.active() || before.hotspotEnabled)) {
+                        throw new IOException("请先停止 TUN 并关闭热点共享代理。");
+                    }
+                    BundledModule.install(this, standalone);
                     Module.Status after = Module.status();
+                    if (standalone) {
+                        if (!after.appManaged || after.functionalRevision() != bundledModule.revision())
+                            throw new IOException("无法确认独立安装状态，请刷新后查看。");
+                        NotificationRestoreReceiver.setStandaloneBoot(this, after.boot);
+                    }
                     if (replacing && (after.pendingFunctionalRevision() != bundledModule.revision()
                         || !after.pendingVersion.equals(bundledModule.version()))) {
                         throw new IOException("暂未确认新版已暂存，请在 Root 管理器核对待生效版本后再重启。");
@@ -2026,7 +2073,7 @@ public final class MainActivity extends ThemedActivity {
             try { selections = Controller.groups().values(); }
             catch (Exception unavailable) { selections = null; }
         }
-        SubscriptionPreview changes = SubscriptionPreview.compare(entry, source, RoutingStore.generation(), adding,
+        SubscriptionPreview changes = SubscriptionPreview.compare(entry, source, RoutingStore.generation(this), adding,
             active, rules, selections);
         RoutingStore.State copyFrom = target == null && active != null && (!active.applications().isEmpty() || !active.rules().isEmpty())
             ? active : null;
@@ -2242,7 +2289,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void requireProfilePreviewCurrent(SubscriptionPreview preview) throws Exception {
         RoutingMutations.recoverPending(this);
-        if (preview.generation() != RoutingStore.generation()) throw new IOException("当前配置已变化，请重新预览。");
+        if (preview.generation() != RoutingStore.generation(this)) throw new IOException("当前配置已变化，请重新预览。");
         if (!canApplyProfile(Module.status())) throw new IOException("TUN 正在切换状态，请稍后重试。");
     }
 
@@ -3067,7 +3114,7 @@ public final class MainActivity extends ThemedActivity {
         dialog.getListView().setPadding(dp(12), dp(4), dp(12), dp(8));
         dialog.getListView().setClipToPadding(false);
         dialog.getListView().setOnItemClickListener((parent, view, index, id) -> {
-            if (adapter.configGeneration != RoutingStore.generation()) { adapter.refreshItems(); return; }
+            if (adapter.configGeneration != RoutingStore.generation(this)) { adapter.refreshItems(); return; }
             PolicyItem item = adapter.getItem(index);
             if (item != null && item.index() >= 0 && !busy) onPick.accept(dialog, item.index());
         });
@@ -3091,7 +3138,7 @@ public final class MainActivity extends ThemedActivity {
         private boolean sortByDelay;
         private boolean hideFailed;
         private boolean closed;
-        private final int configGeneration = RoutingStore.generation();
+        private final int configGeneration = RoutingStore.generation(MainActivity.this);
         private Button batchButton;
         private TextView progress;
         private final Runnable update = this::refreshItems;
@@ -3175,7 +3222,7 @@ public final class MainActivity extends ThemedActivity {
 
         private void refreshItems() {
             if (closed || isDestroyed()) return;
-            if (configGeneration != RoutingStore.generation()) {
+            if (configGeneration != RoutingStore.generation(MainActivity.this)) {
                 if (policyDialog != null) policyDialog.dismiss();
                 showMessage("配置已变化，请重新打开代理组。");
                 return;
@@ -3437,7 +3484,7 @@ public final class MainActivity extends ThemedActivity {
     private AppRouting.Screen cachedAppRouting(boolean allowRoot) {
         RoutingSnapshot snapshot = routingSnapshot;
         if (snapshot == null || snapshot.screen().allowRoot() != allowRoot
-            || snapshot.version() != RoutingStore.generation() || SystemClock.elapsedRealtime() - snapshot.time() >= 60000) return null;
+            || snapshot.version() != RoutingStore.generation(this) || SystemClock.elapsedRealtime() - snapshot.time() >= 60000) return null;
         return snapshot.screen();
     }
 
@@ -3461,8 +3508,9 @@ public final class MainActivity extends ThemedActivity {
         }));
         worker.execute(() -> {
             try {
+                int version = RoutingStore.generation(this);
                 AppRouting.Screen screen = routingLoader.load(this, allowRoot, current);
-                result.complete(new RoutingSnapshot(screen, epoch, RoutingStore.generation(), SystemClock.elapsedRealtime()));
+                result.complete(new RoutingSnapshot(screen, epoch, version, SystemClock.elapsedRealtime()));
             } catch (Exception error) {
                 result.completeExceptionally(error);
             }
@@ -3725,7 +3773,8 @@ public final class MainActivity extends ThemedActivity {
             manageCategories.setEnabled(false);
             mutate("", active, () -> {
                 java.time.Instant cutoff = java.time.Instant.now();
-                var method = new RoutingStore(this).saveAppRouting(scoped == null ? null : scoped.profile(), edits, recreateTun);
+                RoutingStore.SavedProfile expected = scoped == null ? new RoutingStore.SavedProfile(screen.state(), -1) : scoped.profile();
+                var method = new RoutingStore(this).saveAppRouting(expected, edits, recreateTun);
                 return new AppRoutingSaved(method, active, changed, cutoff);
             }, error -> {
                 // A successful commit must not become a failed save because a later list refresh failed.
@@ -4149,7 +4198,7 @@ public final class MainActivity extends ThemedActivity {
         RoutingStore.State state = new RoutingStore(this).load();
         List<String> targets = state.selectableRoutingTargets();
         targets.add("REJECT");
-        return new RulesScreen(state, RoutingStore.generation(), targets);
+        return new RulesScreen(state, RoutingStore.generation(this), targets);
     }
 
     private LinearLayout routingSwitcher(boolean applications, Runnable onSwitch) {
@@ -4341,11 +4390,11 @@ public final class MainActivity extends ThemedActivity {
     private void savePersonalRules(RulesScreen screen, List<PersonalRules.Rule> rules) {
         mutate("", true, () -> {
             RoutingMutations.recoverPending(this);
-            if (screen.generation() != RoutingStore.generation()) throw new IOException("配置已变化，请重新打开自定义分流。");
+            if (screen.generation() != RoutingStore.generation(this)) throw new IOException("配置已变化，请重新打开自定义分流。");
             RoutingStore store = new RoutingStore(this);
             RoutingStore.State latest = store.load();
             var method = store.apply(latest.withRules(rules));
-            return new PersonalRulesSaved(method, new RulesScreen(latest.withRules(rules), RoutingStore.generation(), screen.targets()));
+            return new PersonalRulesSaved(method, new RulesScreen(latest.withRules(rules), RoutingStore.generation(this), screen.targets()));
         });
     }
 
@@ -5021,7 +5070,8 @@ public final class MainActivity extends ThemedActivity {
         renderAbout();
         autoUpdateSummary.setText(SubscriptionUpdateJob.summary(this, appPreferences()));
         boolean newerInstalled = installed && status.functionalRevision() > bundledModule.revision();
-        moduleSummary.setText("内置模块 " + (bundledModule.valid() ? bundledModule.label() : "信息不可用")
+        boolean standalone = installed && status.appManaged;
+        moduleSummary.setText((standalone ? "SKRoot 独立模式 · 内置模块 " : "内置模块 ") + (bundledModule.valid() ? bundledModule.label() : "信息不可用")
             + (status == null ? "\n请授权 Root 并检测当前模块状态。"
             : pending ? "\n待生效模块 " + status.pendingVersion
                 + (pendingUpdate ? "。可先更新至 " + bundledModule.version() + "，再重启手机。" : "，重启手机后生效。")
@@ -5034,11 +5084,15 @@ public final class MainActivity extends ThemedActivity {
             : installed ? "重新安装模块" : "安装内置模块");
         installButton.setEnabled(!busy && !newerInstalled && (!pending || pendingUpdate) && bundledModule.valid());
         if (installButton.isActivated() != (!installed || moduleUpdate)) styleButton(installButton, !installed || moduleUpdate);
+        standaloneButton.setVisibility(status != null && !pending && (!installed || standalone) ? View.VISIBLE : View.GONE);
+        standaloneButton.setText(standalone ? "移除 SKRoot 独立安装" : "SKRoot 独立安装");
+        standaloneButton.setEnabled(!busy && (standalone || bundledModule.valid()));
         moduleNotesButton.setEnabled(bundledModule.valid());
         exportButton.setEnabled(!busy && bundledModule.valid());
         renderBackupButtons();
         autoUpdateSwitch.setEnabled(!busy);
         updatingSwitch = true;
+        bootSwitch.setText(standalone ? "开机解锁后自动启动" : "开机自动启动");
         bootSwitch.setChecked(installed && status.boot);
         bootSwitch.setEnabled(!busy && enabled);
         hotspotSwitch.setChecked(installed && status.hotspotEnabled);
@@ -5292,6 +5346,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void selectPage(int index) {
         int previous = selectedPage;
+        if (previous == 2 && index != 2) settingsNavigation.finishTyping();
         if (previous == 0 && index != 0) resetNetworkChecks();
         selectedPage = Math.max(0, Math.min(pages.length - 1, index));
         if (selectedPage == 3 && refreshButton == null) buildAbout(aboutPage);
@@ -5314,7 +5369,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void updateSettingsBack() {
         if (Build.VERSION.SDK_INT < 33) return;
-        boolean handle = selectedPage == 2 && settingsNavigation != null && settingsNavigation.inDetail();
+        boolean handle = selectedPage == 2 && settingsNavigation != null && settingsNavigation.handlesBack();
         if (handle == settingsBackRegistered) return;
         if (handle) {
             if (settingsBack == null) settingsBack = () -> settingsNavigation.back();

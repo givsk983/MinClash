@@ -5,12 +5,13 @@ import static io.minclash.app.AppUi.*;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -26,6 +27,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -33,9 +35,10 @@ import java.util.Locale;
 
 final class ProxyQuickControls extends Dialog {
     private record NodeRow(TextView name, ImageView check) {}
+    private record Outlet(String value, String label) {}
 
     private final Button[] modes = new Button[Controller.Mode.values().length];
-    private final List<String> options = new ArrayList<>();
+    private final List<Outlet> options = new ArrayList<>();
     private final AppUi ui;
     private Controller.Snapshot snapshot;
     private String selectedGroup;
@@ -48,12 +51,18 @@ final class ProxyQuickControls extends Dialog {
     private BaseAdapter adapter;
     private boolean busy;
     private final boolean modePanel;
+    private final ForegroundApp foreground;
+    private AppRouting.QuickRule rule;
+    private AppRouting.Choice pending;
+    private TextView appName;
+    private Button apply;
     private final Handler main = new Handler(Looper.getMainLooper());
     private AlertDialog groupPicker;
 
-    ProxyQuickControls(Context context, boolean modePanel) {
+    ProxyQuickControls(Context context, boolean modePanel, ForegroundApp foreground) {
         super(context, AppUi.quickTheme(context));
         this.modePanel = modePanel;
+        this.foreground = foreground;
         this.ui = new AppUi(context);
         getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
         setCanceledOnTouchOutside(true);
@@ -68,20 +77,32 @@ final class ProxyQuickControls extends Dialog {
 
         LinearLayout heading = new LinearLayout(getContext());
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = ui.title(modePanel ? "切换代理模式" : "切换代理节点", 18);
+        TextView title = ui.title(modePanel ? "切换代理模式" : foreground != null ? "当前应用分流" : "切换代理节点", 18);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         FrameLayout close = ui.iconButton(R.drawable.ic_close, "关闭", MUTED);
         close.setOnClickListener(view -> dismiss());
         heading.addView(close);
         add(panel, heading, 0, -2);
 
-        status = ui.label("正在读取代理状态…", 12, MUTED, false);
-        status.setMaxLines(2);
+        if (foreground != null) {
+            appName = ui.line(15, TEXT, true);
+            add(panel, appName, 4, -2);
+        }
+        status = ui.label("", 12, MUTED, false);
+        status.setMaxLines(3);
         status.setEllipsize(TextUtils.TruncateAt.END);
         add(panel, status, 4, -2);
 
         if (modePanel) addModeControls(panel);
-        else addNodeControls(panel);
+        else {
+            if (foreground == null) addGroupControls(panel);
+            addOutletList(panel);
+            if (foreground != null) {
+                apply = ui.primaryButton("保存并应用");
+                apply.setVisibility(View.GONE);
+                add(panel, apply, 10, -2);
+            }
+        }
 
         setContentView(panel);
         if (modePanel) {
@@ -89,7 +110,8 @@ final class ProxyQuickControls extends Dialog {
             getWindow().setLayout(dp(width), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         panel.requestFocus();
-        load(null);
+        if (foreground != null) loadAppRule();
+        else load(null);
     }
 
     private void addModeControls(LinearLayout panel) {
@@ -107,7 +129,7 @@ final class ProxyQuickControls extends Dialog {
         add(panel, modeRow, 14, -2);
     }
 
-    private void addNodeControls(LinearLayout panel) {
+    private void addGroupControls(LinearLayout panel) {
         LinearLayout groupRow = new LinearLayout(getContext());
         groupButton = control("选择代理组");
         groupButton.setOnClickListener(view -> chooseGroup());
@@ -121,8 +143,10 @@ final class ProxyQuickControls extends Dialog {
         autoParams.setMarginStart(dp(8));
         groupRow.addView(automatic, autoParams);
         add(panel, groupRow, 10, -2);
+    }
 
-        AppUi.SearchBar searchBar = ui.searchBar("搜索节点");
+    private void addOutletList(LinearLayout panel) {
+        AppUi.SearchBar searchBar = ui.searchBar(foreground == null ? "搜索节点" : "搜索分流出口");
         searchContainer = searchBar.container();
         search = searchBar.input();
         add(panel, searchContainer, 10, -2);
@@ -132,7 +156,7 @@ final class ProxyQuickControls extends Dialog {
         list.setDividerHeight(dp(6));
         adapter = new BaseAdapter() {
             @Override public int getCount() { return options.size(); }
-            @Override public String getItem(int position) { return options.get(position); }
+            @Override public Outlet getItem(int position) { return options.get(position); }
             @Override public long getItemId(int position) { return position; }
             @Override public boolean isEnabled(int position) { return !busy; }
             @Override public View getView(int position, View convertView, ViewGroup parent) {
@@ -154,10 +178,11 @@ final class ProxyQuickControls extends Dialog {
                     holder = new NodeRow(name, check);
                     row.setTag(holder);
                 }
-                String option = getItem(position);
+                Outlet option = getItem(position);
                 Controller.Group group = currentGroup();
-                boolean selected = group != null && option.equals(group.current());
-                holder.name().setText(Controller.outletLabel(option));
+                boolean selected = pending != null ? option.value().equals(pending.target())
+                    : group != null && option.value().equals(group.current());
+                holder.name().setText(option.label());
                 holder.name().setTextColor(selected ? MINT : TEXT);
                 holder.name().setTypeface(android.graphics.Typeface.create("sans-serif-medium",
                     selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL));
@@ -169,12 +194,24 @@ final class ProxyQuickControls extends Dialog {
         };
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, row, position, id) -> {
+            if (busy) return;
+            String option = options.get(position).value();
+            if (rule != null) {
+                pending = new AppRouting.Choice(option, false);
+                showAppSelection();
+                apply.setEnabled(!pending.equals(rule.current()));
+                adapter.notifyDataSetChanged();
+                return;
+            }
             Controller.Group group = currentGroup();
-            if (busy || group == null) return;
-            String option = options.get(position);
+            if (group == null) return;
             if (group.automatic() || !option.equals(group.current())) load(() -> Controller.select(group.name(), option));
         });
-        add(panel, list, 8, dp(Math.min(260, getContext().getResources().getConfiguration().screenHeightDp / 3)));
+        int height = Math.min(260, getContext().getResources().getConfiguration().screenHeightDp / 3);
+        // Let the list shrink before the save action when the keyboard is visible.
+        LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, dp(height), 1);
+        listParams.topMargin = dp(8);
+        panel.addView(list, listParams);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) { filterNodes(); }
@@ -185,6 +222,126 @@ final class ProxyQuickControls extends Dialog {
     @Override public void dismiss() {
         if (groupPicker != null) groupPicker.dismiss();
         super.dismiss();
+    }
+
+    private void loadAppRule() {
+        searchContainer.setVisibility(View.GONE);
+        list.setVisibility(View.GONE);
+        appName.setText("正在识别当前应用…");
+        status.setText("正在读取分流规则…");
+        Context context = getContext();
+        RoutingStore.WORKER.execute(() -> {
+            try {
+                ForegroundApp.App app = foreground.current();
+                if (app.packageName() == null && !ForegroundApp.allowed(context)) {
+                    main.post(this::showUsageAccess);
+                    return;
+                }
+                if (app.packageName() == null || app.packageName().equals(context.getPackageName())) {
+                    main.post(() -> {
+                        if (!isShowing()) return;
+                        appName.setText("未识别到可修改的应用");
+                        status.setText("请先打开目标应用，再从通知栏点击节点名。");
+                    });
+                    return;
+                }
+                main.post(() -> {
+                    if (!isShowing()) return;
+                    appName.setText(app.label());
+                    status.setText(app.packageName() + "\n正在读取分流规则…");
+                });
+                RoutingStore.State state = RoutingMutations.run(context, () -> {
+                    RoutingMutations.recoverPending(context);
+                    return new RoutingStore(context).load();
+                });
+                AppRouting.QuickRule loaded = AppRouting.QuickRule.open(app, state);
+                main.post(() -> showAppRule(loaded));
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (!isShowing()) return;
+                    appName.setText("无法打开应用分流");
+                    status.setText(error.getMessage() == null ? "读取失败，请重新打开浮窗。" : error.getMessage());
+                });
+            }
+        });
+    }
+
+    private void showUsageAccess() {
+        if (!isShowing()) return;
+        appName.setText("需要使用情况访问权限");
+        status.setText("请允许 MinClash 识别当前应用，授权后回到目标应用再点击节点名。");
+        apply.setText("前往授权");
+        apply.setVisibility(View.VISIBLE);
+        apply.setOnClickListener(view -> {
+            try {
+                getContext().startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                dismiss();
+            } catch (android.content.ActivityNotFoundException | SecurityException error) {
+                status.setText("请在系统设置中搜索「使用情况访问」，为 MinClash 开启权限。");
+            }
+        });
+    }
+
+    private void showAppRule(AppRouting.QuickRule loaded) {
+        if (!isShowing()) return;
+        rule = loaded;
+        pending = rule.current();
+        showAppSelection();
+        searchContainer.setVisibility(View.VISIBLE);
+        list.setVisibility(View.VISIBLE);
+        filterNodes();
+        list.setSelection(Math.max(0, rule.choices().indexOf(pending) - 1));
+        apply.setVisibility(View.VISIBLE);
+        apply.setEnabled(false);
+        apply.setOnClickListener(view -> saveAppRule());
+    }
+
+    private void showAppSelection() {
+        String prefix = pending.equals(rule.current()) ? "当前" : "已选";
+        status.setText(rule.app().packageName() + "\n规则模式下新连接生效\n" + prefix + " · " + pending.label());
+    }
+
+    private void saveAppRule() {
+        if (busy || pending.equals(rule.current())) return;
+        busy = true;
+        apply.setEnabled(false);
+        search.setEnabled(false);
+        list.setEnabled(false);
+        status.setText("正在保存并应用…");
+        Context context = getContext();
+        AppRouting.Choice choice = pending;
+        RoutingStore.WORKER.execute(() -> {
+            String message;
+            try {
+                message = switch (rule.save(context, choice)) {
+                    case SAVED -> "已保存，下次启动 TUN 时应用";
+                    case RESTARTED -> "已保存并重建 TUN，分流在规则模式下生效";
+                    default -> rule.app().label() + " 已保存为「" + choice.label() + "」，规则模式下新连接生效";
+                };
+            } catch (RoutingStore.SelectionRestoreFailure warning) {
+                message = warning.getMessage();
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (!isShowing()) {
+                        Toast.makeText(context.getApplicationContext(), "应用分流保存失败，请重新打开浮窗", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    busy = false;
+                    status.setText(error.getMessage() == null ? "保存失败，请重试。" : error.getMessage());
+                    search.setEnabled(true);
+                    list.setEnabled(true);
+                    apply.setEnabled(true);
+                });
+                return;
+            }
+            String feedback = message;
+            main.post(() -> {
+                if (isShowing()) dismiss();
+                Toast.makeText(context.getApplicationContext(), feedback, Toast.LENGTH_LONG).show();
+            });
+            ProxyNotificationService.connectionChanged(context);
+        });
     }
 
     private interface Change { void run() throws Exception; }
@@ -281,11 +438,18 @@ final class ProxyQuickControls extends Dialog {
     private void filterNodes() {
         options.clear();
         Controller.Group group = currentGroup();
-        if (group != null) {
-            String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        if (rule != null) {
+            for (AppRouting.Choice choice : rule.choices()) {
+                if (choice.label().toLowerCase(Locale.ROOT).contains(query)
+                    || choice.target().toLowerCase(Locale.ROOT).contains(query)) {
+                    options.add(new Outlet(choice.target(), choice.label()));
+                }
+            }
+        } else if (group != null) {
             for (String option : group.options()) {
                 if (option.toLowerCase(Locale.ROOT).contains(query) || Controller.outletLabel(option).contains(query)) {
-                    options.add(option);
+                    options.add(new Outlet(option, Controller.outletLabel(option)));
                 }
             }
         }

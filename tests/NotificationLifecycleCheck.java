@@ -12,6 +12,7 @@ public final class NotificationLifecycleCheck {
             NotificationPreference setting = new NotificationPreference(new File(args[1]));
             for (int i = 0; i < 100; i++) setting.setEnabled(i % 2 == 0);
             setting.setEnabled(false);
+            NotificationPreference.groupPicker(new File(args[1])).setEnabled(true);
             return;
         }
         durablePreference();
@@ -28,6 +29,8 @@ public final class NotificationLifecycleCheck {
         Process writer = null;
         try {
             NotificationPreference reader = new NotificationPreference(directory.toFile());
+            NotificationPreference groups = NotificationPreference.groupPicker(directory.toFile());
+            require(!groups.enabled(false), "default picker edits the current app");
             require(reader.enabled(true) && !reader.enabled(false), "upgrade preserves the legacy choice");
             reader.setEnabled(true);
             require(new NotificationPreference(directory.toFile()).enabled(false), "opt-in survives recreation");
@@ -52,6 +55,10 @@ public final class NotificationLifecycleCheck {
             }
             require(writer.waitFor(1, TimeUnit.SECONDS) && writer.exitValue() == 0, "independent writer completes");
             require(!reader.enabled(true), "disabled setting overrides a stale legacy opt-in across processes");
+            require(groups.enabled(false), "running notification process can see the original group picker choice");
+            groups.setEnabled(false);
+            require(!NotificationPreference.groupPicker(directory.toFile()).enabled(false) && !reader.enabled(true),
+                "restoring app routing does not enable notifications");
             Files.writeString(published, "broken");
             boolean invalid = false;
             try { reader.enabled(true); }
@@ -64,6 +71,7 @@ public final class NotificationLifecycleCheck {
             }
             Files.deleteIfExists(pending);
             Files.deleteIfExists(published);
+            Files.deleteIfExists(directory.resolve("notification-group-picker"));
             Files.delete(directory);
         }
     }

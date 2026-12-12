@@ -20,6 +20,11 @@ def run(options):
         "check.sh": root / "tests/rust-root-tun-check.sh",
         "protection-check.sh": root / "tests/rust-root-tun-protection.sh",
     }
+    if options.skroot:
+        if options.modes != ["no-go"]:
+            raise ValueError("SKRoot standalone testing requires no-go")
+        files["install.sh"] = root / "app/res/raw/skroot_install.sh"
+        files["standalone.sh"] = root / "tests/skroot-standalone.sh"
     checksums = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
     # A Rust --test harness also exits successfully with zero matching tests.
     # Require the Android CLI probes before touching the device.
@@ -33,7 +38,10 @@ def run(options):
         expected = {path.name for path in (root / "module").iterdir()}
         expected.update(("bin/meow", "bin/libc++_shared.so", "bin/socket-request", "bin/live-profile", "bin/protection",
                          "rust-trial.sh", "LICENSE-meow.txt"))
-        if "rust-only-test" in names:
+        if options.skroot:
+            expected.remove("MIHOMO-SOURCE.txt")
+            expected.update(("rust-default", "rust-standalone"))
+        elif "rust-only-test" in names:
             if any(mode not in {"no-go", "protection-no-go", "early-no-go", "warm-no-go"} for mode in options.modes):
                 raise ValueError("The Rust-only test module requires a mode without Go")
             expected.remove("MIHOMO-SOURCE.txt")
@@ -101,6 +109,13 @@ def run(options):
                 f'MINCLASH_TRIAL_CONTROL={trial}/module/control.sh MINCLASH_TRIAL_DATA={trial}/data '
                 f'MINCLASH_SOAK={options.soak_seconds} exec sh ../check.sh {mode}'
             )
+            if options.skroot:
+                isolated = (
+                    'set -eu; [ "$(readlink /proc/self/ns/mnt)" != "$1" ]; '
+                    'mount -o rprivate none /; mkdir adb; mount -o bind "$PWD/adb" /data/adb; '
+                    'mkdir /data/adb/minclash; mount -o bind "$PWD/data" /data/adb/minclash; '
+                    f'exec sh ../standalone.sh {checksums["module.zip"]}'
+                )
             privileged(f"mkdir {trial} && cd {trial} && "
                        "ln -s ../module module && ln -s ../meow meow && ln -s ../libc++_shared.so libc++_shared.so && "
                        "ln -s ../tun_probe tun_probe && ln -s ../rust_root_tun_dns rust_root_tun_dns && "
@@ -116,6 +131,7 @@ def run(options):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--skroot", action="store_true", help="Exercise the App installer with Android system tools only")
     parser.add_argument("--module", required=True, type=Path)
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--dns-probe", required=True, type=Path)

@@ -202,7 +202,9 @@ public final class ProtectionActivity extends ThemedActivity {
         }
         if (model.status.functionalRevision() < 9 || !model.status.protection) {
             LinearLayout card = ui.card(20);
-            note(card, "请先在「设置 → 内置模块」更新模块并重启手机，再使用此功能。暂不更新也可继续使用原有代理功能。", 0);
+            note(card, model.status.appManaged
+                ? "SKRoot 独立模式缺少开机早期防护服务，无法启用防泄漏。需要此功能时，请改用支持开机脚本的模块管理器。"
+                : "请先在「设置 → 内置模块」更新模块并重启手机，再使用此功能。暂不更新也可继续使用原有代理功能。", 0);
             action(card, "返回设置", false, false, this::finish, 12);
             ui.add(content, card, 14);
             return;

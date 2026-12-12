@@ -35,9 +35,22 @@ final class RoutingStore {
 
     // Serialize configuration changes across Activities and scheduled subscription updates.
     static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
-    private static volatile int generation;
+    private static final String ROUTING_FILE = "app-routing.json";
+    private static int generation;
+    private static long lastWrite;
 
-    static int generation() { return generation; }
+    // The notification process can commit an app rule while an Activity holds a cached
+    // list or a subscription preview. Include the shared file in the invalidation check.
+    static synchronized int generation(Context context) {
+        long modified = new File(context.getFilesDir(), ROUTING_FILE).lastModified();
+        if (modified != lastWrite) {
+            lastWrite = modified;
+            generation++;
+        }
+        return generation;
+    }
+
+    private static synchronized void changed() { generation++; }
 
     static final class SelectionRestoreFailure extends IOException {
         SelectionRestoreFailure(Exception cause) {
@@ -147,7 +160,7 @@ final class RoutingStore {
 
     RoutingStore(Context context) {
         this.context = context;
-        file = new AtomicFile(new File(context.getFilesDir(), "app-routing.json"));
+        file = new AtomicFile(new File(context.getFilesDir(), ROUTING_FILE));
         journal = new ProfileApplyJournal(context.getFilesDir());
     }
 
@@ -374,28 +387,36 @@ final class RoutingStore {
     ApplyMethod saveAppRouting(SavedProfile expected, Map<String, AppRouting.Choice> edits, boolean recreateTun) throws Exception {
         return RoutingMutations.run(context, () -> {
             RoutingMutations.recoverPending(context);
-            JSONObject saved = expected == null ? null : readObject();
-            SavedProfile latest = expected == null ? new SavedProfile(load(), -1) : requireSameProfile(saved, expected);
-            State state = latest.state();
-            Map<String, String> rules = new TreeMap<>(state.applications());
-            Set<String> bypassed = new TreeSet<>(state.bypassedApps());
-            for (var edit : edits.entrySet()) {
-                String name = edit.getKey();
-                AppRouting.Choice choice = edit.getValue();
-                if (Profile.PRIVATE_OUTLET.equals(choice.target()) && !state.selectableRoutingTargets().contains(choice.target())) {
-                    throw new IOException("私人出口当前不可选，请重新打开应用分流。");
-                }
-                rules.remove(name);
-                bypassed.remove(name);
-                if (choice.bypassed()) bypassed.add(name);
-                else if (!choice.target().isEmpty()) rules.put(name, choice.target());
-            }
-            State changed = state.withApplications(rules).withBypassedApps(bypassed);
+            JSONObject saved = readObject();
+            SavedProfile latest = requireSameProfile(saved, expected);
+            State changed = mergeAppEdits(expected, latest.state(), edits);
             if (latest.active()) return apply(changed, recreateTun);
             checkExperimentalAccess(changed);
             render(changed);
             return saveInactive(saved, latest, changed);
         });
+    }
+
+    static State mergeAppEdits(SavedProfile expected, State state, Map<String, AppRouting.Choice> edits) throws IOException {
+        Map<String, String> rules = new TreeMap<>(state.applications());
+        Set<String> bypassed = new TreeSet<>(state.bypassedApps());
+        for (var edit : edits.entrySet()) {
+            String name = edit.getKey();
+            AppRouting.Choice choice = edit.getValue();
+            // A foreground overlay can edit the active profile while another editor is open.
+            if (expected.active() && (!Objects.equals(expected.state().applications().get(name), state.applications().get(name))
+                || expected.state().bypassedApps().contains(name) != state.bypassedApps().contains(name))) {
+                throw new IOException("该应用的分流已变化，请重新打开后再编辑。");
+            }
+            if (Profile.PRIVATE_OUTLET.equals(choice.target()) && !state.selectableRoutingTargets().contains(choice.target())) {
+                throw new IOException("私人出口当前不可选，请重新打开应用分流。");
+            }
+            rules.remove(name);
+            bypassed.remove(name);
+            if (choice.bypassed()) bypassed.add(name);
+            else if (!choice.target().isEmpty()) rules.put(name, choice.target());
+        }
+        return state.withApplications(rules).withBypassedApps(bypassed);
     }
 
     List<LocalProfile> localProfileEntries() throws Exception {
@@ -694,7 +715,7 @@ final class RoutingStore {
             if (pending == null) return false;
             if (resolution(pending) != ProfileApplyJournal.Resolution.CONFLICT) return recoverPending();
             journal.clear();
-            generation++;
+            changed();
             return true;
         });
     }
@@ -715,7 +736,7 @@ final class RoutingStore {
         if (bytes == null) {
             file.delete();
             if (snapshot() != null) throw new IOException("无法还原空的应用分流设置。");
-            generation++;
+            changed();
             return;
         }
         if (bytes.length > BackupArchive.MAX_BYTES) throw new IOException("应用分流设置过大。");
@@ -729,7 +750,7 @@ final class RoutingStore {
         }
         file.finishWrite(output);
         if (!Arrays.equals(bytes, snapshot())) throw new IOException("应用分流设置未成功写入。");
-        generation++;
+        changed();
     }
 
     enum ApplyMethod { UNCHANGED, SAVED, RELOADED, RESTARTED }

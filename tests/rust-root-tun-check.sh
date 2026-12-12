@@ -29,7 +29,8 @@ socket=$PWD/control.sock
 log=$PWD/core.log
 if [ -n "$control" ]; then
     host_data=$(sed -n 's/^DATA=//p' "$control")
-    [ "$trial_data" = "$PWD/data" ] && [ "$host_data" = "$trial_data" ] || exit 2
+    [ "$trial_data" = "$PWD/data" ] || [ "$trial_data" = /data/adb/minclash ] || exit 2
+    [ "$host_data" = "$trial_data" ] || exit 2
     [ "$(cat /data/adb/minclash/.trial-isolation)" = "$PWD" ] || exit 2
     iface=minclash0
     socket=$trial_data/control.sock
@@ -85,7 +86,7 @@ cleanup() {
     if [ -n "$control" ]; then sh "$control" stop || :; fi
     for family in -4 -6; do
         ip "$family" rule del pref 8801 iif lo lookup 20882 2>/dev/null || :
-        ip "$family" rule del pref 8800 fwmark 0x20000000/0x20000000 goto 8810 2>/dev/null || :
+        ip "$family" rule del pref 8800 fwmark 0x1000000/0x1000000 goto 8810 2>/dev/null || :
         ip "$family" rule del pref 8810 nop 2>/dev/null || :
     done
     for pid in "${client_pid:-}" "$core" "$proxy" "$http" "$responder" "$dns_peer" "$dns_loop" "$peer"; do
@@ -187,7 +188,7 @@ EOF
     if [ "$no_go" = 1 ]; then
         module=${control%/*}
         legacy_digest=
-        if [ -f "$module/rust-only-test" ]; then
+        if [ -f "$module/rust-only-test" ] || [ -f "$module/rust-standalone" ]; then
             [ ! -e "$module/bin/mihomo" ] && [ ! -e "$module/LICENSE-mihomo.txt" ] || exit 1
             echo 'PASS: isolated Rust-only archive contains no Go core'
         else
@@ -216,7 +217,12 @@ EOF
             echo 'PASS: Rust recognizes and removes Go-created protection rules and policy records'
         fi
         status=$(sh "$control" status)
-        printf '%s\n' "$status" | grep -qx 'protection=1'
+        if [ -f "$module/.app-managed" ]; then
+            printf '%s\n' "$status" | grep -qx 'app_managed=1'
+            if printf '%s\n' "$status" | grep -qx 'protection=1'; then exit 1; fi
+        else
+            printf '%s\n' "$status" | grep -qx 'protection=1'
+        fi
         # Never change real Android tethering offload settings from a namespace.
         revision=$(sed -n 's/^revision=//p' "$module/module.prop")
         if [ "$revision" -lt 34 ]; then
@@ -302,7 +308,7 @@ if [ -z "$control" ]; then
     for family in -4 -6; do
         ip "$family" route add default dev "$iface" table 20882
         ip "$family" rule add pref 8810 nop
-        ip "$family" rule add pref 8800 fwmark 0x20000000/0x20000000 goto 8810
+        ip "$family" rule add pref 8800 fwmark 0x1000000/0x1000000 goto 8810
         ip "$family" rule add pref 8801 iif lo lookup 20882
     done
 else
@@ -340,8 +346,11 @@ while ! grep -q 'peer ready' peer.log; do
 done
 for dest in 192.0.2.77 2001:db8:ffff::77; do
     ip route get "$dest" | grep -q "dev $iface "
-    ip route get "$dest" mark 0x20000000 | grep -q 'dev patha '
+    ip route get "$dest" mark 0x1000000 | grep -q 'dev patha '
 done
+# Reproduce Xiaomi tc_wmm clearing Wi-Fi priority bits and triggering route
+# re-evaluation. This script requires a fresh network namespace above.
+iptables -t mangle -A OUTPUT -o patha -j MARK --set-xmark 0/0x60000000
 ./tun_probe baseline || { cat "$log"; exit 1; }
 ./rust_root_tun_dns || { cat "$log"; exit 1; }
 if [ "$mode" = no-go ]; then
@@ -351,6 +360,16 @@ if [ "$mode" = no-go ]; then
     ./tun_probe switch || { cat "$log"; exit 1; }
     ./rust_root_tun_dns || { cat "$log"; exit 1; }
     echo 'PASS: dual-stack new and established traffic plus DNS survive the switch without Go'
+    if [ -f "$module/.app-managed" ]; then
+        { cat app-profile.yaml; printf '\n# Standalone reload\n'; } > standalone.yaml
+        bytes=$(wc -c < standalone.yaml | awk '{print $1}')
+        current=$(sha256sum "$trial_data/config.yaml" | awk '{print $1}')
+        { printf '%s\n%s\n%s\n' "$bytes" "$bytes" "$current"; cat standalone.yaml standalone.yaml; } |
+            "$module/bin/live-profile" "$module" "$trial_data" /system/bin/toybox
+        cmp standalone.yaml "$trial_data/config.yaml"
+        sh "$control" status | grep -qx state=running
+        echo 'PASS: standalone live reload kept TUN running'
+    fi
     { cat app-profile.yaml; printf '\n# Replaced without Go\n'; } > replacement.yaml
     {
         wc -c < replacement.yaml | awk '{print $1}'

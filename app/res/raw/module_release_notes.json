@@ -1,5 +1,13 @@
 [
   {
+    "revision": 36,
+    "version": "1.2.5",
+    "changes": [
+      "修复部分小米设备连接 Wi-Fi 后，系统清除 Rust 出站标记导致流量循环、连接数耗尽的问题。",
+      "增加 SKRoot 独立模式，可通过已授权的 su 和 Android 系统工具运行，无需管理器提供 BusyBox。"
+    ]
+  },
+  {
     "revision": 35,
     "version": "1.2.4",
     "changes": [

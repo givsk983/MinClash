@@ -45,7 +45,7 @@ rust_trial_routes() {
         printf '%s\n' "$rules" | grep -q "^$LAST_RULE:" ||
             "$IP" "$family" rule add pref "$LAST_RULE" nop || return 1
         printf '%s\n' "$rules" | grep -q "^$FIRST_RULE:" ||
-            "$IP" "$family" rule add pref "$FIRST_RULE" fwmark 0x20000000/0x20000000 goto "$LAST_RULE" || return 1
+            "$IP" "$family" rule add pref "$FIRST_RULE" fwmark 0x1000000/0x1000000 goto "$LAST_RULE" || return 1
         printf '%s\n' "$rules" | grep -q "^$((FIRST_RULE + 1)):" ||
             "$IP" "$family" rule add pref "$((FIRST_RULE + 1))" iif lo lookup "$TABLE" || return 1
         if ! "$IP" "$family" route show table "$TABLE" 2>/dev/null | grep -Eq "^default dev $IFACE( |$)"; then

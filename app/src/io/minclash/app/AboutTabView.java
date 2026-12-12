@@ -65,7 +65,7 @@ final class AboutTabView {
         midSpec.setMarginStart(ui.dp(6));
         specs.addView(ui.pill("ARM64 · API 28+", AppUi.MUTED, AppUi.SURFACE_ALT), midSpec);
         ui.add(identity, specs, 14);
-        ui.add(identity, ui.label("支持 KernelSU、APatch 和 Magisk", 12, AppUi.MUTED, false), 8);
+        ui.add(identity, ui.label("KernelSU、APatch、Magisk 与 SKRoot 独立模式", 12, AppUi.MUTED, false), 8);
         ui.add(page, identity, 18);
 
         // App Update Card

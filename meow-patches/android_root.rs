@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use super::TunListenerConfig;
 
-const BYPASS_MARK: libc::c_int = 0x20000000;
+// Xiaomi tc_wmm clears 0x60000000 on Wi-Fi and forces a second route lookup.
+// Keep this bit in sync with rust_trial_routes in module-trial.sh.
+const BYPASS_MARK: libc::c_int = 0x1000000;
 const FLAGS: libc::c_short = (libc::IFF_TUN | libc::IFF_NO_PI | libc::IFF_TUN_EXCL) as libc::c_short;
 
 struct RootSocketProtector;

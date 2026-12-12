@@ -5,7 +5,7 @@ IP=/system/bin/ip
 MODDIR=${0%/*}
 case "$0" in */*) MODDIR=${0%/*} ;; *) MODDIR=. ;; esac
 . "$MODDIR/root-env.sh" || exit 1
-if [ "${MINCLASH_BUSYBOX_SHELL:-}" != 1 ]; then
+if [ "$BB" != /system/bin/toybox ] && [ "${MINCLASH_BUSYBOX_SHELL:-}" != 1 ]; then
     export MINCLASH_BUSYBOX_SHELL=1
     exec "$BB" sh "$0" "$@"
 fi
@@ -573,7 +573,11 @@ start() {
     [ "$backend" != go ] || [ -x "$CORE" ] || fail 'The Root module is missing its Go Mihomo binary.'
     rm -f "$DATA/protection-degraded"
     write_state starting || fail 'Cannot write MinClash state.'
-    "$BB" nohup "$BB" sh "$MODDIR/control.sh" run "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
+    if [ "$BB" = /system/bin/toybox ]; then
+        /system/bin/nohup /system/bin/sh "$MODDIR/control.sh" run "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
+    else
+        "$BB" nohup "$BB" sh "$MODDIR/control.sh" run "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
+    fi
     local count=0
     until read_pid daemon >/dev/null; do
         [ "$count" -lt 20 ] || fail 'Could not start the supervisor. Check logs.'
@@ -752,7 +756,10 @@ case "${1:-}" in
             echo controller_ready=1
         fi
         if [ -s "$PROFILE" ]; then echo profile=1; else echo profile=0; fi
-        if [ -e "$DATA/boot-off" ]; then echo boot=0; else echo boot=1; fi
+        if [ -f "$MODDIR/.app-managed" ]; then
+            echo app_managed=1
+            if [ -f "$MODDIR/.boot-on" ]; then echo boot=1; else echo boot=0; fi
+        elif [ -e "$DATA/boot-off" ]; then echo boot=0; else echo boot=1; fi
         if enabled; then echo enabled=1; else echo enabled=0; fi
         if [ -x "$SOCKET_REQUEST" ]; then echo control=1; fi
         echo hotspot=1
@@ -768,7 +775,7 @@ case "${1:-}" in
         if [ -f "$DATA/notification-on" ]; then echo notification_enabled=1; fi
         echo validate=1
         echo replace_profile=1
-        if protection_available; then echo protection=1; fi
+        if [ ! -f "$MODDIR/.app-managed" ] && protection_available; then echo protection=1; fi
         if [ -f "$DATA/protection-owned" ]; then
             if [ ! -f "$DATA/protection-degraded" ] && protection_command status >/dev/null 2>&1; then
                 echo protection_armed=1
@@ -835,7 +842,9 @@ case "${1:-}" in
                 exit 1
             fi
         fi ;;
-    protection-set) set_protection set ;;
+    protection-set)
+        [ ! -f "$MODDIR/.app-managed" ] || fail '独立模式没有开机早期防护服务，无法启用防泄漏。'
+        set_protection set ;;
     protection-off) set_protection off ;;
     boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
     start) start ;;
@@ -851,8 +860,10 @@ case "${1:-}" in
         fi
         rm -f "$PROFILE" ;;
     mode-rule|mode-global|mode-direct) set_mode "${1#mode-}" ;;
-    boot-on) rm -f "$DATA/boot-off" ;;
-    boot-off) : > "$DATA/boot-off" ;;
+    boot-on)
+        if [ -f "$MODDIR/.app-managed" ]; then : > "$MODDIR/.boot-on"; else rm -f "$DATA/boot-off"; fi ;;
+    boot-off)
+        if [ -f "$MODDIR/.app-managed" ]; then rm -f "$MODDIR/.boot-on"; else : > "$DATA/boot-off"; fi ;;
     hotspot-on)
         protection_command check-hotspot &&
             { with_hotspot_lock 20 set_hotspot on || fail 'Hotspot proxy is busy. Try again.'; } ;;

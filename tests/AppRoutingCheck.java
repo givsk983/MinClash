@@ -61,6 +61,7 @@ public final class AppRoutingCheck {
         require(parsed.get("find-process-mode").equals("always"), "process matching enabled despite imported off");
         require(((List<?>) parse(base).get("rules")).size() == 3, "saved source stays independent");
         require(Profile.routingTargets(base).equals(List.of("DIRECT", "US", "OpenAI")), "targets from source groups");
+        checkQuickRule(base, personal);
 
         byte[] refreshed = Profile.withAppRules(bytes(SOURCE.replace("MATCH,OpenAI", "MATCH,US")), personal);
         List<?> refreshedRules = (List<?>) parse(refreshed).get("rules");
@@ -368,6 +369,33 @@ public final class AppRoutingCheck {
         rejectAlias(cyclic, "PROXIES", "Main");
         rejectAlias(cyclic, "PROXIES", "DirectOnly");
         return result;
+    }
+
+    private static void checkQuickRule(byte[] base, Map<String, String> personal) throws Exception {
+        String pkg = "com.anthropic.claude";
+        ForegroundApp.App app = new ForegroundApp.App(pkg, "Claude");
+        RoutingStore.State state = new RoutingStore.State(base, personal, "subscription");
+        RoutingStore.SavedProfile active = new RoutingStore.SavedProfile(state, -1);
+        AppRouting.QuickRule rule = AppRouting.QuickRule.open(app, state);
+        require(rule.choices().equals(AppRouting.choices(Profile.routingTargets(base), false))
+            && rule.current().target().equals("US"), "overlay uses the active app's choices and saved group");
+        var change = rule.edit(new AppRouting.Choice("OpenAI", false));
+        RoutingStore.State concurrent = state.withApplications(Map.of(pkg, "US", "com.example.other", "DIRECT"));
+        RoutingStore.State result = RoutingStore.mergeAppEdits(active, concurrent, change);
+        require(result.applications().equals(Map.of(pkg, "OpenAI", "com.example.other", "DIRECT")),
+            "only the pinned app changes, retaining other concurrent edits");
+        require(RoutingStore.mergeAppEdits(active, state, rule.edit(new AppRouting.Choice("", false)))
+            .applications().equals(Map.of("com.ss.android.ugc.aweme", "DIRECT")), "follow removes only this override");
+        require(RoutingStore.mergeAppEdits(active, state, rule.edit(new AppRouting.Choice("DIRECT", false)))
+            .applications().get(pkg).equals("DIRECT"), "direct is an explicit app rule");
+        try {
+            RoutingStore.mergeAppEdits(active, result, rule.edit(new AppRouting.Choice("", false)));
+            throw new AssertionError("stale overlay replaced a newer choice");
+        } catch (IOException expected) { }
+        try {
+            AppRouting.QuickRule.open(app, state.withApplications(Map.of()).withBypassedApps(Set.of(pkg)));
+            throw new AssertionError("overlay may not silently remove a TUN bypass");
+        } catch (IOException expected) { }
     }
 
     private static void rejectAlias(byte[] source, String alias, String target) throws Exception {
