@@ -254,6 +254,30 @@ launch 3'
         echo 'Unresponsive local API did not rebuild the core while the TUN routes remained ready.'
         exit 1
     }
+
+    # A live Rust process with no ready TUN falls back once the startup deadline expires.
+    : > "$events"
+    state= clock=0 launches=0
+    MODDIR=$DATA CORE=$DATA/mock-go MINCLASH_TCP_KEEPALIVE=off
+    printf '#!%s\nexit 0\n' "$(command -v sh)" > "$CORE"
+    cp "$CORE" "$MODDIR/rust-trial.sh"
+    chmod 700 "$CORE" "$MODDIR/rust-trial.sh"
+    rust_trial_allowed() { :; }
+    rust_refresh_profile() { :; }
+    rust_trial_routes() { return 1; }
+    enabled() { [ "$launches" -lt 2 ]; }
+    read_pid() { [ "$1" = core ] && [ "$launches" = 1 ]; }
+    save_pid() {
+        if [ "$1" = daemon ]; then
+            printf 'backend %s %s\n' "$3" "$clock" >> "$events"
+        else
+            launches=$((launches + 1))
+        fi
+    }
+    supervisor_sleep() { [ "$clock" -lt 45 ] || fail 'Rust startup exceeded its deadline.'; sleep "$1"; }
+    wait_retry_uplink() { fail 'Go fallback entered retry backoff.'; }
+    run_supervisor manual rust-auto
+    [ "$(grep '^backend ' "$events")" = "$(printf 'backend rust 0\nbackend go 45')" ]
 )
 
 notification_user() { printf '0\n'; }
@@ -288,4 +312,4 @@ printf 'running\n' > "$DATA/state"
 printf 'old-boot 99999\n' > "$DATA/notification-heartbeat"
 sync_notification
 [ "$(wc -l < "$DATA/launches")" -eq 3 ]
-echo 'PASS: in-place handoffs, route recovery, network-aware crash backoff, offline recovery and notification leases.'
+echo 'PASS: in-place handoffs, route recovery, network-aware crash backoff, Rust startup fallback, offline recovery and notification leases.'

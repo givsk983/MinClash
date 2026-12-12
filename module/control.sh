@@ -28,6 +28,7 @@ LIMIT=2097152
 . "$MODDIR/keepalive.sh" || exit 1
 . "$MODDIR/protection.sh" || exit 1
 . "$MODDIR/webrtc.sh" || exit 1
+if [ -f "$MODDIR/rust-trial.sh" ]; then . "$MODDIR/rust-trial.sh" || exit 1; fi
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
@@ -62,23 +63,24 @@ process_stamp() {
 save_pid() {
     local stamp
     stamp=$(process_stamp "$2") || return 1
-    printf '%s %s %s\n' "$2" "$stamp" "$BOOT_ID" > "$DATA/$1.pid.new" &&
+    printf '%s %s %s%s\n' "$2" "$stamp" "$BOOT_ID" "${3:+ $3}" > "$DATA/$1.pid.new" &&
         mv -f "$DATA/$1.pid.new" "$DATA/$1.pid"
 }
 
 read_pid() {
-    local pid stamp boot
+    local pid stamp boot backend
     [ -f "$DATA/$1.pid" ] || return 1
-    read -r pid stamp boot < "$DATA/$1.pid" || return 1
+    read -r pid stamp boot backend 2>/dev/null < "$DATA/$1.pid" || return 1
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
+    case "$backend" in ''|go|rust) ;; *) return 1 ;; esac
     [ "$boot" = "$BOOT_ID" ] || return 1
     [ "$(process_stamp "$pid")" = "$stamp" ] || return 1
-    if [ "${2:-}" = session ]; then
-        printf '%s:%s:%s\n' "$boot" "$pid" "$stamp"
-    else
-        printf '%s\n' "$pid"
-    fi
+    case "${2:-}" in
+        session) printf '%s:%s:%s\n' "$boot" "$pid" "$stamp" ;;
+        backend) printf '%s\n' "${backend:-go}" ;;
+        *) printf '%s\n' "$pid" ;;
+    esac
     # BusyBox ash can retain a stale failure status on the first standalone printf.
     return 0
 }
@@ -379,13 +381,20 @@ trim_log() {
 
 run_supervisor() {
     local uplink= delay=3
-    local child startup_deadline age was_ready mode_restored failure mode
-    local ready_uplink current_uplink route_failed rebuild_now policy_stamp
+    local child startup_deadline startup_failed age was_ready mode_restored failure mode
+    local ready_uplink current_uplink route_failed rebuild_now policy_stamp policy_applied
+    local backend=${2:-go} startup_fallback=0
+    case "$backend" in
+        rust-auto) backend=rust; startup_fallback=1 ;;
+        go|rust) ;;
+        *) return 1 ;;
+    esac
     exec 8>"$DATA/daemon.lock"
     lock_fd 8 || exit 0
+    if [ "$backend" = rust ]; then rust_trial_allowed || exit 1; fi
     trap 'exec 6>&-; if stop_core && clean_routes; then write_state stopped; else write_state orphaned; fi; rm -f "$DATA/daemon.pid"' EXIT
     trap 'exit 0' TERM INT
-    save_pid daemon "$$" || fail 'Could not record supervisor PID.'
+    save_pid daemon "$$" "$backend" || fail 'Could not record supervisor PID.'
 
     # Recover an orphaned core after an abrupt supervisor exit.
     stop_core && clean_routes || fail 'Could not recover the previous core.'
@@ -394,10 +403,11 @@ run_supervisor() {
         wait_boot_uplink || return 0
     fi
     while enabled; do
+        if [ "$backend" = rust ]; then rust_trial_allowed || break; fi
         rebuild_now=0
         write_state starting
         uplink=$(uplink_snapshot)
-        if check_routes; then
+        if check_routes && { [ "$backend" = go ] || rust_refresh_profile; }; then
             printf '%s\n' "$BOOT_ID" > "$DATA/routes-owned" || fail 'Cannot record routing ownership.'
             prepare_tether_dns && prepare_forwarding || fail 'Could not preserve Android tethering routes and DNS.'
             prepare_keepalive || fail 'Cannot save TCP keepalive state.'
@@ -407,14 +417,21 @@ run_supervisor() {
             else
                 policy_stamp=absent
             fi
-            SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
-                "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
+            if [ "$backend" = rust ]; then
+                MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
+                    "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
+            else
+                SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
+                    "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
+            fi
             child=$!
+            startup_failed=0
             if save_pid core "$child"; then
                 startup_deadline=$(($(runtime_now) + 45))
                 age=0
                 was_ready=0
                 mode_restored=0
+                policy_applied=0
                 ready_uplink=
                 while enabled && read_pid core >/dev/null; do
                     # Mihomo handles uplink changes in place. Rebuild only if routing
@@ -422,7 +439,12 @@ run_supervisor() {
                     uplink=$(uplink_snapshot)
                     failure=
                     route_failed=0
-                    if ! tun_ready_for_uplink "$uplink"; then
+                    if [ "$backend" = rust ] && ! rust_trial_allowed; then
+                        break
+                    elif [ "$backend" = rust ] && ! rust_trial_routes "$uplink"; then
+                        failure='Rust TUN routes are unavailable'
+                        route_failed=1
+                    elif ! tun_ready_for_uplink "$uplink"; then
                         failure='required TUN routing is unavailable'
                         route_failed=1
                     elif ! controller_probe; then
@@ -438,14 +460,17 @@ run_supervisor() {
                         [ -n "$failure" ] || mode_restored=1
                     fi
                     if [ -z "$failure" ]; then
-                        if [ ! -f "$DATA/protection-core" ]; then
+                        if [ "$policy_applied" = 0 ]; then
                             if command -v profile_stamp >/dev/null 2>&1 &&
                                [ "$(profile_stamp "$DATA/protection.json" 2>/dev/null || printf error)" != "$policy_stamp" ]; then
                                 log 'Rebuilding the connection because the protection policy changed during startup.'
                                 rebuild_now=1
                                 break
                             fi
-                            protection_command mark || break
+                            if [ "$backend" = go ] || protection_has_state; then
+                                protection_command mark || break
+                            fi
+                            policy_applied=1
                         fi
                         : > "$DATA/controller-ready"
                         if [ -z "$uplink" ]; then
@@ -459,6 +484,7 @@ run_supervisor() {
                         delay=3
                         age=0
                         was_ready=1
+                        startup_fallback=0
                     else
                         # Confirm missing local routes quickly on a changed uplink.
                         if [ "$route_failed" = 1 ] && [ -n "$ready_uplink" ] &&
@@ -482,19 +508,29 @@ run_supervisor() {
                         fi
                         if [ "$was_ready" = 0 ] && [ "$(runtime_now)" -ge "$startup_deadline" ]; then
                             log "Connection did not become ready within 45 seconds because $failure."
+                            startup_failed=1
                             break
                         fi
                     fi
                     trim_log
                     if [ "$was_ready" = 0 ]; then supervisor_sleep 1; else supervisor_sleep 3; fi
                 done
+                if [ "$was_ready" = 0 ] && ! read_pid core >/dev/null; then startup_failed=1; fi
             else
                 kill -TERM "$child" 2>/dev/null || :
                 wait "$child" 2>/dev/null || :
+                startup_failed=1
             fi
             stop_core && clean_routes || fail 'Could not stop the previous core.'
             wait "$child" 2>/dev/null || :
             [ "$rebuild_now" = 0 ] || continue
+            if [ "$startup_fallback" = 1 ] && [ "$startup_failed" = 1 ] && enabled && [ -x "$CORE" ]; then
+                log 'Rust did not become ready. Starting Go Mihomo for this session.'
+                backend=go
+                startup_fallback=0
+                save_pid daemon "$$" "$backend" || fail 'Could not record supervisor backend.'
+                continue
+            fi
         fi
         enabled || break
         write_state retrying
@@ -511,18 +547,33 @@ run_supervisor() {
 }
 
 start() {
+    local requested=${3:-auto} backend=go
     enabled || fail 'Enable the MinClash module in Magisk first.'
     [ -s "$PROFILE" ] || fail 'Import a Mihomo YAML profile first.'
-    [ -x "$CORE" ] || fail 'The Magisk module is missing its Mihomo binary.'
     [ -c /dev/tun ] || [ -c /dev/net/tun ] || fail 'The Android kernel did not expose a TUN device.'
     [ -x "$IP" ] || fail 'The Android ip command is unavailable.'
-    read_pid daemon >/dev/null && return 0
+    if [ "$requested" != auto ] && { read_pid daemon >/dev/null || read_pid core >/dev/null; }; then
+        fail 'Stop TUN before choosing a core explicitly.'
+    elif read_pid daemon >/dev/null; then
+        return 0
+    fi
     if [ "${2:-}" != prepared ]; then
         protection_command hold && protection_command activate || fail '无法建立完整防泄漏保护；TUN 未启动。请检查保护设置。'
     fi
+    if [ "$requested" = rust ] || { [ "$requested" = auto ] && [ -f "$MODDIR/rust-default" ]; }; then
+        if rust_trial_allowed && rust_prepare_profile; then
+            backend=rust
+            if [ "$requested" = auto ]; then backend=rust-auto; fi
+        elif [ "$requested" = rust ] || [ ! -x "$CORE" ]; then
+            fail 'Rust could not start with the current profile or module settings. Check module logs.'
+        else
+            log 'Using Go Mihomo for the current profile or module settings.'
+        fi
+    fi
+    [ "$backend" != go ] || [ -x "$CORE" ] || fail 'The Root module is missing its Go Mihomo binary.'
     rm -f "$DATA/protection-degraded"
     write_state starting || fail 'Cannot write MinClash state.'
-    "$BB" nohup "$BB" sh "$MODDIR/control.sh" run "${1:-manual}" </dev/null >> "$LOG" 2>&1 9>&- &
+    "$BB" nohup "$BB" sh "$MODDIR/control.sh" run "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
     local count=0
     until read_pid daemon >/dev/null; do
         [ "$count" -lt 20 ] || fail 'Could not start the supervisor. Check logs.'
@@ -557,6 +608,7 @@ stop() {
 check_profile() {
     enabled || fail 'Enable the MinClash module in Magisk first.'
     local operation="$1" candidate expected requested validation result=0 profile_hash session policy started=0 ended=0 elapsed line
+    local validator="$CORE" validation_home="$DATA"
     if [ "$operation" != validate ]; then
         session=$(profile_session) || fail 'MINCLASH_PROFILE_REPLACE_STATE'
         if [ "$operation" = import ] && [ "$session" != stopped ]; then
@@ -580,7 +632,12 @@ check_profile() {
     trap 'rm -f "$candidate" "$validation"' EXIT TERM INT
     head -c "$((LIMIT + 1))" > "$candidate" || fail 'Could not read profile.'
     [ "$(wc -c < "$candidate")" -eq "$expected" ] || fail 'Profile transfer was incomplete or oversized.'
-    [ -x "$CORE" ] || fail 'The Root module is missing its Mihomo binary.'
+    if [ ! -x "$CORE" ]; then
+        rust_standalone_validation_allowed || fail 'The Root module is missing its Mihomo binary.'
+        validator="$MODDIR/rust-trial.sh"
+        validation_home="$DATA/rust-trial"
+        mkdir -p "$validation_home" || fail 'Cannot create the Rust validation directory.'
+    fi
     has_timeout || fail 'MINCLASH_PROFILE_NO_TIMEOUT'
     # Validation may download shared geodata. Serialize validators without blocking
     # service commands, and use the action lock only to compare and install.
@@ -589,7 +646,7 @@ check_profile() {
     if [ -r /proc/uptime ] && read -r line _ < /proc/uptime 2>/dev/null; then
         started=${line%%.*}
     fi
-    run_with_timeout 120 "$CORE" -t -d "$DATA" -f "$candidate" > "$validation" 2>&1 5>&- 7>&- || result=$?
+    run_with_timeout 120 "$validator" -t -d "$validation_home" -f "$candidate" > "$validation" 2>&1 5>&- 7>&- || result=$?
     tail -c 12000 "$validation" >> "$LOG"
     case "$result" in
         0) ;;
@@ -615,6 +672,9 @@ check_profile() {
         enabled && [ "$(profile_session)" = "$session" ] || fail 'MINCLASH_PROFILE_REPLACE_STATE'
         [ "$(profile_stamp "$PROFILE")" = "$profile_hash" ] &&
             [ "$(profile_stamp "$DATA/protection.json")" = "$policy" ] || fail 'MINCLASH_PROFILE_REPLACE_STALE'
+        if [ "$validator" != "$CORE" ]; then
+            rust_standalone_validation_allowed || fail 'MINCLASH_PROFILE_REPLACE_STATE'
+        fi
         if [ "$operation" = replace-profile ]; then
             stop || fail 'Could not stop TUN before replacing the profile.'
         fi
@@ -624,6 +684,11 @@ check_profile() {
     exec 7>&-
     rm -f "$candidate" "$validation"
     trap - EXIT TERM INT
+}
+
+rust_standalone_validation_allowed() {
+    [ -f "$MODDIR/rust-default" ] && [ -x "$MODDIR/rust-trial.sh" ] &&
+        rust_trial_allowed && { ! protection_has_state || protection_command policy >/dev/null; }
 }
 
 profile_stamp() {
@@ -653,7 +718,7 @@ profile_session() {
 }
 
 case "${1:-}" in
-    run) run_supervisor "${2:-manual}"; exit ;;
+    run) run_supervisor "${2:-manual}" "${3:-go}"; exit ;;
     import|validate|replace-profile) check_profile "$1"; exit ;;
     api) api; exit ;;
     notification-heartbeat) notification_heartbeat; exit ;;
@@ -703,7 +768,7 @@ case "${1:-}" in
         if [ -f "$DATA/notification-on" ]; then echo notification_enabled=1; fi
         echo validate=1
         echo replace_profile=1
-        echo protection=1
+        if protection_available; then echo protection=1; fi
         if [ -f "$DATA/protection-owned" ]; then
             if [ ! -f "$DATA/protection-degraded" ] && protection_command status >/dev/null 2>&1; then
                 echo protection_armed=1
@@ -713,6 +778,11 @@ case "${1:-}" in
         fi
         echo traffic_summary=1
         echo app_traffic=1
+        if [ -f "$MODDIR/rust-trial.sh" ] && rust_trial_active; then
+            echo core_backend=rust
+        elif [ "$core_up" = 1 ]; then
+            echo core_backend=go
+        fi
         keepalive_status "$core_up"
         webrtc_status "$core_up"
         exit ;;
@@ -722,7 +792,13 @@ case "${1:-}" in
         done
         exit ;;
     protection-get) protection_command get; exit ;;
-    protection-policy) protection_command policy; exit ;;
+    protection-policy)
+        if ! protection_available && rust_standalone_validation_allowed; then
+            printf '%s\n' '{"policy":{"version":1,"apps":[],"strictDns":false,"dnsProxy":"","bootstrap":false}}'
+        else
+            protection_command policy
+        fi
+        exit ;;
     webrtc-get)
         if [ -f "$DATA/webrtc-apps" ]; then cat "$DATA/webrtc-apps"; fi
         exit ;;
@@ -763,6 +839,10 @@ case "${1:-}" in
     protection-off) set_protection off ;;
     boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
     start) start ;;
+    start-go) start manual '' go ;;
+    start-rust)
+        [ -f "$MODDIR/rust-trial.sh" ] || fail 'Install the experimental Rust trial module first.'
+        start manual '' rust ;;
     stop) stop ;;
     clear-profile)
         enabled || fail 'Enable the MinClash module before restoring a profile.'
@@ -773,8 +853,9 @@ case "${1:-}" in
     mode-rule|mode-global|mode-direct) set_mode "${1#mode-}" ;;
     boot-on) rm -f "$DATA/boot-off" ;;
     boot-off) : > "$DATA/boot-off" ;;
-    hotspot-on) protection_command check-hotspot &&
-        { with_hotspot_lock 20 set_hotspot on || fail 'Hotspot proxy is busy. Try again.'; } ;;
+    hotspot-on)
+        protection_command check-hotspot &&
+            { with_hotspot_lock 20 set_hotspot on || fail 'Hotspot proxy is busy. Try again.'; } ;;
     hotspot-off) with_hotspot_lock 20 set_hotspot off || fail 'Hotspot proxy is busy. Try again.' ;;
     keepalive-off|keepalive-conservative|keepalive-balanced|keepalive-aggressive)
         set_keepalive "${1#keepalive-}" || fail 'Cannot save TCP keepalive setting.' ;;

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](docs/README.en.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md)
 
-Android Root TUN 客户端，内置 Mihomo 和 KernelSU / Magisk 模块。
+Android Root TUN 客户端，内置适用于 KernelSU、APatch 和 Magisk 的模块。4.5.2 发布包使用 Rust 单内核（meow-rs），不含 Go Mihomo。
 
 [下载最新版](https://github.com/givsk983/MinClash/releases/latest) · [更新记录](CHANGELOG.md)
 

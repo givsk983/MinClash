@@ -22,6 +22,11 @@ tables_available=1
 hotspot_commands_available() { return 0; }
 hotspot_tables_available() { [ "$tables_available" = 1 ]; }
 hotspot_filter6_available() { return 0; }
+uplink_routes() { printf '%s\n' '-4 rmnet_data1 - ims'; }
+if hotspot_ipv4_uplink '' || hotspot_ipv4_uplink '-6 wlan0 - wlan0'; then
+    echo 'Restricted IPv4 route incorrectly enabled sharing'; exit 1
+fi
+hotspot_ipv4_uplink '-4 rmnet_data0 - rmnet_data0'
 hotspot_ipv4_uplink() { [ "$uplink_available" = 1 ]; }
 hotspot_counters() { printf '3 2\n'; }
 uplink_available=1

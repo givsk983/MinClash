@@ -2,7 +2,6 @@
 set -eu
 CONTROL=${1:?Pass the control.sh path}
 DATA=$(mktemp -d)
-trap 'rm -f "$DATA"/*; rmdir "$DATA"' EXIT
 PROFILE="$DATA/config.yaml"
 LOG="$DATA/core.log"
 events="$DATA/events"
@@ -10,6 +9,14 @@ LIMIT=2097152
 BOOT_ID=test
 BB=mock_busybox
 CORE="$DATA/mock-core"
+MODDIR="$DATA/module"
+cleanup() {
+    rm -f "$MODDIR/bin"/* "$MODDIR/rust-default" "$MODDIR/rust-trial.sh"
+    rmdir "$MODDIR/bin" "$MODDIR" "$DATA/rust-trial" 2>/dev/null || :
+    rm -f "$DATA"/*
+    rmdir "$DATA"
+}
+trap cleanup EXIT
 
 printf 'old config\n' > "$PROFILE"
 previous=$(sha256sum "$PROFILE")
@@ -35,6 +42,9 @@ run_with_timeout() {
     result=$?
     if [ "${change_during_validation:-}" = protection ]; then
         printf '{}\n' > "$DATA/protection.json"
+    fi
+    if [ "${change_during_validation:-}" = ownership ]; then
+        : > "$DATA/protection-owned"
     fi
     if [ "${change_during_validation:-}" = stop ]; then
         observed_session=stopped
@@ -97,5 +107,70 @@ expected='validate new config
 stop'
 [ "$actual" = "$expected" ] || fail 'validation must run exactly once and precede stop'
 [ "$(cat "$PROFILE")" = 'new config' ] || fail 'the exact staged candidate was not committed'
+
+mkdir -p "$MODDIR/bin"
+. "${CONTROL%/*}/protection.sh"
+. "${CONTROL%/*}/../experiments/rust-core/module-trial.sh"
+cp "$CORE" "$MODDIR/bin/meow"
+: > "$MODDIR/bin/libc++_shared.so"
+: > "$MODDIR/rust-default"
+printf '#!%s\n' "$(command -v sh)" > "$MODDIR/rust-trial.sh"
+cat >> "$MODDIR/rust-trial.sh" <<'SCRIPT'
+[ "$3" = "${MINCLASH_PROTECTION_FILE%/*}/rust-trial" ] && [ -d "$3" ] || exit 1
+printf 'rust validate %s\n' "$(cat "$5")" >> "$events"
+! grep -q invalid "$5"
+SCRIPT
+chmod +x "$MODDIR/rust-trial.sh"
+rm -f "$DATA/protection.json"
+printf 'old config\n' > "$PROFILE"
+: > "$events"
+printf '9\nnew value' | (check_profile validate)
+[ "$(cat "$events")" = 'validate new value' ] || fail 'Go validator was not used when available'
+mv "$CORE" "$CORE.hidden"
+
+observed_session=stopped
+: > "$events"
+printf '9\nnew value' | (check_profile validate)
+[ "$(cat "$events")" = 'rust validate new value' ] || fail 'Rust validator was not used without Go'
+[ "$(cat "$PROFILE")" = 'old config' ] || fail 'validation changed the saved profile'
+for state in protection.json protection-owned; do
+    : > "$DATA/$state"
+    if printf '9\nnew value' | (check_profile import) 2>/dev/null; then
+        fail "Rust-only import accepted saved $state"
+    fi
+    rm "$DATA/$state"
+done
+# Rust supports sharing. A saved preference is safe while stopped, but a
+# current-boot ownership record still indicates an unclean session.
+: > "$DATA/hotspot-on"
+printf '%s\n' "$BOOT_ID" > "$DATA/hotspot-owned"
+if printf '9\nnew value' | (check_profile import) 2>/dev/null; then
+    fail 'Rust-only import ignored active hotspot ownership'
+fi
+printf 'previous-boot\n' > "$DATA/hotspot-owned"
+if printf '7\ninvalid' | (check_profile import) 2>/dev/null; then
+    fail 'Rust-only import accepted an invalid profile'
+fi
+[ "$(cat "$PROFILE")" = 'old config' ] || fail 'rejected Rust import changed the saved profile'
+printf '9\nnew value' | (check_profile import)
+[ "$(cat "$PROFILE")" = 'new value' ] || fail 'Rust import did not save the validated profile'
+[ -f "$DATA/hotspot-on" ] || fail 'Rust import cleared the hotspot preference'
+rm "$DATA/hotspot-on" "$DATA/hotspot-owned"
+
+printf 'old config\n' > "$PROFILE"
+observed_session=running
+change_during_validation=ownership
+: > "$events"
+if packet 'new config' "$previous" | (check_profile replace-profile) 2>/dev/null; then
+    fail 'Rust replacement ignored protection ownership created during validation'
+fi
+[ "$(cat "$events")" = 'rust validate new config' ] || fail 'blocked Rust replacement stopped TUN'
+[ "$(cat "$PROFILE")" = 'old config' ] || fail 'blocked Rust replacement changed the saved profile'
+unset change_during_validation
+rm "$DATA/protection-owned"
+: > "$events"
+packet 'new config' "$previous" | (check_profile replace-profile)
+[ "$(cat "$events")" = "rust $expected" ] || fail 'Rust validation did not precede TUN stop'
+[ "$(cat "$PROFILE")" = 'new config' ] || fail 'Rust replacement did not save the validated profile'
 [ -z "$(find "$DATA" -name 'import.*' -print)" ] || fail 'staged files were left behind'
-echo 'PASS: stale/invalid/stopped profile handling and one validation before TUN stop.'
+echo 'PASS: Go and Rust profile validation, import, replacement and concurrent protection checks.'

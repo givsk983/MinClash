@@ -166,16 +166,17 @@ int main(int argc, char **argv) {
         if (ready == 0) continue;
 
         if (stdin_idx >= 0) {
+            // Requests use HTTP framing (Content-Length for bodies) and
+            // Connection: close. Keep the socket open until the response:
+            // Hyper can cancel an in-flight request on a peer half-close.
             if (fds[stdin_idx].revents & POLLNVAL) {
                 stdin_eof = 1;
-                shutdown(fd, SHUT_WR);
             } else if (fds[stdin_idx].revents & (POLLIN | POLLHUP | POLLERR)) {
                 ssize_t count = read(STDIN_FILENO, outbuf, sizeof(outbuf));
                 if (count < 0) {
                     if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) fail("read request");
                 } else if (count == 0) {
                     stdin_eof = 1;
-                    shutdown(fd, SHUT_WR);
                 } else {
                     out_off = 0;
                     out_len = (size_t)count;

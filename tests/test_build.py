@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,11 +12,22 @@ import build
 
 
 class ModuleBuildCheck(unittest.TestCase):
+    def test_latest_release_notes_match_module_revision_and_version(self):
+        props = dict(line.split("=", 1) for line in
+                     (build.ROOT / "module/module.prop").read_text(encoding="utf-8").splitlines()
+                     if "=" in line and not line.startswith("#"))
+        notes = json.loads((build.ROOT / "app/res/raw/module_release_notes.json").read_text(encoding="utf-8"))
+        self.assertEqual(notes[0]["revision"], int(props["revision"]))
+        self.assertEqual(notes[0]["version"], props["version"])
+        self.assertTrue(all(a["revision"] > b["revision"] for a, b in zip(notes, notes[1:])))
+
     def setUp(self):
         build_directory = build.ROOT / "build"
         temporary = tempfile.TemporaryDirectory(dir=build_directory if build_directory.is_dir() else None)
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        # A real APK build may hold the workspace lock during test discovery.
+        self.enterContext(patch.object(build, "BUILD", self.root))
         self.module = self.root / "MinClash-module.zip"
 
     def make_module(self, props="id=minclash\nversion=0.1.2\nversionCode=21\nrevision=11\n"):
@@ -47,19 +59,20 @@ class ModuleBuildCheck(unittest.TestCase):
             self.assertEqual(named.read_bytes(), generic.read_bytes())
 
     def test_simultaneous_build_cannot_replace_shared_outputs(self):
-        with patch.object(build, "BUILD", self.root):
-            with build.build_lock():
-                with self.assertRaisesRegex(RuntimeError, "build lock"), build.build_lock():
-                    self.fail("second builder acquired the same output directory")
-            with build.build_lock():
+        with build.build_lock():
+            with self.assertRaisesRegex(RuntimeError, "build lock"), build.build_lock():
+                self.fail("second builder acquired the same output directory")
+            with build.build_lock(self.root / "rust-mihomo"):
                 pass
+        with build.build_lock():
+            pass
 
     def test_app_only_embeds_verified_bytes_and_archive_metadata(self):
         data = self.make_module()
         digest = hashlib.sha256(data).hexdigest()
         output = self.root / "dist"
 
-        def fake_build_apk(yaml_jar, license_path, module_archive, keystore, release):
+        def fake_build_apk(yaml_jar, license_path, module_archive, keystore, release, output):
             self.module.write_bytes(b"changed after verification")
             with zipfile.ZipFile(output / "MinClash.apk", "w") as apk:
                 module_archive.add_to(apk)
@@ -122,7 +135,7 @@ class ModuleBuildCheck(unittest.TestCase):
         source.write_bytes(b"core source")
         output = self.root / "dist"
 
-        def fake_build_apk(yaml_jar, license_path, module_archive, keystore, release):
+        def fake_build_apk(yaml_jar, license_path, module_archive, keystore, release, output):
             with zipfile.ZipFile(output / "MinClash.apk", "w") as apk:
                 module_archive.add_to(apk)
 
@@ -132,6 +145,7 @@ class ModuleBuildCheck(unittest.TestCase):
             patch.object(build, "build_apk", side_effect=fake_build_apk),
             patch.object(build, "ndk_clang"),
             patch.object(build, "build_mihomo", return_value=(None, None, source)) as core_builder,
+            patch.object(build, "build_default_rust", return_value=self.root / "rust") as rust_builder,
             patch.object(build, "build_module", return_value=self.module) as module_builder,
             patch("sys.argv", ["build.py"]),
             contextlib.redirect_stdout(io.StringIO()),
@@ -139,11 +153,90 @@ class ModuleBuildCheck(unittest.TestCase):
             build.main()
 
         core_builder.assert_called_once()
-        module_builder.assert_called_once()
+        rust_builder.assert_called_once()
+        module_builder.assert_called_once_with(None, None, rust_default=self.root / "rust")
         self.assertEqual((output / source.name).read_bytes(), source.read_bytes())
         self.assertEqual((output / self.module.name).read_bytes(), data)
         with zipfile.ZipFile(output / "MinClash.apk") as apk:
             self.assertEqual(apk.read("assets/minclash-module.zip"), data)
+
+    def test_rust_trial_and_rust_only_modules_use_separate_archives(self):
+        elf = bytearray(64)
+        elf[:6] = b"\x7fELF\x02\x01"
+        elf[18:20] = (183).to_bytes(2, "little")
+        core = self.root / "mihomo"
+        core.write_bytes(elf + b"go")
+        license_path = self.root / "LICENSE-mihomo.txt"
+        license_path.write_text("Go core license", encoding="utf-8")
+        candidate = self.root / "candidate"
+        candidate.mkdir()
+        (candidate / "meow").write_bytes(elf + b"rust")
+        (candidate / "libc++_shared.so").write_bytes(elf)
+        (candidate / "LICENSE-meow.txt").write_text("Rust core license", encoding="utf-8")
+        helper = self.root / "minclash-protection"
+        helper.write_bytes(elf + b"protection")
+        with (
+            patch.object(build, "build_socket_request", return_value=core),
+            patch.object(build, "build_live_profile", return_value=core),
+            patch.object(build, "build_protection", return_value=helper),
+        ):
+            trial = build.build_module(core, license_path, rust_trial=candidate)
+            normal = build.build_module(core, license_path, rust_default=candidate)
+            with (
+                patch("sys.argv", ["build.py", "--rust-only-module", str(candidate)]),
+                patch.object(build, "build_mihomo", side_effect=AssertionError("Rust-only build invoked Go")),
+                patch.object(build, "assemble", side_effect=AssertionError("Rust-only build invoked APK assembly")),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                build.main()
+            def embed(yaml, license_file, archive, keystore, release, output):
+                with zipfile.ZipFile(output / "MinClash.apk", "w") as apk:
+                    archive.add_to(apk)
+
+            with (
+                patch.multiple(build, DIST=self.root / "dist", DOWNLOADS=self.root / "downloads"),
+                patch.object(build, "download"),
+                patch.object(build, "build_apk", side_effect=embed),
+                patch.object(build, "build_mihomo", side_effect=AssertionError("Unexpected Go build")),
+                patch("sys.argv", ["build.py", "--rust-only-apk", str(candidate)]),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                build.main()
+            output = self.root / "dist/rust-only"
+            standalone = output / (normal.stem + "-rust.zip")
+            with zipfile.ZipFile(output / "MinClash.apk") as apk:
+                self.assertEqual(apk.read("assets/minclash-module.zip"), standalone.read_bytes())
+                self.assertIn(b"rustOnly=true", apk.read("assets/minclash-module.properties").splitlines())
+            self.assertNotIn("rustOnly", build.read_module_archive(normal).properties)
+            self.assertNotIn("rustOnly", build.read_module_archive(trial).properties)
+            with zipfile.ZipFile(standalone) as package:
+                self.assertTrue({"rust-standalone", "rust-default", "bin/meow", "bin/protection"}
+                                .issubset(package.namelist()))
+                self.assertTrue({"rust-only-test", "bin/mihomo", "LICENSE-mihomo.txt", "MIHOMO-SOURCE.txt"}
+                                .isdisjoint(package.namelist()))
+        self.assertEqual(trial.stem, normal.stem + "-rust-trial")
+        rust_only = normal.with_stem(normal.stem + "-rust-only")
+        with zipfile.ZipFile(rust_only) as isolated:
+            self.assertIsNone(isolated.testzip())
+            self.assertEqual(isolated.read("bin/meow"), (candidate / "meow").read_bytes())
+            self.assertEqual(isolated.read("bin/protection"), helper.read_bytes())
+            self.assertEqual((isolated.getinfo("bin/protection").external_attr >> 16) & 0o777, 0o755)
+            self.assertTrue({"rust-only-test", "rust-default", "bin/libc++_shared.so", "LICENSE-meow.txt",
+                             "bin/socket-request", "bin/live-profile"}.issubset(isolated.namelist()))
+            self.assertTrue({"bin/mihomo", "LICENSE-mihomo.txt", "MIHOMO-SOURCE.txt"}.isdisjoint(isolated.namelist()))
+        with self.assertRaisesRegex(RuntimeError, "cannot be embedded"):
+            build.read_module_archive(rust_only)
+        with zipfile.ZipFile(normal) as default, zipfile.ZipFile(trial) as experimental:
+            self.assertIn("rust-default", default.namelist())
+            self.assertIn("rust-trial.sh", default.namelist())
+            self.assertEqual(default.read("bin/protection"), helper.read_bytes())
+            self.assertEqual(default.read("bin/meow"), (candidate / "meow").read_bytes())
+            self.assertEqual(default.read("bin/mihomo"), core.read_bytes())
+            self.assertNotIn("rust-default", experimental.namelist())
+            self.assertEqual(experimental.read("bin/mihomo"), core.read_bytes())
+            self.assertEqual(experimental.read("bin/meow"), (candidate / "meow").read_bytes())
+            self.assertEqual(experimental.read("module.prop"), default.read("module.prop"))
+            self.assertEqual((experimental.getinfo("rust-trial.sh").external_attr >> 16) & 0o777, 0o755)
 
 
 if __name__ == "__main__":

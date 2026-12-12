@@ -1,0 +1,597 @@
+"""Android Root TUN port for the pinned meow-rs source."""
+
+from pathlib import Path
+import shutil
+from textwrap import indent
+
+
+def apply(source):
+    overlay = Path(__file__).with_name("meow-patches")
+
+    def replace(path, anchor, value):
+        file = source / path
+        code = file.read_text(encoding="utf-8")
+        if code.count(anchor) != 1:
+            raise RuntimeError(f"Unexpected meow-rs source in {path}: {anchor.splitlines()[0]}")
+        file.write_text(code.replace(anchor, value), encoding="utf-8", newline="\n")
+
+    cli = "crates/meow-app/src/main.rs"
+    shutil.copyfile(overlay.parent / "module-src/protection/src/policy.rs",
+                    source / "crates/meow-common/src/protection_policy.rs")
+    install = "        Command::Install { config } => {"
+    uninstall = "        Command::Uninstall => uninstall_service(),"
+    status = "        Command::Status => service_status(),"
+    for handler in (install, uninstall, status):
+        replace(cli, handler, f'        #[cfg(not(target_os = "android"))]\n{handler}')
+    replace(cli, '        #[cfg(target_os = "windows")]\n        Command::RunService =>',
+            '''        #[cfg(target_os = "android")]
+        Command::Install { .. } | Command::Uninstall | Command::Status =>
+            anyhow::bail!("service management is unsupported on Android"),
+        #[cfg(target_os = "windows")]
+        Command::RunService =>''')
+    replace(cli, "fn handle_subcommand(cmd: &Command, args: &Args) -> Result<()> {",
+            '''fn handle_subcommand(cmd: &Command, args: &Args) -> Result<()> {
+    #[cfg(target_os = "android")]
+    let _ = args;''')
+    replace(cli, "    if args.test {\n        // Validate config only", '''    #[cfg(target_os = "android")]
+    {
+        meow_common::minclash_protection::init()?;
+    }
+
+    if args.test {
+        // Validate config only''')
+    replace(cli, "        // `log-level:` is the deployment's stated level", '''        #[cfg(all(target_os = "android", feature = "listener-tun"))]
+        if raw.tun.as_ref().is_some_and(|tun| tun.enable) {
+            meow_listener::tun::install_android_root_socket_protector()?;
+        }
+
+        // `log-level:` is the deployment's stated level''')
+
+    manifest = "crates/meow-listener/Cargo.toml"
+    dep = 'route_manager = { workspace = true, optional = true }\n'
+    replace(manifest, dep, "")
+    replace(manifest, '# listener-tun: the Wintun adapter',
+            f'''[target.'cfg(not(target_os = "android"))'.dependencies]
+{dep}
+# listener-tun: the Wintun adapter''')
+
+    config = "crates/meow-config/src/lib.rs"
+    shutil.copyfile(overlay / "module_trial.rs", source / "crates/meow-config/src/module_trial.rs")
+    replace(config, "pub mod raw;", '''pub mod raw;
+#[cfg(target_os = "android")]
+mod module_trial;''')
+    replace(config, "    Ok(meow_common::OutboundTcpKeepalive {", "    let keepalive = meow_common::OutboundTcpKeepalive {")
+    replace(config, '''        probes: meow_common::tcp_opts::OUTBOUND_KEEPALIVE_PROBES,
+    })''', '''        probes: meow_common::tcp_opts::OUTBOUND_KEEPALIVE_PROBES,
+    };
+    #[cfg(target_os = "android")]
+    if module_trial::enabled() {
+        return Ok(module_trial::outbound_tcp_keepalive(keepalive));
+    }
+    Ok(keepalive)''')
+    replace(config, "    // Alias-conflict warnings are scoped to the document admission", '''    #[cfg(target_os = "android")]
+    let raw = if module_trial::enabled() {
+        let mut candidate = raw;
+        module_trial::prepare(&mut candidate)?;
+        candidate
+    } else {
+        raw
+    };
+    // Alias-conflict warnings are scoped to the document admission''')
+    replace(config, "    // Parse sub-rules before top-level rules so that SUB-RULE entries in",
+            '''    // A skipped rule can send traffic through a different outlet.
+    let strict_rules = strict;
+    #[cfg(target_os = "android")]
+    let strict_rules = strict_rules || module_trial::enabled();
+
+    // Parse sub-rules before top-level rules so that SUB-RULE entries in''')
+    replace(config, "            sub_rules_parser::parse_sub_rules(map, &ruleset_map, ctx, strict)?",
+            "            sub_rules_parser::parse_sub_rules(map, &ruleset_map, ctx, strict_rules)?")
+    replace(config, "        &sub_rules,\n        strict,\n    )?;",
+            "        &sub_rules,\n        strict_rules,\n    )?;")
+    replace(cli, "    if args.test {\n        // Validate config only", '''    #[cfg(target_os = "android")]
+    if std::env::var("MINCLASH_MODULE_TRIAL").as_deref() == Ok("1") {
+        meow_config::set_external_plugins_allowed(false);
+    }
+
+    if args.test {
+        // Validate config only''')
+    replace(config, "    // Warn on upstream-only fields (Class B per ADR-0002; policy of #328:",
+            '''    #[cfg(target_os = "android")]
+    let managed;
+    #[cfg(target_os = "android")]
+    let r = if module_trial::enabled() {
+        managed = module_trial::tun_for_supervisor(r)?;
+        &managed
+    } else {
+        r
+    };
+
+    #[cfg(target_os = "android")]
+    if r.enable {
+        for (name, value) in [
+            ("strict-route", &r.strict_route),
+            ("auto-detect-interface", &r.auto_detect_interface),
+            ("auto-redirect", &r.auto_redirect),
+            ("route-address", &r.route_address),
+            ("route-exclude-address", &r.route_exclude_address),
+            ("include-uid", &r.include_uid),
+            ("exclude-uid", &r.exclude_uid),
+        ] {
+            if value.as_ref().is_some_and(|value| value != &serde_json::Value::Bool(false)) {
+                anyhow::bail!("tun.{name}: Android Root TUN delegates policy to its supervisor");
+            }
+        }
+    }
+
+    // Warn on upstream-only fields (Class B per ADR-0002; policy of #328:''')
+    replace(config, "    let (auto_route, route_mode) = parse_auto_route(r)?;",
+            '''    let (auto_route, route_mode) = parse_auto_route(r)?;
+    if cfg!(target_os = "android") && r.enable && auto_route {
+        anyhow::bail!("Android Root TUN requires auto-route: false and supervisor-managed routes");
+    }''')
+    replace(config, '''    if inet6_address.is_some() && !global {
+        warn!(
+            "tun.inet6-address:''', '''    let supports_ipv6 = global || cfg!(target_os = "android");
+    if inet6_address.is_some() && !supports_ipv6 {
+        warn!(
+            "tun.inet6-address:''')
+    replace(config, "    let inet6_address = inet6_address.filter(|_| global);\n\n    Ok(TunConfig {\n        enable: r.enable,",
+            "    let inet6_address = inet6_address.filter(|_| supports_ipv6);\n\n    Ok(TunConfig {\n        enable: r.enable,")
+
+    tun = "crates/meow-listener/src/tun/"
+    for overlay_file in ("android_owner.rs", "socket_table.rs", "android_root.rs", "android_routes.rs", "android_webrtc.rs"):
+        shutil.copyfile(overlay / overlay_file, source / tun / overlay_file)
+    replace(tun + "mod.rs", "mod route;", '''#[cfg(target_os = "android")]
+mod android_owner;
+#[cfg(target_os = "android")]
+mod android_root;
+#[cfg(target_os = "android")]
+mod android_webrtc;
+#[cfg(target_os = "android")]
+pub use android_root::install_socket_protector as install_android_root_socket_protector;
+#[cfg_attr(target_os = "android", path = "android_routes.rs")]
+mod route;''')
+    tunnel = "crates/meow-tunnel/src/tunnel.rs"
+    replace(tunnel, "    pub fn pre_handle_metadata(&self, metadata: &mut Metadata)", '''    #[cfg(target_os = "android")]
+    pub fn android_socket_ownership_enabled(&self) -> bool {
+        self.process_policy.get() != ProcessLookupMode::Off
+            || !meow_common::minclash_protection::policy().apps.is_empty()
+    }
+
+    pub fn pre_handle_metadata(&self, metadata: &mut Metadata)''')
+    replace(tun + "mod.rs", "                            if let Some(ov) = route_override {", '''                            #[cfg(target_os = "android")]
+                            if !attach_android_owner(&tunnel, &mut metadata, src, dst).await {
+                                return;
+                            }
+                            if let Some(ov) = route_override {''')
+    replace(tun + "mod.rs", "    // The named entry's `proxy`/`rule` override stamps before sniffing", '''    #[cfg(target_os = "android")]
+    if !attach_android_owner(&tunnel, &mut metadata, src, dst).await {
+        return;
+    }
+    // The named entry's `proxy`/`rule` override stamps before sniffing''')
+    replace(tun + "mod.rs", "mod android_owner;", '''mod android_owner;
+
+#[cfg(target_os = "android")]
+async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: SocketAddr, dst: SocketAddr) -> bool {
+    let filter = android_webrtc::tcp_candidate(dst.port());
+    let populate = tunnel.inner().android_socket_ownership_enabled();
+    if filter || populate {
+        let owner = android_owner::lookup(metadata.network, src, dst).await;
+        if populate {
+            return android_owner::apply(metadata, owner)
+                && !(filter && android_webrtc::blocks_package(&metadata.process));
+        }
+        return !owner.and_then(|owner| android_owner::package_name(owner.uid))
+            .is_some_and(|package| android_webrtc::blocks_package(&package));
+    }
+    true
+}''')
+    udp = tun + "udp.rs"
+    replace(udp, "type FlowKey = (SocketAddr, SocketAddr);",
+            "type FlowKey = (SocketAddr, SocketAddr, Option<u32>);")
+    replace(udp, '''        if is_looping_dst(dst.ip(), tun_net) {
+            debug!("tun UDP: dropping non-routable dst {dst} (from {src})");
+            continue;
+        }
+
+''', "")
+    replace(udp, "        if dns_hijack && dst.port() == 53 {", '''        let hijack = dns_hijack && dst.port() == 53;
+        if !hijack && is_looping_dst(dst.ip(), tun_net) {
+            debug!("tun UDP: dropping non-routable dst {dst} (from {src})");
+            continue;
+        }
+        #[cfg(target_os = "android")]
+        let uid = {
+            use super::{android_owner, android_webrtc};
+            // Apply to every candidate, including packets on established UDP flows.
+            let filter = android_webrtc::udp_candidate(dst.port(), &data);
+            let owns_flow = !hijack && tunnel.inner().android_socket_ownership_enabled();
+            if filter || owns_flow {
+                let owner = android_owner::lookup(Network::Udp, src, dst).await;
+                if filter && owner.and_then(|owner| android_owner::package_name(owner.uid))
+                    .is_some_and(|package| android_webrtc::blocks_package(&package))
+                {
+                    continue;
+                }
+                owner.filter(|_| owns_flow).map(|owner| owner.uid)
+            } else {
+                None
+            }
+        };
+        #[cfg(not(target_os = "android"))]
+        let uid = None;
+        if hijack {''')
+    replace(udp, "        let key = (src, dst);", '''        #[cfg(target_os = "android")]
+        if uid.is_none() && !meow_common::minclash_protection::policy().apps.is_empty() {
+            continue;
+        }
+        let key = (src, dst, uid);''')
+    replace(udp, "    let (src, dst) = spec.key;", "    let (src, dst, _) = spec.key;")
+    replace(udp, "        key: (src, dst),", "        key: (src, dst, uid),")
+    replace(udp, "        in_name: in_name.into(),\n        ..Default::default()", '''        in_name: in_name.into(),
+        uid,
+        ..Default::default()''')
+    replace(udp, "    // A named entry's `proxy`/`rule` override stamps before sniffing", '''    #[cfg(target_os = "android")]
+    if !super::android_owner::apply(&mut metadata, uid.map(|uid| super::android_owner::Owner { uid })) {
+        return Err("MINCLASH_ORIGIN_UNKNOWN".into());
+    }
+    // A named entry's `proxy`/`rule` override stamps before sniffing''')
+    for fixture in (
+        "(src, dst),\n                FlowEntry",
+        "(([10, 0, 0, 1], 10000).into(), ([8, 8, 8, 8], 53).into())",
+        "(([10, 0, 0, 1], 10001).into(), ([8, 8, 8, 8], 53).into())",
+        "([127, 0, 0, 1], port).into(),\n                    )",
+    ):
+        if fixture.startswith("(src"):
+            replacement = fixture.replace("dst)", "dst, None)", 1)
+        elif "\n" in fixture:
+            replacement = fixture.replace("\n", "\n                        None,\n", 1)
+        else:
+            replacement = fixture[:-1] + ", None)"
+        replace(udp, fixture, replacement)
+    test_key = "(([10, 0, 0, 2], 12345).into(), ([192, 0, 2, 1], 443).into())"
+    for prefix in ("key: ", "let key = "):
+        replace(udp, prefix + test_key, prefix + test_key[:-1] + ", None)")
+
+    apply_protection(source, overlay, replace, tunnel)
+
+    path = source / tun / "mod.rs"
+    code = path.read_text(encoding="utf-8")
+    start = code.index("        // Try up to 5 device names")
+    end = code.index("        let tun_create_ms = t0.elapsed()", start)
+    desktop = code[start:end]
+    gateway_start = desktop.index("        let fake_ip_gateway = match")
+    gateway_end = desktop.index("        let mut device:", gateway_start)
+    gateway = desktop[gateway_start:gateway_end]
+    desktop = desktop[:gateway_start] + desktop[gateway_end:]
+    replace(tun + "mod.rs", code[start:end], gateway + '''        #[cfg(target_os = "android")]
+        let (device, dev_name, used_addr, used_addr6, if_index) = android_root::open(cfg)?;
+        #[cfg(not(target_os = "android"))]
+        let (device, dev_name, used_addr, used_addr6, if_index) = {
+''' + indent(desktop, "    ") + '''            (device, dev_name, used_addr, used_addr6, if_index)
+        };
+
+        let prefix = cfg.inet4_address.prefix_len();
+''')
+    for function in ("device_name_for_attempt", "rotate_v4", "rotate_v6"):
+        replace(tun + "mod.rs", f"fn {function}(", f'#[cfg(any(not(target_os = "android"), test))]\nfn {function}(')
+
+    routes = "crates/meow-api/src/routes.rs"
+    apply_app_traffic(replace)
+    replace(routes, "fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {", '''fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let policy = meow_common::minclash_protection::policy();
+        // The typed DoH bindings are absent from the raw YAML. Rebind them
+        // and validate the protected app targets against each new route table.
+        if policy.strict_dns.is_some() || !policy.apps.is_empty() {
+            return true;
+        }
+    }''')
+    replace(routes, "pub fn create_router(state: Arc<AppState>) -> Router {", '''fn minclash_module_trial() -> bool {
+    cfg!(target_os = "android") && std::env::var("MINCLASH_MODULE_TRIAL").as_deref() == Ok("1")
+}
+
+pub fn create_router(state: Arc<AppState>) -> Router {
+    let configs = get(get_configs).put(put_configs).patch(update_configs);
+    let configs = if minclash_module_trial() {
+        // The App sends up to 2 MiB of YAML, with JSON escapes of up to six bytes each.
+        configs.layer(axum::extract::DefaultBodyLimit::max(6 * 2 * 1024 * 1024 + 32))
+    } else {
+        configs
+    };''')
+    replace(routes, '''        .route(
+            "/configs",
+            get(get_configs).put(put_configs).patch(update_configs),
+        )''', '        .route("/configs", configs)')
+    replace(routes, '        (_, Some(b64)) => {', '''        (_, Some(payload)) if minclash_module_trial() => payload,
+        (_, Some(b64)) => {''')
+    replace(routes, '    // YAML syntax check — always 400 even with force=true (per spec).', '''    if minclash_module_trial() && yaml.len() > 2 * 1024 * 1024 {
+        return reload_rejected(StatusCode::BAD_REQUEST, "MinClash profile exceeds 2 MiB");
+    }
+
+    // YAML syntax check — always 400 even with force=true (per spec).''')
+    replace(routes, '        .route("/statistics", get(get_statistics))',
+            '''        .route("/statistics", get(get_statistics))
+        .route("/minclash/statistics", get(minclash_statistics))''')
+    replace(routes, "async fn connections_json(state: &AppState) -> String {", '''#[derive(Deserialize)]
+struct MinClashStatisticsQuery {
+    details: Option<String>,
+    apps: Option<String>,
+}
+
+async fn minclash_statistics(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<MinClashStatisticsQuery>,
+) -> Response {
+    static SESSION: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
+    let stats = state.tunnel.statistics();
+    let (upload, download) = stats.snapshot();
+    let mut result = serde_json::json!({
+        "session": SESSION.to_string(),
+        "uploadTotal": upload,
+        "downloadTotal": download,
+    });
+    if query.details.as_deref() == Some("1") {
+        result["connections"] = stats.active_connection_count().into();
+        let memory = read_rss_bytes().await;
+        if memory != 0 {
+            result["memory"] = memory.into();
+        }
+    }
+    #[cfg(target_os = "android")]
+    if query.apps.as_deref() == Some("1") {
+        let apps: Vec<_> = stats.minclash_app_totals().into_iter().map(|(uid, (up, down))| {
+            serde_json::json!({"uid": uid, "uploadTotal": up, "downloadTotal": down})
+        }).collect();
+        result["apps"] = apps.into();
+    }
+    Json(result).into_response()
+}
+
+async fn connections_json(state: &AppState) -> String {''')
+
+
+def apply_app_traffic(replace):
+    stats = "crates/meow-tunnel/src/statistics.rs"
+    replace(stats, "    proxy: Option<Arc<ProxyTraffic>>,\n    /// Where the traffic ledger", '''    proxy: Option<Arc<ProxyTraffic>>,
+    #[cfg(target_os = "android")]
+    minclash_app: Option<Arc<ProxyTraffic>>,
+    /// Where the traffic ledger''')
+    replace(stats, "        proxy: Option<Arc<ProxyTraffic>>,\n        metadata: &Metadata,\n        udp: bool,",
+            '''        proxy: Option<Arc<ProxyTraffic>>,
+        metadata: &Metadata,
+        #[cfg(target_os = "android")] minclash_app: Option<Arc<ProxyTraffic>>,
+        udp: bool,''')
+    replace(stats, "            ledger,\n", '''            ledger,
+            #[cfg(target_os = "android")]
+            minclash_app,
+''')
+    initialize = "            proxy: None,"
+    replace(stats, initialize, initialize + '''
+            #[cfg(target_os = "android")]
+            minclash_app: None,''')
+    replace(stats, "    proxy_traffic: DashMap<Arc<str>, Arc<ProxyTraffic>>,", '''    proxy_traffic: DashMap<Arc<str>, Arc<ProxyTraffic>>,
+    #[cfg(target_os = "android")]
+    minclash_apps: Mutex<BTreeMap<i64, Arc<ProxyTraffic>>>,''')
+    replace(stats, "            proxy_traffic: DashMap::new(),", '''            proxy_traffic: DashMap::new(),
+            #[cfg(target_os = "android")]
+            minclash_apps: Mutex::new(BTreeMap::from([(-1, Arc::new(ProxyTraffic::default()))])),''')
+    for metadata, preceding in (("metadata", "proxy,\n            metadata,\n            true,"),
+                                ("&metadata", "&metadata,\n            false,\n            || Some(self.route"),
+                                ("metadata", "metadata,\n            false,\n            || route,")):
+        argument = f"{metadata},\n"
+        replacement = preceding.replace(argument, argument + f'''            #[cfg(target_os = "android")]
+            self.minclash_app_counter({metadata}),
+''')
+        replace(stats, preceding, replacement)
+    for direction in ("upload", "download"):
+        record = f"        counters.{direction}.fetch_add(n, Ordering::Relaxed);"
+        replace(stats, record, record + f'''
+        #[cfg(target_os = "android")]
+        if let Some(app) = &counters.minclash_app {{
+            app.add_{direction}(n);
+        }}''')
+    replace(stats, "    pub fn proxy_counters(&self, proxy: &str) -> Option<Arc<ProxyTraffic>> {",
+            '''    #[cfg(target_os = "android")]
+    fn minclash_app_counter(&self, metadata: &Metadata) -> Option<Arc<ProxyTraffic>> {
+        if metadata.conn_type != meow_common::ConnType::Tun {
+            return None;
+        }
+        let uid = metadata.uid.filter(|uid| (1..=i32::MAX as u32).contains(uid)).map_or(-1, i64::from);
+        let mut apps = self.minclash_apps.lock();
+        if let Some(counter) = apps.get(&uid) {
+            return Some(Arc::clone(counter));
+        }
+        if apps.len() > 512 {
+            return apps.get(&-1).cloned();
+        }
+        Some(Arc::clone(apps.entry(uid).or_default()))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn minclash_app_totals(&self) -> BTreeMap<i64, (Int, Int)> {
+        self.minclash_apps.lock().iter().filter_map(|(&uid, counter)| {
+            let totals = (counter.upload_bytes(), counter.download_bytes());
+            (totals != (0, 0)).then_some((uid, totals))
+        }).collect()
+    }
+
+    pub fn proxy_counters(&self, proxy: &str) -> Option<Arc<ProxyTraffic>> {''')
+
+
+def apply_protection(source, overlay, replace, tunnel):
+    common = "crates/meow-common/src/"
+    shutil.copyfile(overlay / "minclash_protection.rs", source / common / "minclash_protection.rs")
+    replace(common + "lib.rs", "pub mod process_lookup;", '''#[cfg(target_os = "android")]
+pub mod minclash_protection;
+pub mod process_lookup;''')
+    replace(common + "metadata.rs", "    pub internal: bool,", '''    pub internal: bool,
+    #[cfg(target_os = "android")]
+    #[serde(skip)]
+    pub minclash_protected: bool,''')
+    replace(common + "metadata.rs", "            internal: false,", '''            internal: false,
+            #[cfg(target_os = "android")]
+            minclash_protected: false,''')
+    replace(common + "metadata.rs", "            internal: self.internal,", '''            internal: self.internal,
+            #[cfg(target_os = "android")]
+            minclash_protected: self.minclash_protected,''')
+    replace(common + "socket_protect.rs",
+            "async fn resolve_addrs_system(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {",
+            '''async fn resolve_addrs_system(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    #[cfg(target_os = "android")]
+    crate::minclash_protection::system_dns_blocked()?;''')
+
+    replace(tunnel, "        let mut scratch = DecisionHits::default();", '''        #[cfg(target_os = "android")]
+        if metadata.minclash_protected {
+            let name = metadata.uid.and_then(|uid| meow_common::minclash_protection::policy().apps.get(&uid))?;
+            let proxy = route.proxies.get(name.as_str())?;
+            meow_common::minclash_protection::check_outbound(proxy.adapter_type(), metadata).ok()?;
+            return Some(ResolvedTarget {
+                adapter: Arc::clone(proxy) as Arc<dyn ProxyAdapter>,
+                rule_name: SmolStr::new_static("MinClashProtection"),
+                rule_payload: SmolStr::from(name.as_str()),
+                route: Arc::clone(route),
+            });
+        }
+        let mut scratch = DecisionHits::default();''')
+    replace(tunnel, "    pub async fn resolve_proxy_lazy(&self, metadata: &mut Metadata) -> Option<ResolvedTarget> {",
+            '''    pub async fn resolve_proxy_lazy(&self, metadata: &mut Metadata) -> Option<ResolvedTarget> {
+        #[cfg(target_os = "android")]
+        if metadata.minclash_protected {
+            return self.resolve_proxy_flow(metadata).await;
+        }''')
+
+    proxy_parser = "crates/meow-config/src/proxy_parser.rs"
+    for method, conn in (("dial_tcp", "ProxyConn"), ("dial_udp", "ProxyPacketConn")):
+        signature = f"    async fn {method}(&self, metadata: &Metadata) -> Result<Box<dyn {conn}>> {{"
+        wrapped = signature + "\n        " + ("// The node's resolved dialer opts"
+                                               if method == "dial_tcp" else "meow_common::dialer_opts_scope(")
+        guard = '''\n        #[cfg(target_os = "android")]
+        meow_common::minclash_protection::check_outbound(self.adapter_type(), metadata)?;'''
+        replace(proxy_parser, wrapped, signature + guard + wrapped[len(signature):])
+        replace("crates/meow-proxy/src/direct.rs", signature, signature + guard)
+        chained = signature + "\n        " + ("// `[dialer, inner]`:" if method == "dial_tcp"
+                                               else "if !self.transparent {")
+        replace("crates/meow-proxy/src/group/dialer_proxy.rs", chained, signature + guard + chained[len(signature):])
+    replace("crates/meow-proxy/src/direct.rs",
+            "            let addrs: Vec<SocketAddr> =\n                tokio::net::lookup_host(",
+            '''            #[cfg(target_os = "android")]
+            meow_common::minclash_protection::system_dns_blocked()?;
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host(''')
+    replace(proxy_parser, '    if let Some(v) = config.get("dns") {\n        let entries:', '''    let nameservers = config.get("dns");
+    #[cfg(target_os = "android")]
+    let nameservers = nameservers.filter(|_| meow_common::minclash_protection::policy().strict_dns.is_none());
+    if let Some(v) = nameservers {
+        let entries:''')
+
+    # Mihomo's #DIRECT selects direct transport. For encrypted resolvers
+    # meow interprets a fragment as TLS SNI, breaking certificate validation.
+    # Normalize at the entry parser so policies and live reloads agree and
+    # the original URLs remain intact for controller saves.
+    replace("crates/meow-dns/src/upstream.rs", "        let mut head: Cow<'_, str> = Cow::Borrowed(s);", '''
+        #[cfg(target_os = "android")]
+        let s = if is_encrypted_form && s.ends_with("#DIRECT")
+            && std::env::var("MINCLASH_MODULE_TRIAL").as_deref() == Ok("1")
+        {
+            s.strip_suffix("#DIRECT").unwrap_or(s)
+        } else {
+            s
+        };
+        let mut head: Cow<'_, str> = Cow::Borrowed(s);''')
+
+    # Keep private nodes in their provider. Promoting them to top-level
+    # proxies would expose them to include-all-proxies subscription groups.
+    provider = "crates/meow-config/src/proxy_provider.rs"
+    replace(provider, "enum Vehicle {\n    File(PathBuf),", '''enum Vehicle {
+    Inline,
+    File(PathBuf),''')
+    replace(provider, '            t => return Err(format!("unknown proxy-provider type \'{t}\'")),', '''
+            #[cfg(target_os = "android")]
+            "inline" if crate::module_trial::enabled() => (Vehicle::Inline, "Inline"),
+            t => return Err(format!("unknown proxy-provider type '{t}'")),''')
+    replace(provider, "            Vehicle::File(path) => tokio::fs::read_to_string(path)", '''
+            Vehicle::Inline => self.def.extra.get("payload")
+                .map(|payload| (payload.0.to_string(), None))
+                .ok_or_else(|| "inline proxy-provider requires a payload".to_owned()),
+            Vehicle::File(path) => tokio::fs::read_to_string(path)''')
+    replace(provider, "            Vehicle::File(_) => Err(e),", "            Vehicle::File(_) | Vehicle::Inline => Err(e),")
+    replace(provider, "matches!(self.vehicle, Vehicle::File(_))",
+            "matches!(self.vehicle, Vehicle::File(_) | Vehicle::Inline)")
+    replace(provider, "if matches!(provider.vehicle, Vehicle::File(_)) {", "if provider.is_file_vehicle() {")
+    replace(provider, "if strict && self.is_file_vehicle() {",
+            "if (strict && self.is_file_vehicle()) || matches!(self.vehicle, Vehicle::Inline) {")
+
+    dns_parser = "crates/meow-config/src/dns_parser.rs"
+    replace(dns_parser, "    validate_node_policy_sources(raw)?;", '''    #[cfg(target_os = "android")]
+    let protection = {
+        let policy = meow_common::minclash_protection::policy();
+        for target in policy.apps.values().chain(policy.strict_dns.iter().map(|dns| &dns.proxy)) {
+            if !proxy_registry.contains_key(target.as_str()) {
+                anyhow::bail!("protected proxy is missing: {target}");
+            }
+        }
+        policy
+    };
+    validate_node_policy_sources(raw)?;''')
+    replace(dns_parser, "    // The same `prefer-h3` rewrite for `nameserver-policy` values", '''    #[cfg(target_os = "android")]
+    let (main_urls, direct_ns_urls) = if let Some(policy) = &protection.strict_dns {
+        let through_proxy = |mut entries: Vec<NameServerEntry>| {
+            for entry in &mut entries {
+                entry.proxy = Some(policy.proxy.clone());
+            }
+            entries
+        };
+        (through_proxy(main_urls), through_proxy(direct_ns_urls))
+    } else {
+        (main_urls, direct_ns_urls)
+    };
+
+    // The same `prefer-h3` rewrite for `nameserver-policy` values''')
+    replace(dns_parser, '''        Some(Arc::new(
+            Resolver::new_with_bootstrap_with_proxies(
+                proxy_ns_urls,''', '''        let resolver = Resolver::new_with_bootstrap_with_proxies(
+                proxy_ns_urls,''')
+    replace(dns_parser, '''            .map_err(|e| anyhow::anyhow!("proxy-server-nameserver: {e}"))?,
+        ))
+    };''', '''            .map_err(|e| anyhow::anyhow!("proxy-server-nameserver: {e}"))?;
+        #[cfg(target_os = "android")]
+        let resolver = if protection.strict_dns.as_ref().is_some_and(|policy| policy.bootstrap) {
+            resolver.with_minclash_bootstrap()
+        } else {
+            resolver
+        };
+        Some(Arc::new(resolver))
+    };''')
+
+    resolver = "crates/meow-dns/src/resolver.rs"
+    replace(resolver, "    direct: Option<Arc<Resolver>>,", '''    direct: Option<Arc<Resolver>>,
+    #[cfg(target_os = "android")]
+    minclash_bootstrap: bool,''')
+    for initializer in ("            direct: None,\n        }\n    }",
+                        "            direct: None,\n        })\n    }"):
+        replace(resolver, initializer, initializer.replace("            direct: None,",
+                '''            direct: None,
+            #[cfg(target_os = "android")]
+            minclash_bootstrap: false,'''))
+    replace(resolver, "    /// Resolve `host` to every enabled address.", '''    #[cfg(target_os = "android")]
+    pub fn with_minclash_bootstrap(mut self) -> Self {
+        self.minclash_bootstrap = true;
+        self
+    }
+
+    /// Resolve `host` to every enabled address.''')
+    replace(resolver, "        if meow_common::socket_protect::in_dns_via_proxy_dial() {", '''        let in_proxy_dial = meow_common::socket_protect::in_dns_via_proxy_dial();
+        #[cfg(target_os = "android")]
+        let in_proxy_dial = in_proxy_dial && !self.minclash_bootstrap;
+        if in_proxy_dial {''')
+    replace(resolver, "            let mut ips: Vec<IpAddr> = tokio::net::lookup_host((host, 0u16))", '''            #[cfg(target_os = "android")]
+            meow_common::minclash_protection::system_dns_blocked()?;
+            let mut ips: Vec<IpAddr> = tokio::net::lookup_host((host, 0u16))''')
+    replace("crates/meow-dns/src/client.rs", "            conn_type: ConnType::Inner,\n            host,",
+            '''            conn_type: ConnType::Inner,
+            #[cfg(target_os = "android")]
+            minclash_protected: meow_common::minclash_protection::policy().strict_dns.is_some(),
+            host,''')

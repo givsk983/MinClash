@@ -63,10 +63,15 @@ final class ModuleReleaseNotes {
         boolean pending = status != null && status.pendingFunctionalRevision() > 0;
         int current = status == null ? 0 : pending ? status.pendingFunctionalRevision() : status.functionalRevision();
         boolean update = status != null && (pending ? status.pendingUpdateAvailable(target) : status.updateAvailable(target));
-        StringBuilder message = new StringBuilder("内置模块 " + bundled.version());
+        StringBuilder message = new StringBuilder("内置模块 " + bundled.label());
         if (update && current > 0) {
             if (pending) message.insert(0, "待生效模块 " + status.pendingVersion + " → ");
             else if (!status.version.isEmpty()) message.insert(0, "当前模块 " + status.version + " → ");
+            message.append('\n').append(bundled.revisionChange(current));
+        }
+        if (bundled.rustOnly()) {
+            message.append("\n\n此包不含 Go 内核。配置不兼容或启动失败时无法回退到 Go。"
+                + "如需应用绕过 TUN 或非默认协议栈，请使用双内核版。");
         }
         Release latest = releases.get(target);
         if (latest == null) return message + "\n\n此版本的更新内容暂不可用。";

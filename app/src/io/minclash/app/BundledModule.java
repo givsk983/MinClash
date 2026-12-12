@@ -13,8 +13,13 @@ import java.util.Properties;
 final class BundledModule {
     static final String ASSET = "minclash-module.zip";
 
-    record Info(String version, int versionCode, int revision) {
+    record Info(String version, int versionCode, int revision, boolean rustOnly) {
+        Info(String version, int versionCode, int revision) { this(version, versionCode, revision, false); }
         boolean valid() { return !version.isEmpty() && versionCode > 0 && revision > 0; }
+        String label() { return version + (rustOnly ? " · Rust 单内核" : ""); }
+        String revisionChange(int current) {
+            return current > 0 ? "功能修订 " + current + " → " + revision : "模块功能有更新";
+        }
     }
 
     static Info info(Context context) throws IOException {
@@ -25,7 +30,8 @@ final class BundledModule {
         try {
             Info info = new Info(values.getProperty("version", ""),
                 Integer.parseInt(values.getProperty("versionCode", "0")),
-                Integer.parseInt(values.getProperty("revision", "0")));
+                Integer.parseInt(values.getProperty("revision", "0")),
+                Boolean.parseBoolean(values.getProperty("rustOnly")));
             if (!info.valid()) throw new IOException("内置模块版本信息无效。");
             return info;
         } catch (NumberFormatException error) { throw new IOException("内置模块版本信息无效。", error); }

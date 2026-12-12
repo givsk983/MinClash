@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) · **English** · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-A Root TUN client for Android with Mihomo and a bundled KernelSU / Magisk module.
+An Android Root TUN client with a bundled module for KernelSU, APatch and Magisk. Release 4.5.2 uses the Rust core (meow-rs) without a Go Mihomo fallback.
 
 [Download latest release](https://github.com/givsk983/MinClash/releases/latest) · [Changelog (Chinese)](../CHANGELOG.md)
 

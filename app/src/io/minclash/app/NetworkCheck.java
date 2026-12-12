@@ -12,7 +12,8 @@ import javax.net.ssl.SSLException;
 enum NetworkCheck {
     GOOGLE("Google", "https://www.google.com/generate_204", "GET", 204),
     BAIDU("百度", "https://www.baidu.com/", "HEAD", 200),
-    CLOUDFLARE("Cloudflare", "https://www.cloudflare.com/cdn-cgi/trace", "GET", 200);
+    // Unified delay probes use HEAD, which the trace endpoint rejects.
+    CLOUDFLARE("Cloudflare", "https://cp.cloudflare.com/generate_204", "GET", 204);
 
     enum State { REACHABLE, TIMEOUT, DNS_ERROR, TLS_ERROR, UNREACHABLE, HTTP_ERROR }
     private record Sample(State state, long latencyMs, int responseCode) {}

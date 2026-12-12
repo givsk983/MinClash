@@ -37,6 +37,16 @@ public final class TunBypassCheck {
             require(((Map<?, ?>) live.get("tun")).get("exclude-package").equals(List.of(GAME)), "bypass survives all proxy modes");
         }
         byte[] restored = Profile.withPersonalRules(source, overrides, List.of(), Set.of());
+        Profile.checkRustOnlyTun(restored);
+        Profile.checkRustOnlyTun(Profile.withTunSettings(restored, new TunSettings("mips", 1360)));
+        try {
+            Profile.checkRustOnlyTun(merged);
+            throw new AssertionError("Rust-only upgrade with live app exclusions");
+        } catch (IOException expected) { require(expected.getMessage().contains("绕过 TUN"), "explain incompatible bypass"); }
+        try {
+            Profile.checkRustOnlyTun(Profile.withTunSettings(restored, new TunSettings("mixed", 1500)));
+            throw new AssertionError("Rust-only upgrade with staged non-default stack");
+        } catch (IOException expected) { require(expected.getMessage().contains("协议栈"), "explain incompatible stack"); }
         require(!((Map<?, ?>) yaml(restored).get("tun")).containsKey("exclude-package")
             && ((Map<?, ?>) yaml(restored).get("dns")).get("enhanced-mode").equals("fake-ip"), "removal restores normal TUN and original DNS mode");
         RoutingStore.State decoded = RoutingStore.decodeState(RoutingStore.encodeState(state));

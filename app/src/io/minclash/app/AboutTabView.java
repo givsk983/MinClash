@@ -8,7 +8,6 @@ import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.widget.Button;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -60,18 +59,13 @@ final class AboutTabView {
         identityRow.addView(identityText, identityTextParams);
         ui.add(identity, identityRow, 0);
 
-        HorizontalScrollView specScroll = new HorizontalScrollView(context);
-        specScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout specs = ui.row();
         specs.addView(ui.pill("Mihomo 内核", AppUi.TEXT, AppUi.SURFACE_ALT));
         LinearLayout.LayoutParams midSpec = new LinearLayout.LayoutParams(-2, -2);
         midSpec.setMarginStart(ui.dp(6));
         specs.addView(ui.pill("ARM64 · API 28+", AppUi.MUTED, AppUi.SURFACE_ALT), midSpec);
-        LinearLayout.LayoutParams endSpec = new LinearLayout.LayoutParams(-2, -2);
-        endSpec.setMarginStart(ui.dp(6));
-        specs.addView(ui.pill("KernelSU / APatch / Magisk", AppUi.MUTED, AppUi.SURFACE_ALT), endSpec);
-        specScroll.addView(specs);
-        ui.add(identity, specScroll, 14);
+        ui.add(identity, specs, 14);
+        ui.add(identity, ui.label("支持 KernelSU、APatch 和 Magisk", 12, AppUi.MUTED, false), 8);
         ui.add(page, identity, 18);
 
         // App Update Card

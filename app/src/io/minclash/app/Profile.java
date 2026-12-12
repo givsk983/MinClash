@@ -181,7 +181,8 @@ final class Profile {
             }
             applyAdvancedDns(root, yaml, state.dnsSettings(), !state.bypassedApps().isEmpty());
             if (!state.proxyDnsTarget().isEmpty()) applyProxyDns(root, yaml, state.proxyDnsTarget());
-            applyTunSettings(root, yaml, tun);
+            // normalizeRoot already installed the defaults in a freshly rendered profile.
+            if (!tun.equals(TunSettings.DEFAULT)) applyTunSettings(root, yaml, tun);
             StringWriter output = new StringWriter();
             yaml.serialize(root, output);
             byte[] rendered = output.toString().getBytes(StandardCharsets.UTF_8);
@@ -202,14 +203,31 @@ final class Profile {
     }
 
     static boolean hasTunBypass(byte[] content) throws IOException {
-        return field(routingRoot(content), "tun") instanceof MappingNode tun
-            && field(tun, "exclude-package") instanceof SequenceNode packages && !packages.getValue().isEmpty();
+        return field(routingRoot(content), "tun") instanceof MappingNode tun && hasTunBypass(tun);
+    }
+
+    private static boolean hasTunBypass(MappingNode tun) {
+        return field(tun, "exclude-package") instanceof SequenceNode packages && !packages.getValue().isEmpty();
+    }
+
+    // Check the profile that will be loaded on boot, including staged TUN settings.
+    static void checkRustOnlyTun(byte[] content) throws IOException {
+        if (!(field(routingRoot(content), "tun") instanceof MappingNode tun)) {
+            throw new IOException("当前配置缺少 TUN 设置，请先重新应用配置。");
+        }
+        if (hasTunBypass(tun)) {
+            throw new IOException("当前配置有应用绕过 TUN，无法使用 Rust 单内核版。请先取消绕过，或使用双内核版。");
+        }
+        if (field(tun, "stack") instanceof ScalarNode stack && !TunSettings.DEFAULT.stack().equals(stack.getValue())) {
+            throw new IOException("Rust 单内核版仅支持默认协议栈。请在「TUN 高级设置」恢复默认协议栈，或使用双内核版。");
+        }
     }
 
     static byte[] withTunSettings(byte[] content, TunSettings settings) throws IOException {
         MappingNode root = routingRoot(content);
         Yaml yaml = new Yaml();
-        if (!applyTunSettings(root, yaml, settings)) return content;
+        // The saved profile may contain non-default settings staged for the next start.
+        applyTunSettings(root, yaml, settings);
         StringWriter output = new StringWriter();
         yaml.serialize(root, output);
         byte[] updated = output.toString().getBytes(StandardCharsets.UTF_8);
@@ -217,12 +235,10 @@ final class Profile {
         return updated;
     }
 
-    private static boolean applyTunSettings(MappingNode root, Yaml yaml, TunSettings settings) throws IOException {
+    private static void applyTunSettings(MappingNode root, Yaml yaml, TunSettings settings) throws IOException {
         if (!(field(root, "tun") instanceof MappingNode tun)) throw new IOException("生成的配置缺少 TUN 设置。");
-        if (settings.equals(TunSettings.DEFAULT)) return false;
         setField(tun, yaml, "stack", yaml.represent(settings.stack()));
         setField(tun, yaml, "mtu", yaml.represent(settings.mtu()));
-        return true;
     }
 
     static byte[] withAdvancedDns(byte[] content, DnsSettings settings, boolean bypass) throws IOException {

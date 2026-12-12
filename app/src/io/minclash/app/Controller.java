@@ -6,10 +6,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 final class Controller {
@@ -77,7 +79,10 @@ final class Controller {
         String value = Module.runRoot("""
             read -r pid stamp boot < /data/adb/minclash/core.pid || exit 1
             case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
-            [ "$(readlink /proc/$pid/exe)" = /data/adb/modules/minclash/bin/mihomo ] || exit 1
+            case "$(readlink /proc/$pid/exe)" in
+                /data/adb/modules/minclash/bin/mihomo|/data/adb/modules/minclash/bin/meow) ;;
+                *) exit 1 ;;
+            esac
             [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || exit 1
             actual=$(sed 's/.*) //' /proc/$pid/stat | awk '{print $20}')
             [ "$actual" = "$stamp" ] || exit 1
@@ -122,7 +127,19 @@ final class Controller {
     }
 
     private static List<Group> readGroups(boolean probe) throws Exception {
-        JSONArray proxies = new JSONObject(probe ? probe("/group") : request("GET", "/group", "")).getJSONArray("proxies");
+        return parseGroups(new JSONObject(probe ? probe("/group") : request("GET", "/group", "")));
+    }
+
+    static List<Group> parseGroups(JSONObject response) throws JSONException {
+        // Go Mihomo returns an array. Rust meow returns the same groups keyed by name.
+        JSONArray proxies = response.optJSONArray("proxies");
+        if (proxies == null) {
+            JSONObject byName = response.getJSONObject("proxies");
+            proxies = new JSONArray();
+            for (Iterator<String> keys = byName.keys(); keys.hasNext();) {
+                proxies.put(byName.getJSONObject(keys.next()));
+            }
+        }
         List<Group> groups = new ArrayList<>();
         for (int i = 0; i < proxies.length(); i++) {
             JSONObject proxy = proxies.getJSONObject(i);
@@ -166,7 +183,7 @@ final class Controller {
         return overview(mode, groups).node();
     }
 
-    private static Overview overview(Mode mode, List<Group> groups) {
+    static Overview overview(Mode mode, List<Group> groups) {
         if (mode == Mode.DIRECT) return new Overview(mode, "直连", null);
         Group primary = primaryGroup(mode, groups);
         if (primary == null) return new Overview(mode, "未找到主代理", null);

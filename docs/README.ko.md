@@ -2,7 +2,7 @@
 
 [简体中文](../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **한국어**
 
-Mihomo와 KernelSU / Magisk 모듈이 포함된 루팅 Android용 TUN 클라이언트입니다.
+KernelSU, APatch, Magisk용 모듈이 포함된 루팅 Android용 TUN 클라이언트입니다. 4.5.2 배포판은 Rust 코어(meow-rs)만 사용하며 Go Mihomo로 전환할 수 없습니다.
 
 [최신 버전 다운로드](https://github.com/givsk983/MinClash/releases/latest) · [변경 내역 (중국어)](../CHANGELOG.md)
 

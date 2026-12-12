@@ -1,0 +1,249 @@
+use crate::policy::SavedPolicy;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::io;
+
+const FAMILIES: [&str; 2] = ["iptables", "ip6tables"];
+const ANCHOR: &str = "MC_PRIVACY";
+const HOLD: &str = "MC_PRIVACY_HOLD";
+const ACTIVE: &str = "MC_PRIVACY_RUN";
+const ANCHOR_JUMP: &str = "-A OUTPUT -j MC_PRIVACY";
+const HOLD_JUMP: &str = "-A OUTPUT -j MC_PRIVACY_HOLD";
+
+pub struct Firewall<F>(pub F);
+
+impl<F: Fn(&str, &[&str]) -> io::Result<String>> Firewall<F> {
+    fn call(&self, family: &str, args: &[&str]) -> io::Result<String> {
+        let mut command = vec!["-w", "5", "-t", "filter"];
+        command.extend_from_slice(args);
+        (self.0)(family, &command)
+    }
+
+    fn rule(&self, family: &str, operation: &str, chain: &str, rule: &[&str]) -> io::Result<()> {
+        let mut args = vec![operation, chain];
+        args.extend_from_slice(rule);
+        self.call(family, &args).map(|_| ())
+    }
+
+    fn ensure(&self, family: &str, chain: &str) -> io::Result<()> {
+        if self.call(family, &["-S", chain]).is_err() {
+            self.call(family, &["-N", chain])?;
+        }
+        Ok(())
+    }
+
+    fn list(&self, family: &str, chain: &str) -> io::Result<Vec<String>> {
+        let prefix = format!("-A {chain} ");
+        Ok(self.call(family, &["-S", chain])?.lines()
+            .filter(|line| line.starts_with(&prefix)).map(str::to_owned).collect())
+    }
+
+    fn attach_hold(&self, family: &str) -> io::Result<()> {
+        if self.list(family, "OUTPUT")?.first().map(String::as_str) != Some(HOLD_JUMP) {
+            self.call(family, &["-I", "OUTPUT", "1", "-j", HOLD])?;
+        }
+        Ok(())
+    }
+
+    fn detach(&self, family: &str, chain: &str, output: &[String]) -> io::Result<()> {
+        let jump = format!("-A OUTPUT -j {chain}");
+        for _ in output.iter().filter(|rule| **rule == jump) {
+            self.call(family, &["-D", "OUTPUT", "-j", chain])?;
+        }
+        Ok(())
+    }
+
+    pub fn fingerprint(&self, during_hold: bool) -> io::Result<String> {
+        let mut hash = Sha256::new();
+        for family in FAMILIES {
+            let output = self.list(family, "OUTPUT")?;
+            let anchor_index = usize::from(during_hold);
+            if (during_hold && output.first().map(String::as_str) != Some(HOLD_JUMP))
+                || (!during_hold && output.iter().any(|rule| rule == HOLD_JUMP))
+                || output.get(anchor_index).map(String::as_str) != Some(ANCHOR_JUMP)
+            {
+                return Err(io::Error::other("protection firewall has lost priority or is held"));
+            }
+            for chain in [ANCHOR, ACTIVE] {
+                let rules = self.call(family, &["-S", chain])?;
+                hash.update(format!("{family} {chain}\n{rules}\n"));
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
+    pub fn hold(&self, previous: &SavedPolicy, next: &SavedPolicy, replacements: &[u32]) -> io::Result<()> {
+        let uids = previous.apps().iter().chain(next.apps()).map(|app| app.uid)
+            .chain(replacements.iter().copied()).collect::<BTreeSet<_>>();
+        let uid_args = uids.iter().map(u32::to_string).collect::<Vec<_>>();
+        let mut rules = uid_args.iter().map(|uid| owner_reject(uid, false)).collect::<Vec<_>>();
+        if previous.strict_dns || next.strict_dns {
+            for protocol in ["tcp", "udp"] {
+                for port in ["53", "853"] {
+                    rules.push(vec!["-p", protocol, "--dport", port, "-j", "REJECT"]);
+                }
+            }
+        }
+        combine(self.hold_family(FAMILIES[0], &rules), self.hold_family(FAMILIES[1], &rules))
+    }
+
+    fn hold_family(&self, family: &str, rules: &[Vec<&str>]) -> io::Result<()> {
+        self.ensure(family, HOLD)?;
+        let modified = self.list(family, HOLD)?.iter().any(|line| {
+            line.rsplit_once(" -j ").and_then(|(_, jump)| jump.split_whitespace().next()) != Some("REJECT")
+        });
+        // Preserve old restrictions, including when a new rule cannot be installed.
+        let update = rules.iter().try_for_each(|rule| {
+            if modified {
+                let mut first = vec!["1"];
+                first.extend_from_slice(rule);
+                self.rule(family, "-I", HOLD, &first)
+            } else if self.rule(family, "-C", HOLD, rule).is_err() {
+                self.rule(family, "-A", HOLD, rule)
+            } else {
+                Ok(())
+            }
+        });
+        combine(update, self.attach_hold(family))
+    }
+
+    pub fn activate(&self, policy: &SavedPolicy) -> io::Result<String> {
+        let outputs = [self.list(FAMILIES[0], "OUTPUT")?, self.list(FAMILIES[1], "OUTPUT")?];
+        if outputs.iter().any(|output| output.first().map(String::as_str) != Some(HOLD_JUMP)) {
+            return Err(io::Error::other("protection HOLD must precede activation"));
+        }
+
+        let uids = policy.apps().iter().map(|app| app.uid).collect::<BTreeSet<_>>();
+        let uid_args = uids.iter().map(u32::to_string).collect::<Vec<_>>();
+        let mut rules = Vec::new();
+        if policy.strict_dns {
+            for protocol in ["tcp", "udp"] {
+                rules.push(vec!["-p", protocol, "--dport", "853", "-j", "REJECT"]);
+                rules.push(vec!["!", "-o", "minclash0", "-p", protocol, "--dport", "53", "-j", "REJECT"]);
+            }
+        }
+        rules.extend(uid_args.iter().map(|uid| owner_reject(uid, true)));
+
+        for (family, output) in FAMILIES.into_iter().zip(outputs) {
+            self.ensure(family, ANCHOR)?;
+            self.ensure(family, ACTIVE)?;
+            self.call(family, &["-F", ACTIVE])?;
+            for rule in &rules {
+                self.rule(family, "-A", ACTIVE, rule)?;
+            }
+            self.call(family, &["-F", ANCHOR])?;
+            self.rule(family, "-A", ANCHOR, &["-j", ACTIVE])?;
+            if output.get(1).map(String::as_str) != Some(ANCHOR_JUMP)
+                || output.iter().filter(|rule| *rule == ANCHOR_JUMP).count() != 1
+            {
+                self.detach(family, ANCHOR, &output)?;
+                self.call(family, &["-I", "OUTPUT", "2", "-j", ANCHOR])?;
+            }
+        }
+        for family in FAMILIES {
+            if self.list(family, ANCHOR)? != [format!("-A {ANCHOR} -j {ACTIVE}")]
+                || self.list(family, ACTIVE)?.len() != rules.len()
+            {
+                return Err(io::Error::other("unexpected protection firewall rules"));
+            }
+            for rule in &rules {
+                self.rule(family, "-C", ACTIVE, rule)?;
+            }
+        }
+        self.fingerprint(true)?;
+        for family in FAMILIES {
+            self.detach(family, HOLD, &self.list(family, "OUTPUT")?)?;
+            self.call(family, &["-F", HOLD])?;
+        }
+        self.fingerprint(false)
+    }
+
+    pub fn residual(&self) -> bool {
+        FAMILIES.iter().any(|family| [HOLD, ANCHOR].iter().any(|chain| {
+            self.call(family, &["-C", "OUTPUT", "-j", chain]).is_ok()
+        }))
+    }
+
+    pub fn remove(&self) -> io::Result<()> {
+        combine(self.remove_family(FAMILIES[0]), self.remove_family(FAMILIES[1]))
+    }
+
+    fn remove_family(&self, family: &str) -> io::Result<()> {
+        let table = match self.call(family, &["-S"]) {
+            Ok(rules) => rules,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                let message = error.to_string().to_ascii_lowercase();
+                if message.contains("table does not exist") || message.contains("protocol not available") {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+        };
+        let output = self.list(family, "OUTPUT")?;
+        for chain in [HOLD, ANCHOR] {
+            self.detach(family, chain, &output)?;
+        }
+        for chain in [ANCHOR, ACTIVE, HOLD] {
+            if table.lines().any(|line| line.strip_prefix("-N ") == Some(chain)) {
+                self.call(family, &["-F", chain])?;
+                self.call(family, &["-X", chain])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn owner_reject(uid: &str, tun_only: bool) -> Vec<&str> {
+    let mut rule = vec!["-m", "owner", "--uid-owner", uid];
+    if tun_only {
+        rule.extend(["!", "-o", "minclash0"]);
+    }
+    rule.extend(["-j", "REJECT"]);
+    rule
+}
+
+pub fn combine(first: io::Result<()>, second: io::Result<()>) -> io::Result<()> {
+    match (first, second) {
+        (Err(a), Err(b)) => Err(io::Error::other(format!("{a}\n{b}"))),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activation_never_flushes_when_ipv6_hold_has_lost_priority() {
+        let firewall = Firewall(|family: &str, args: &[&str]| {
+            assert_eq!(&args[4..], ["-S", "OUTPUT"]);
+            Ok(if family == "iptables" { HOLD_JUMP.into() } else { ANCHOR_JUMP.into() })
+        });
+        assert!(firewall.activate(&SavedPolicy::default()).is_err());
+    }
+
+    #[test]
+    fn partial_hold_still_attaches_blocks_and_checks_both_families() {
+        let insertions = std::cell::RefCell::new(Vec::new());
+        let firewall = Firewall(|family: &str, args: &[&str]| {
+            match &args[4..] {
+                ["-S", _] => Ok(String::new()),
+                ["-C", HOLD, ..] => Err(io::Error::other("missing rule")),
+                ["-A", HOLD, "-m", "owner", "--uid-owner", "110003", "-j", "REJECT"] => {
+                    if family == "iptables" { Err(io::Error::other("simulated v4 failure")) }
+                    else { Ok(String::new()) }
+                }
+                ["-I", "OUTPUT", "1", "-j", HOLD] => {
+                    insertions.borrow_mut().push(family.to_owned());
+                    Ok(String::new())
+                }
+                _ => panic!("unexpected firewall operation: {args:?}"),
+            }
+        });
+        let policy = SavedPolicy::default();
+        assert!(firewall.hold(&policy, &policy, &[110003]).is_err());
+        assert_eq!(*insertions.borrow(), FAMILIES);
+    }
+}

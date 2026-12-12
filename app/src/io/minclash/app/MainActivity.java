@@ -582,7 +582,10 @@ public final class MainActivity extends ThemedActivity {
         moduleNotesButton.setOnClickListener(view -> showModuleReleaseNotes());
         add(moduleCard, moduleNotesButton, 12);
         installButton = button("安装内置模块", true);
-        installButton.setOnClickListener(view -> confirmInstall());
+        installButton.setOnClickListener(view -> {
+            if (status == null) execute("", Module::status);
+            else confirmInstall();
+        });
         add(moduleCard, installButton, 14);
         exportButton = button("导出模块安装包", false);
         exportButton.setOnClickListener(view -> exportModule());
@@ -986,7 +989,11 @@ public final class MainActivity extends ThemedActivity {
 
     private void toggleTun() {
         if (status == null) { refresh(); return; }
-        if (!status.installed()) { selectPage(2); return; }
+        if (!status.installed()) {
+            selectPage(2);
+            settingsNavigation.show("module");
+            return;
+        }
         boolean stop = isActive();
         Context appContext = getApplicationContext();
         mutate("", true, () -> {
@@ -1465,6 +1472,7 @@ public final class MainActivity extends ThemedActivity {
                     if (replacing && !before.pendingUpdateAvailable(bundledModule.revision())) {
                         throw new IOException("待生效模块状态已变化，请刷新模块状态。");
                     }
+                    if (bundledModule.rustOnly() && before.profile) Profile.checkRustOnlyTun(Module.readProfile());
                     BundledModule.install(this);
                     Module.Status after = Module.status();
                     if (replacing && (after.pendingFunctionalRevision() != bundledModule.revision()
@@ -1482,7 +1490,8 @@ public final class MainActivity extends ThemedActivity {
         Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         picker.setType("application/zip");
         picker.addCategory(Intent.CATEGORY_OPENABLE);
-        picker.putExtra(Intent.EXTRA_TITLE, "MinClash-Root-v" + bundledModule.version() + ".zip");
+        picker.putExtra(Intent.EXTRA_TITLE, "MinClash-Root-v" + bundledModule.version()
+            + (bundledModule.rustOnly() ? "-rust.zip" : ".zip"));
         startActivityForResult(picker, EXPORT_MODULE);
     }
 
@@ -5011,15 +5020,19 @@ public final class MainActivity extends ThemedActivity {
         updateNetworkCheckAction();
         renderAbout();
         autoUpdateSummary.setText(SubscriptionUpdateJob.summary(this, appPreferences()));
-        moduleSummary.setText("内置模块 " + (bundledModule.valid() ? bundledModule.version() : "信息不可用")
-            + (pending ? "\n待生效模块 " + status.pendingVersion
+        boolean newerInstalled = installed && status.functionalRevision() > bundledModule.revision();
+        moduleSummary.setText("内置模块 " + (bundledModule.valid() ? bundledModule.label() : "信息不可用")
+            + (status == null ? "\n请授权 Root 并检测当前模块状态。"
+            : pending ? "\n待生效模块 " + status.pendingVersion
                 + (pendingUpdate ? "。可先更新至 " + bundledModule.version() + "，再重启手机。" : "，重启手机后生效。")
             : installed ? "\n当前模块 " + (status.version.isEmpty() ? "版本未知" : status.version)
-                + (moduleUpdate ? "\n模块功能有更新，可按需安装。" : "\n现有模块可继续使用，无需重装。")
+                + (moduleUpdate ? "\n" + bundledModule.revisionChange(status.functionalRevision()) + "，可按需安装。"
+                    : "\n现有模块可继续使用，无需重装。")
             : "\n无需另外下载，授权 Root 后即可安装。"));
-        installButton.setText(pendingUpdate ? "更新待生效模块" : pending ? "等待重启" : moduleUpdate ? "更新模块"
+        installButton.setText(status == null ? "检测模块状态" : pendingUpdate ? "更新待生效模块"
+            : pending ? "等待重启" : newerInstalled ? "已安装更高修订版" : moduleUpdate ? "更新模块"
             : installed ? "重新安装模块" : "安装内置模块");
-        installButton.setEnabled(!busy && (!pending || pendingUpdate) && bundledModule.valid());
+        installButton.setEnabled(!busy && !newerInstalled && (!pending || pendingUpdate) && bundledModule.valid());
         if (installButton.isActivated() != (!installed || moduleUpdate)) styleButton(installButton, !installed || moduleUpdate);
         moduleNotesButton.setEnabled(bundledModule.valid());
         exportButton.setEnabled(!busy && bundledModule.valid());
@@ -5082,7 +5095,7 @@ public final class MainActivity extends ThemedActivity {
             : status.keepAlive.needsRestart(running) ? "有更改待应用 · 下次启动生效"
             : status.keepAlive.configured() == TcpKeepAlive.Mode.OFF ? "已关闭 · 按需启用"
             : running ? "已开启 · " + status.keepAlive.configured().label : "已选择" + status.keepAlive.configured().label + " · 下次启动生效");
-        settingsNavigation.summary("module", pendingUpdate ? "待生效模块可更新"
+        settingsNavigation.summary("module", status == null ? "待检测 · 查看内置模块与安装说明" : pendingUpdate ? "待生效模块可更新"
             : pending ? "已提交安装 · 等待重启" : moduleUpdate ? "有功能更新 · 可按需安装"
             : installed ? "当前 " + status.version + " · 可继续使用" : "首次使用请安装内置模块");
         if (visible && !busy && status != null) ProxyNotificationService.sync(this, notification && enabled && isActive());

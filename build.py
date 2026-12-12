@@ -45,6 +45,9 @@ def read_module_archive(path, expected_sha256=None):
 
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
+            if "rust-only-test" in archive.namelist():
+                raise RuntimeError(f"Rust-only test modules cannot be embedded in an APK: {path}")
+            rust_only = "rust-standalone" in archive.namelist()
             if archive.namelist().count("module.prop") != 1:
                 raise RuntimeError(f"Expected exactly one module.prop in {path}.")
             properties_text = archive.read("module.prop").decode("utf-8")
@@ -70,7 +73,10 @@ def read_module_archive(path, expected_sha256=None):
         value = properties.get(key, "")
         if not re.fullmatch(r"[0-9]{1,10}", value) or not 0 < int(value) <= 2_147_483_647:
             raise RuntimeError(f"Invalid module {key} in {path}.")
-    return ModuleArchive(data, digest, "".join(f"{key}={properties[key]}\n" for key in metadata_keys))
+    metadata = "".join(f"{key}={properties[key]}\n" for key in metadata_keys)
+    if rust_only:
+        metadata += "rustOnly=true\n"
+    return ModuleArchive(data, digest, metadata)
 
 
 def sha256(path):
@@ -117,15 +123,16 @@ def reset_compilation_directory(name):
     return directory
 
 
-def store_verified_apk(apk, aapt2):
+def store_verified_apk(apk, aapt2, output=None):
+    output = output or DIST
     badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk)], encoding="utf-8")
     package = re.search(r"^package: name='io\.minclash\.app' versionCode='[0-9]+' "
                         r"versionName='([0-9]+\.[0-9]+\.[0-9]+)'(?: |$)", badging, re.MULTILINE)
     if not package:
         raise RuntimeError("Cannot determine the MinClash version from the signed APK.")
-    versioned = DIST / f"MinClash-{package[1]}.apk"
-    current = DIST / "MinClash.apk"
-    with tempfile.TemporaryDirectory(dir=DIST) as temporary:
+    versioned = output / f"MinClash-{package[1]}.apk"
+    current = output / "MinClash.apk"
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
         stage = Path(temporary)
         shutil.copyfile(apk, stage / versioned.name)
         shutil.copyfile(stage / versioned.name, stage / current.name)
@@ -145,10 +152,10 @@ def store_verified_apk(apk, aapt2):
 
 
 @contextmanager
-def build_lock():
-    # Compilation and packaging share working files as well as the two APK names.
-    BUILD.mkdir(exist_ok=True)
-    with (BUILD / "minclash-build.lock").open("a+b") as lock:
+def build_lock(directory=None):
+    directory = BUILD if directory is None else directory
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "minclash-build.lock").open("a+b") as lock:
         try:
             if os.name == "nt":
                 import msvcrt
@@ -162,7 +169,7 @@ def build_lock():
         yield
 
 
-def build_apk(yaml_jar, apache_license, module_archive, keystore, release):
+def build_apk(yaml_jar, apache_license, module_archive, keystore, release, output=None):
     sdk_path = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk_path and os.name == "nt":
         sdk_path = Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk"
@@ -226,7 +233,7 @@ def build_apk(yaml_jar, apache_license, module_archive, keystore, release):
     print(verified, end="")
     if release and f"Signer #1 certificate SHA-256 digest: {RELEASE_CERT_SHA256}" not in verified.splitlines():
         raise RuntimeError("The signing certificate differs from the published MinClash APK.")
-    store_verified_apk(apk, sdk_tool("aapt2"))
+    store_verified_apk(apk, sdk_tool("aapt2"), output)
 
 
 def ndk_clang():
@@ -273,35 +280,96 @@ def build_live_profile():
     return binary
 
 
-def build_module(core, license_path):
-    with core.open("rb") as source:
-        elf = source.read(64)
-    if elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", elf, 18)[0] != 183:
-        raise RuntimeError("Expected a little-endian ARM64 ELF for the Magisk module.")
+def build_protection():
+    target = "aarch64-linux-android"
+    cargo = os.environ.get("MINCLASH_CARGO", "cargo")
+    manifest = ROOT / "module-src/protection/Cargo.toml"
+    target_dir = BUILD / "rust-protection-target"
+    env = dict(os.environ,
+               CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=str(ndk_clang()),
+               CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=(
+                   "-C link-arg=--target=aarch64-linux-android28 -C link-arg=-Wl,-z,max-page-size=16384"))
+    subprocess.run([cargo, "build", "--locked", "--release", "--target", target,
+                    "--target-dir", str(target_dir), "--manifest-path", str(manifest)], env=env, check=True)
+    binary = target_dir / target / "release/minclash-protection"
+    check_arm64_elf(binary)
+    return binary
 
-    def add(target, source, path, permissions=0o644):
+
+def check_arm64_elf(path):
+    with path.open("rb") as source:
+        elf = source.read(64)
+    if len(elf) < 64 or elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", elf, 18)[0] != 183:
+        raise RuntimeError(f"Expected a little-endian ARM64 ELF for the Root module: {path}")
+
+
+def build_module(core, license_path, rust_trial=None, *, rust_default=None, standalone=False):
+    rust_only = core is None
+    if standalone and not rust_only:
+        raise ValueError("Standalone builds must omit Go")
+    if rust_only and (rust_default is None or license_path is not None):
+        raise ValueError("A Rust-only module requires a default Rust core and no Go license")
+    if not rust_only:
+        check_arm64_elf(core)
+    if rust_trial is not None and rust_default is not None:
+        raise ValueError("Choose either the Rust trial or the Rust default")
+    rust = rust_default if rust_trial is None else rust_trial
+    if rust is not None:
+        check_arm64_elf(rust / "meow")
+        check_arm64_elf(rust / "libc++_shared.so")
+        if not (rust / "LICENSE-meow.txt").is_file():
+            raise RuntimeError(f"Rust core is missing its meow license: {rust}")
+
+    def entry(path, permissions=0o644):
         info = zipfile.ZipInfo(path)
         info.create_system = 3
         info.external_attr = (0o100000 | permissions) << 16
         info.compress_type = zipfile.ZIP_DEFLATED
-        with source.open("rb") as file, target.open(info, "w") as entry:
-            shutil.copyfileobj(file, entry)
+        return info
+
+    def add(target, source, path, permissions=0o644):
+        with source.open("rb") as file, target.open(entry(path, permissions), "w") as output:
+            shutil.copyfileobj(file, output)
 
     version = next(line.removeprefix("version=") for line in
                    (ROOT / "module/module.prop").read_text(encoding="utf-8").splitlines()
                    if line.startswith("version="))
     socket_request = build_socket_request()
     live_profile = build_live_profile()
-    module_archive = BUILD / f"MinClash-Root-arm64-v{version}.zip"
+    protection = build_protection() if rust is not None else None
+    suffix = "-rust-trial" if rust_trial is not None else ""
+    if rust_only:
+        suffix = "-rust" if standalone else "-rust-only"
+    module_archive = BUILD / f"MinClash-Root-arm64-v{version}{suffix}.zip"
     with zipfile.ZipFile(module_archive, "w") as target:
         for source in sorted((ROOT / "module").iterdir()):
+            if rust_only and source.name == "MIHOMO-SOURCE.txt":
+                continue
             if source.suffix == ".sh" and b"\r" in source.read_bytes():
                 raise RuntimeError(f"Use LF line endings in {source}")
+            if standalone and source.name == "module.prop":
+                metadata = source.read_text(encoding="utf-8").splitlines()
+                metadata = ["description=Rust meow-rs ARM64 with application protection and strict DNS. No Go fallback."
+                            if line.startswith("description=") else line for line in metadata]
+                target.writestr(entry(source.name), ("\n".join(metadata) + "\n").encode())
+                continue
             add(target, source, source.name, 0o755 if source.suffix == ".sh" else 0o644)
-        add(target, core, "bin/mihomo", 0o755)
+        if rust_only:
+            target.writestr(entry("rust-standalone" if standalone else "rust-only-test"), b"")
+        else:
+            add(target, core, "bin/mihomo", 0o755)
         add(target, socket_request, "bin/socket-request", 0o755)
         add(target, live_profile, "bin/live-profile", 0o755)
-        add(target, license_path, "LICENSE-mihomo.txt")
+        if not rust_only:
+            add(target, license_path, "LICENSE-mihomo.txt")
+        if rust is not None:
+            add(target, ROOT / "experiments/rust-core/module-trial.sh", "rust-trial.sh", 0o755)
+            add(target, protection, "bin/protection", 0o755)
+            add(target, rust / "meow", "bin/meow", 0o755)
+            add(target, rust / "libc++_shared.so", "bin/libc++_shared.so")
+            add(target, rust / "LICENSE-meow.txt", "LICENSE-meow.txt")
+        if rust_default is not None:
+            target.writestr(entry("rust-default"), b"")
     return module_archive
 
 
@@ -310,13 +378,37 @@ def main():
     parser.add_argument("--release", action="store_true", help="Require the published APK signing certificate.")
     parser.add_argument("--module-zip", type=Path, help="Build only the APK using an existing MinClash module ZIP.")
     parser.add_argument("--module-sha256", help="Expected SHA-256 of the ZIP supplied with --module-zip.")
+    rust_tests = parser.add_mutually_exclusive_group()
+    rust_tests.add_argument("--rust-trial-module", type=Path, help="Build a local dual-core Root module using the ARM64 build_rust_core.py output directory.")
+    rust_tests.add_argument("--rust-only-module", type=Path, help="Build a Rust-only module for isolated tests using the ARM64 build_rust_core.py output directory.")
+    rust_tests.add_argument("--rust-only-apk", type=Path, help="Build an APK with an installable Rust-only module from ARM64 build_rust_core.py output.")
     options = parser.parse_args()
+    if options.rust_only_apk and options.module_zip:
+        parser.error("--rust-only-apk cannot be combined with --module-zip.")
     if (options.module_zip is None) != (options.module_sha256 is None):
         parser.error("--module-zip and --module-sha256 must be supplied together.")
     if options.module_sha256 is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", options.module_sha256):
         parser.error("--module-sha256 must contain 64 hexadecimal digits.")
+    if (options.rust_trial_module is not None or options.rust_only_module is not None) and (
+            options.release or options.module_zip is not None):
+        parser.error("Rust test module builds cannot be combined with APK build options.")
     with build_lock():
-        assemble(options)
+        if options.rust_only_module is not None:
+            path = build_module(None, None, rust_default=options.rust_only_module)
+            print(f"Rust-only test module: {path}\nSHA-256: {sha256(path)}")
+        elif options.rust_trial_module is not None:
+            core, license_path, _ = build_mihomo(download, ndk_clang())
+            path = build_module(core, license_path, options.rust_trial_module)
+            print(f"Rust trial module: {path}\nSHA-256: {sha256(path)}")
+        else:
+            assemble(options)
+
+
+def build_default_rust():
+    from build_rust_core import RUST_BUILD, build_rust_core
+
+    with build_lock(RUST_BUILD):
+        return build_rust_core("aarch64-linux-android").parent
 
 
 def assemble(options):
@@ -327,21 +419,27 @@ def assemble(options):
     if options.module_zip is not None:
         module_archive = read_module_archive(options.module_zip, options.module_sha256)
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
-    DIST.mkdir(exist_ok=True)
+    output = DIST / "rust-only" if options.rust_only_apk else DIST
+    output.mkdir(parents=True, exist_ok=True)
     yaml_jar = download(YAML_JAR, f"https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/{SNAKEYAML}/{YAML_JAR}",
                         "e6682acf1ace77508ef13649cbf4f8d09d2cf5457bdb61d25ffb6ac0233d78dd")
     apache_license = download("apache-2.0-LICENSE", "https://www.apache.org/licenses/LICENSE-2.0.txt",
                               "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30")
     module_path = None
-    if module_archive is None:
-        core, mihomo_license, core_source = build_mihomo(download, ndk_clang())
-        module_path = build_module(core, mihomo_license)
+    core_source = None
+    if options.rust_only_apk:
+        module_path = build_module(None, None, rust_default=options.rust_only_apk, standalone=True)
         module_archive = read_module_archive(module_path)
-    build_apk(yaml_jar, apache_license, module_archive, keystore, options.release)
+    elif module_archive is None:
+        core, mihomo_license, core_source = build_mihomo(download, ndk_clang())
+        module_path = build_module(core, mihomo_license, rust_default=build_default_rust())
+        module_archive = read_module_archive(module_path)
+    build_apk(yaml_jar, apache_license, module_archive, keystore, options.release, output)
     if module_path is not None:
-        (DIST / module_path.name).write_bytes(module_archive.data)
-        shutil.copyfile(core_source, DIST / core_source.name)
-    apk = DIST / "MinClash.apk"
+        (output / module_path.name).write_bytes(module_archive.data)
+        if core_source is not None:
+            shutil.copyfile(core_source, output / core_source.name)
+    apk = output / "MinClash.apk"
     print(f"APK (module included): {apk}\nSHA-256: {sha256(apk)}")
 
 

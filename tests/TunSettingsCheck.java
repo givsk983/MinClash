@@ -28,6 +28,15 @@ public final class TunSettingsCheck {
         require(tun(RoutingStore.keepRuntimeTun(configured, running, custom)).equals(defaults),
             "hot reload leaves the running TUN on the old settings while the new values are staged");
         require(tun(configured).equals(values), "the persisted profile retains staged settings");
+        TunSettings nextMtu = new TunSettings("mips", 1360);
+        byte[] staged = RoutingStore.render(state, nextMtu);
+        require(tun(RoutingStore.keepRuntimeTun(staged, running, nextMtu)).equals(defaults)
+            && tun(staged).get("mtu").equals(1360), "staging only MTU must not change the live default MTU");
+        JSONObject customRuntime = new JSONObject("{\"tun\":{\"enable\":true,\"stack\":\"Mixed\",\"mtu\":1400}}");
+        require(tun(RoutingStore.keepRuntimeTun(RoutingStore.render(state), customRuntime, TunSettings.DEFAULT)).equals(values),
+            "staging a reset must keep live custom settings");
+        require(RoutingStore.keepRuntimeTun(configured, customRuntime, custom) == configured,
+            "equal runtime and saved settings need no YAML rewrite");
         require(tun(RoutingStore.render(state.withSource(source, "new-subscription"), custom)).equals(values),
             "device settings survive changes to the source profile");
         try { TunSettings.fromJson(new JSONObject("{\"stack\":\"mips\",\"mtu\":1279}")); throw new AssertionError("invalid MTU"); }

@@ -38,11 +38,9 @@ hotspot_tables_available() {
 hotspot_filter6_available() { hotspot_iptables -6 -t filter -S FORWARD >/dev/null 2>&1; }
 hotspot_commands_available() { [ -x "$IP" ] && [ -x /system/bin/settings ]; }
 hotspot_ipv4_uplink() {
-    if [ -n "${1:-}" ]; then
-        printf '%s\n' "$1" | grep -q '^-4 '
-    else
-        uplink_routes | awk '$1 == "-4" { found=1 } END { exit !found }'
-    fi
+    # An empty policy snapshot can mean that only restricted routes exist.
+    # Raw route tables must not override the supervisor's decision.
+    printf '%s\n' "${1:-}" | grep -q '^-4 '
 }
 
 hotspot_preflight() {
