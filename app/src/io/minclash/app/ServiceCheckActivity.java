@@ -146,7 +146,7 @@ public final class ServiceCheckActivity extends ThemedActivity {
     private Route readRoute() throws Exception {
         Module.Status module = Module.status();
         if (!module.running() || !module.control) throw new IOException("TUN 未就绪");
-        Controller.Overview overview = Controller.overview();
+        Controller.Overview overview = Controller.overview(module);
         if (overview.mode() != Controller.Mode.DIRECT && "暂不可用".equals(overview.node())) {
             throw new IOException("TUN 或控制接口未就绪");
         }

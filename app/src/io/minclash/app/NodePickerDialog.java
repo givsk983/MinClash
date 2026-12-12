@@ -1,0 +1,431 @@
+package io.minclash.app;
+
+import static io.minclash.app.AppUi.*;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Handler;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/** Owns node filtering, subscription-scoped favorites and the lifetime of latency probes. */
+final class NodePickerDialog {
+    private final Activity activity;
+    private final AppUi ui;
+    private final SharedPreferences prefs;
+    private final Handler main;
+    private final BooleanSupplier busy;
+    private final Supplier<String> activeAddress;
+    private final Consumer<String> message;
+    private AlertDialog policyDialog;
+
+    NodePickerDialog(Activity activity, AppUi ui, SharedPreferences prefs, Handler main, BooleanSupplier busy,
+                     Supplier<String> activeAddress, Consumer<String> message) {
+        this.activity = activity;
+        this.ui = ui;
+        this.prefs = prefs;
+        this.main = main;
+        this.busy = busy;
+        this.activeAddress = activeAddress;
+        this.message = message;
+    }
+
+    void dismiss() {
+        if (policyDialog != null) policyDialog.dismiss();
+    }
+
+    void showGroups(List<Controller.Group> groups, Consumer<Controller.Group> open) {
+        Map<String, Controller.Group> byName = Controller.groupIndex(groups);
+        List<Controller.Group> ordered = new ArrayList<>(groups);
+        ordered.sort(Comparator.comparing((Controller.Group group) -> ProxyGroupSection.of(group.name()))
+            .thenComparing(group -> !ProxyGroupSection.isProxies(group.name())));
+        List<PolicyItem> items = new ArrayList<>();
+        for (int i = 0; i < ordered.size(); i++) {
+            Controller.Group group = ordered.get(i);
+            items.add(new PolicyItem(group.name(), "当前出口 · " + groupRoute(group, byName),
+                group.current().equals("DIRECT") ? "直连" : group.automatic() ? "自动" : "手动", false, true, i,
+                ProxyGroupSection.of(group.name()).label));
+        }
+        show("代理组与节点", groups.size() + " 个代理组 · 点击查看可选节点", "搜索代理组或当前出口", items,
+            (dialog, index) -> { dialog.dismiss(); open.accept(ordered.get(index)); }, null, null,
+            index -> ordered.get(index).name(), false, "");
+    }
+
+    private String groupRoute(Controller.Group group, Map<String, Controller.Group> groups) {
+        List<String> route = Controller.route(group, groups);
+        if (route.isEmpty()) return "尚未选择";
+        return TextUtils.join(" → ", route.stream().map(Controller::outletLabel).toArray());
+    }
+
+    void showNodes(Controller.Group group, List<Controller.Group> groups, Runnable browseGroups,
+                   String provider, BiConsumer<String, String> select) {
+        Map<String, Controller.Group> byName = Controller.groupIndex(groups);
+        List<PolicyItem> items = new ArrayList<>();
+        for (int i = 0; i < group.options().size(); i++) {
+            String option = group.options().get(i);
+            String detail = option.equals("DIRECT") ? "直接连接，不经过代理"
+                : option.equals("REJECT") || option.equals("REJECT-DROP") ? "拒绝连接" : "代理节点";
+            Controller.Group candidate = byName.get(option);
+            if (candidate != null) detail = "代理组 · " + groupRoute(candidate, byName);
+            boolean selected = option.equals(group.current());
+            items.add(new PolicyItem(Controller.outletLabel(option), detail,
+                selected ? "当前" : "", selected, false, i, ""));
+        }
+        show(group.name() + " · 选择出口", group.options().size() + " 个选项 · 点击切换", "搜索节点或代理组", items,
+            (dialog, index) -> {
+                dialog.dismiss();
+                String option = group.options().get(index);
+                if (!option.equals(group.current())) select.accept(group.name(), option);
+            }, group.automatic() ? () -> select.accept(group.name(), null) : null, browseGroups, group.options()::get, true, provider);
+    }
+
+    private record PolicyItem(String title, String detail, String badge, boolean selected, boolean navigates,
+                              int index, String section) {}
+
+    private void show(String title, String subtitle, String hint, List<PolicyItem> items,
+                                BiConsumer<AlertDialog, Integer> onPick, Runnable reset, Runnable browseGroups,
+                                java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
+        if (policyDialog != null) policyDialog.dismiss();
+        LinearLayout header = ui.column();
+        header.setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(10));
+        header.addView(BottomSheetHelper.grabber(activity), new LinearLayout.LayoutParams(-1, -2));
+        ui.add(header, ui.title(title, 20), 4);
+        ui.add(header, ui.label(subtitle, 12, MUTED, false), 6);
+        PolicyAdapter adapter = new PolicyAdapter(items, testName, nodePicker, provider);
+        if (nodePicker) adapter.addControls(header);
+        AppUi.SearchBar searchBar = ui.searchBar(hint);
+        EditText search = searchBar.input();
+        ui.add(header, searchBar.container(), 12);
+        adapter.filter("");
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                String query = text.toString().trim().toLowerCase(Locale.ROOT);
+                adapter.filter(query);
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setCustomTitle(header)
+            .setAdapter(adapter, null).setNegativeButton("关闭", null);
+        if (reset != null) builder.setNeutralButton("恢复自动", (dialog, which) -> reset.run());
+        if (browseGroups != null) builder.setPositiveButton("所有代理组", (dialog, which) -> browseGroups.run());
+        AlertDialog dialog = builder.show();
+        policyDialog = dialog;
+        dialog.setOnDismissListener(dismissed -> {
+            adapter.close();
+            if (policyDialog == dialog) policyDialog = null;
+        });
+        dialog.getListView().setDivider(null);
+        dialog.getListView().setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(8));
+        dialog.getListView().setClipToPadding(false);
+        dialog.getListView().setOnItemClickListener((parent, view, index, id) -> {
+            if (adapter.configGeneration != RoutingStore.generation(activity)) { adapter.refreshItems(); return; }
+            PolicyItem item = adapter.getItem(index);
+            if (item != null && item.index() >= 0 && !busy.getAsBoolean()) onPick.accept(dialog, item.index());
+        });
+        BottomSheetHelper.asBottomSheet(dialog);
+        BottomSheetHelper.enableSearchKeyboard(dialog);
+    }
+
+    private record PolicyRow(LinearLayout card, TextView title, TextView detail, ImageView favorite, TextView badge, ImageView arrow) {}
+
+    private final class PolicyAdapter extends BaseAdapter {
+        private final List<PolicyItem> entries = new ArrayList<>();
+        private final List<PolicyItem> source;
+        private final List<String> names = new ArrayList<>();
+        private final java.util.function.IntFunction<String> testName;
+        private final boolean nodePicker;
+        private final String favoritesKey;
+        private final Set<String> favorites;
+        private final NodeLatencyBatch tests;
+        private NodeLatencyBatch.Snapshot measurement;
+        private String query = "";
+        private boolean sortByDelay;
+        private boolean hideFailed;
+        private boolean closed;
+        private final int configGeneration = RoutingStore.generation(activity);
+        private Button batchButton;
+        private TextView progress;
+        private final Runnable update = this::refreshItems;
+
+        PolicyAdapter(List<PolicyItem> items, java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
+            this.source = items;
+            this.testName = testName;
+            this.nodePicker = nodePicker;
+            for (PolicyItem item : items) names.add(testName.apply(item.index()));
+            favoritesKey = NodeList.favoritesKey(activeAddress.get());
+            favorites = new LinkedHashSet<>(prefs.getStringSet(favoritesKey, java.util.Collections.emptySet()));
+            sortByDelay = prefs.getBoolean("node_sort_delay", false);
+            hideFailed = prefs.getBoolean("node_hide_failed", false);
+            tests = new NodeLatencyBatch(name -> Controller.testDelay(name, provider, NetworkCheck.GOOGLE), () -> main.post(update));
+            measurement = tests.snapshot();
+        }
+
+        void addControls(LinearLayout header) {
+            LinearLayout controls = new LinearLayout(activity);
+            batchButton = pickerControl("测本组", false);
+            batchButton.setOnClickListener(view -> {
+                if (measurement.running()) tests.cancel();
+                else if (!busy.getAsBoolean()) tests.start(names);
+            });
+            Button order = pickerControl("延迟排序", sortByDelay);
+            order.setOnClickListener(view -> {
+                sortByDelay = !sortByDelay;
+                prefs.edit().putBoolean("node_sort_delay", sortByDelay).apply();
+                stylePickerChip(order, sortByDelay);
+                refreshItems();
+            });
+            Button hide = pickerControl("隐藏失败", hideFailed);
+            hide.setOnClickListener(view -> {
+                hideFailed = !hideFailed;
+                prefs.edit().putBoolean("node_hide_failed", hideFailed).apply();
+                stylePickerChip(hide, hideFailed);
+                refreshItems();
+            });
+            for (Button control : new Button[] {batchButton, order, hide}) {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ui.dp(40), 1);
+                if (controls.getChildCount() > 0) params.setMarginStart(ui.dp(8));
+                controls.addView(control, params);
+            }
+            ui.add(header, controls, 12);
+            progress = ui.label("Google 204 延迟 · 点击星标收藏并置顶", 11, MUTED, false);
+            ui.add(header, progress, 8);
+        }
+
+        private Button pickerControl(String title, boolean active) {
+            Button control = ui.button(title);
+            control.setTextSize(12);
+            control.setMinHeight(ui.dp(40));
+            control.setMinimumHeight(ui.dp(40));
+            control.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+            control.setSingleLine(true);
+            stylePickerChip(control, active);
+            return control;
+        }
+
+        private void stylePickerChip(Button control, boolean active) {
+            control.setSelected(active);
+            control.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                active ? ui.outlined(ACCENT_SOFT, 12, MINT, ui.dp(1)) : ui.surface(SURFACE_ALT, 12), null));
+            control.setTextColor(active ? MINT : TEXT);
+        }
+
+        private void measure(int index) {
+            if (!closed && !busy.getAsBoolean()) tests.startOne(testName.apply(index));
+        }
+
+        void close() {
+            closed = true;
+            tests.close();
+            main.removeCallbacks(update);
+        }
+
+        void filter(String query) {
+            this.query = query;
+            refreshItems();
+        }
+
+        private void refreshItems() {
+            if (closed || activity.isDestroyed()) return;
+            if (configGeneration != RoutingStore.generation(activity)) {
+                if (policyDialog != null) policyDialog.dismiss();
+                message.accept("配置已变化，请重新打开代理组。");
+                return;
+            }
+            measurement = tests.snapshot();
+            if (batchButton != null) {
+                batchButton.setText(measurement.running() ? "停止测速" : "测本组");
+                batchButton.setEnabled(names.stream().anyMatch(NodeList::testable));
+                String count = measurement.total() == 0 ? "" : (measurement.running() ? "测速中 " : "已测 ")
+                    + measurement.completed() + "/" + measurement.total() + " · ";
+                progress.setText(count + "Google 204 延迟 · 收藏置顶");
+            }
+            entries.clear();
+            String section = "";
+            List<PolicyItem> ordered = source;
+            if (nodePicker) {
+                ordered = new ArrayList<>();
+                for (int index : NodeList.order(names, favorites, measurement.delays(), sortByDelay, hideFailed)) {
+                    ordered.add(source.get(index));
+                }
+            }
+            for (PolicyItem item : ordered) {
+                if (!(item.title() + " " + item.detail()).toLowerCase(Locale.ROOT).contains(query)) continue;
+                if (!item.section().isEmpty() && !section.equals(item.section())) {
+                    section = item.section();
+                    entries.add(new PolicyItem(section, "", "", false, false, -1, ""));
+                }
+                entries.add(item);
+            }
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() { return Math.max(1, entries.size()); }
+        @Override public PolicyItem getItem(int index) { return index < entries.size() ? entries.get(index) : null; }
+        @Override public long getItemId(int index) { return index; }
+        @Override public boolean areAllItemsEnabled() { return false; }
+        @Override public boolean isEnabled(int index) {
+            PolicyItem item = getItem(index);
+            return item != null && item.index() >= 0;
+        }
+        @Override public View getView(int index, View reusable, ViewGroup parent) {
+            PolicyItem item = getItem(index);
+            if (item == null) {
+                TextView empty = ui.label(nodePicker && hideFailed ? "没有可显示的项目\n可关闭“隐藏失败”或修改搜索" : "没有匹配的项目", 14, MUTED, false);
+                empty.setPadding(ui.dp(20), ui.dp(32), ui.dp(20), ui.dp(32));
+                empty.setGravity(Gravity.CENTER);
+                return empty;
+            }
+            if (item.index() < 0) {
+                TextView heading = ui.sectionTitle(item.title());
+                heading.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(4));
+                heading.setAccessibilityHeading(true);
+                return heading;
+            }
+            LinearLayout row;
+            PolicyRow holder;
+            if (reusable instanceof LinearLayout layout && reusable.getTag() instanceof PolicyRow existing) {
+                row = layout;
+                holder = existing;
+            } else {
+                row = ui.column();
+                row.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+                LinearLayout card = new LinearLayout(activity);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(ui.dp(14), ui.dp(13), ui.dp(12), ui.dp(13));
+                card.setDuplicateParentStateEnabled(true);
+                LinearLayout details = ui.column();
+                card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+                TextView name = ui.label("", 15, TEXT, true);
+                name.setMaxLines(2);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                ui.add(details, name, 0);
+                TextView detail = ui.label("", 11, MUTED, false);
+                detail.setMaxLines(2);
+                detail.setEllipsize(TextUtils.TruncateAt.END);
+                ui.add(details, detail, 5);
+                ImageView favorite = new ImageView(activity);
+                favorite.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                favorite.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(12));
+                favorite.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_NEUTRAL), null, ui.surface(Color.WHITE, 20)));
+                card.addView(favorite, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(44)));
+                TextView badge = ui.label("", 11, MINT, true);
+                ui.tnum(badge);
+                badge.setSingleLine(true);
+                badge.setGravity(Gravity.CENTER);
+                badge.setMinHeight(ui.dp(32));
+                badge.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
+                LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-2, -2);
+                badgeParams.setMarginStart(ui.dp(6));
+                card.addView(badge, badgeParams);
+                ImageView arrow = new ImageView(activity);
+                arrow.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
+                arrowParams.setMarginStart(ui.dp(8));
+                card.addView(arrow, arrowParams);
+                ui.add(row, card, 0);
+                holder = new PolicyRow(card, name, detail, favorite, badge, arrow);
+                row.setTag(holder);
+            }
+            holder.title().setText(item.title());
+            holder.detail().setText(item.detail());
+            String name = testName.apply(item.index());
+            boolean testable = NodeList.testable(name);
+            boolean measurable = testable || name.equals("DIRECT");
+            boolean favorite = favorites.contains(name);
+            holder.favorite().setVisibility(nodePicker && testable ? View.VISIBLE : View.GONE);
+            Drawable star = activity.getDrawable(favorite ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
+            if (star != null) {
+                star = star.mutate();
+                star.setTint(favorite ? AMBER : SUBTLE);
+                holder.favorite().setImageDrawable(star);
+            }
+            holder.favorite().setContentDescription((favorite ? "取消收藏 " : "收藏 ") + item.title());
+            holder.favorite().setOnClickListener(view -> {
+                if (!favorites.add(name)) favorites.remove(name);
+                prefs.edit().putStringSet(favoritesKey, new LinkedHashSet<>(favorites)).apply();
+                refreshItems();
+            });
+            Integer delay = measurement.delays().get(name);
+            if (!measurable) {
+                holder.badge().setText(item.badge());
+                holder.badge().setVisibility(item.badge().isEmpty() ? View.GONE : View.VISIBLE);
+                holder.badge().setContentDescription(item.badge());
+                holder.badge().setEnabled(false);
+                holder.badge().setClickable(false);
+                holder.badge().setOnClickListener(null);
+            } else {
+                holder.badge().setText(measurement.pending().contains(name) ? "…"
+                    : delay == null ? "测速" : delay > 0 ? delay + " ms" : "失败");
+                holder.badge().setVisibility(View.VISIBLE);
+                holder.badge().setContentDescription(item.title() + " · Google 204 延迟测速 · " + holder.badge().getText());
+                holder.badge().setEnabled(!measurement.running());
+                holder.badge().setClickable(true);
+                holder.badge().setOnClickListener(view -> measure(item.index()));
+            }
+            int badgeTextColor;
+            int badgeBgColor;
+            if (!measurable || measurement.pending().contains(name) || delay == null) {
+                boolean accent = item.selected() || item.badge().equals("直连") || item.badge().equals("自动");
+                badgeTextColor = accent ? MINT : MUTED;
+                badgeBgColor = accent ? ACCENT_SOFT : SURFACE_ELEVATED;
+            } else if (delay <= 0) {
+                badgeTextColor = RED;
+                badgeBgColor = RED_SOFT;
+            } else if (delay < 200) {
+                badgeTextColor = MINT;
+                badgeBgColor = ACCENT_SOFT;
+            } else if (delay < 500) {
+                badgeTextColor = AMBER;
+                badgeBgColor = AMBER_SOFT;
+            } else {
+                badgeTextColor = RED;
+                badgeBgColor = RED_SOFT;
+            }
+            holder.badge().setTextColor(badgeTextColor);
+            holder.badge().setBackground(ui.surface(badgeBgColor, 100));
+            holder.card().setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                ui.outlined(item.selected() ? ACCENT_SOFT : SURFACE_ALT, 16,
+                    item.selected() ? MINT : BORDER, ui.dp(1)), null));
+            if (item.navigates() || item.selected()) {
+                Drawable icon = activity.getDrawable(item.navigates() ? R.drawable.ic_chevron_right : R.drawable.ic_check);
+                if (icon != null) {
+                    icon = icon.mutate();
+                    icon.setTint(item.selected() ? MINT : SUBTLE);
+                    holder.arrow().setImageDrawable(icon);
+                }
+                holder.arrow().setVisibility(View.VISIBLE);
+            } else {
+                holder.arrow().setVisibility(View.INVISIBLE);
+            }
+            return row;
+        }
+    }
+}

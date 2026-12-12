@@ -290,9 +290,18 @@ func minclashAndroidPhysicalFallbacks(rules []netlink.Rule, routes []netlink.Rou
 		if tables.tableFor(family) != 0 || tables.blockedFor(family) || tables.policySeenFor(family) {
 			continue
 		}
+		// Without an IPv6 policy, a public default on a standby link is not
+		// evidence that Android selected that network for IPv6.
+		var activeLink int
+		if family == unix.AF_INET6 && tables.ipv4 != 0 && !tables.ipv4Blocked {
+			if v4, ok := minclashAndroidPreferredRoute(routes, unix.AF_INET, tables.ipv4); ok {
+				activeLink = v4.LinkIndex
+			}
+		}
 		var candidate netlink.Route
 		for _, route := range routes {
 			if route.Family != family || route.Table == tunTable || route.Table == unix.RT_TABLE_LOCAL ||
+				(activeLink != 0 && route.LinkIndex != activeLink) ||
 				restricted[[2]int{family, route.Table}] ||
 				!minclashAndroidDefaultRoute(route) || !usableLink(route.LinkIndex) {
 				continue

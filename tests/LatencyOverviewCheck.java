@@ -21,6 +21,31 @@ public final class LatencyOverviewCheck {
         require(Controller.overview(Controller.Mode.GLOBAL, rust).probeOutlet() == null, "GLOBAL selects DIRECT");
         require(Controller.overview(Controller.Mode.DIRECT, rust).probeOutlet() == null, "direct mode");
         require(Controller.parseGroups(new JSONObject("{\"proxies\":{}}")).isEmpty(), "empty map");
+        JSONObject summary = new JSONObject("""
+            {"mode":"rule","proxies":[
+              {"name":"Proxies","type":"Selector","now":"HK","hidden":false},
+              {"name":"HK","type":"Selector","now":"香港 | 01","hidden":false}],
+             "uid":12345,"outlets":{"A":"2026-11-01T00:00:01Z","DIRECT":"2026-11-01T00:00:02Z"},
+             "rx":4000000000,"tx":3}
+            """);
+        Controller.Summary compact = Controller.parseSummary(summary, 12345);
+        require(compact.overview().equals(Controller.overview(Controller.Mode.RULE, rust)),
+            "compact and legacy responses select the same leaf");
+        require(compact.outlet().equals("直连 +1") && compact.counters().received() == 4000000000L,
+            "latest distinct outlet and 64-bit TUN counters");
+        try {
+            Controller.parseSummary(summary, 112345);
+            throw new AssertionError("cross-profile summary accepted");
+        } catch (java.io.IOException expected) { }
+        summary.remove("tx");
+        Controller.Summary basic = Controller.parseSummary(summary, -1);
+        require(basic.counters() == null && basic.outlet().isEmpty(), "skip missing counters and unrequested UID");
+        require(LiveConnections.compactOutlet(new JSONObject("{\"Z\":\"2026\",\"A\":\"2026\"}")).equals("A +1"),
+            "tie-breaking matches the full connection list");
+        var a = new Controller.Group("A", "B", List.of(), false, false, false);
+        var b = new Controller.Group("B", "A", List.of(), false, false, false);
+        require(Controller.route(a, Controller.groupIndex(List.of(a, b))).equals(List.of("B")),
+            "indexed groups stop at a cycle");
         require(NetworkCheck.CLOUDFLARE.expectedStatus == 204
             && NetworkCheck.CLOUDFLARE.endpoint.toString().equals("https://cp.cloudflare.com/generate_204"),
             "unified-delay compatible Cloudflare endpoint");

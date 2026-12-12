@@ -5,10 +5,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -33,6 +35,40 @@ final class Controller {
     record Groups(List<Group> values) {}
     record Snapshot(Mode mode, String node, List<Group> groups) {}
     record Overview(Mode mode, String node, String probeOutlet) {}
+    record Summary(Overview overview, String outlet, Module.TunCounters counters) {}
+
+    static Summary summary(int uid, boolean counters) throws Exception {
+        String path = "/minclash/overview?counters=" + (counters ? "1" : "0") + (uid > 0 ? "&uid=" + uid : "");
+        return parseSummary(new JSONObject(probe(path)), uid);
+    }
+
+    static Summary parseSummary(JSONObject response, int uid) throws Exception {
+        Mode mode = Mode.valueOf(response.getString("mode").toUpperCase(Locale.ROOT));
+        JSONArray proxies = response.getJSONArray("proxies");
+        List<Group> groups = new ArrayList<>(proxies.length());
+        for (int i = 0; i < proxies.length(); i++) {
+            JSONObject group = proxies.getJSONObject(i);
+            String type = group.getString("type");
+            groups.add(new Group(group.getString("name"), group.getString("now"), List.of(),
+                type.equals("URLTest") || type.equals("Fallback"), false, group.optBoolean("hidden")));
+        }
+        groups.sort(Comparator.comparing(Group::name, String.CASE_INSENSITIVE_ORDER));
+        String outlet = "";
+        if (uid > 0) {
+            if (response.getLong("uid") != uid) throw new IOException("应用身份已变化。");
+            outlet = LiveConnections.compactOutlet(response.getJSONObject("outlets"));
+        }
+        long rx = response.optLong("rx", -1), tx = response.optLong("tx", -1);
+        return new Summary(overview(mode, groups), outlet, rx >= 0 && tx >= 0 ? new Module.TunCounters(rx, tx) : null);
+    }
+
+    static Overview overview(Module.Status status) throws Exception {
+        if (status.runtime.compactOverview()) {
+            try { return summary(-1, false).overview(); }
+            catch (Exception unavailable) { /* A core replacement can change available endpoints. */ }
+        }
+        return overview();
+    }
 
     static Mode mode() throws Exception {
         return mode(false);
@@ -249,21 +285,26 @@ final class Controller {
         return primary;
     }
 
+    static Map<String, Group> groupIndex(List<Group> groups) {
+        Map<String, Group> byName = new HashMap<>();
+        for (Group group : groups) byName.putIfAbsent(group.name(), group);
+        return byName;
+    }
+
     static List<String> route(Group group, List<Group> groups) {
+        return route(group, groupIndex(groups));
+    }
+
+    static List<String> route(Group group, Map<String, Group> groups) {
         List<String> route = new ArrayList<>();
         Set<String> visited = new HashSet<>();
         visited.add(group.name());
         String current = group.current();
         while (!current.isEmpty() && visited.add(current)) {
             route.add(current);
-            String next = "";
-            for (Group candidate : groups) {
-                if (candidate.name().equals(current)) {
-                    next = candidate.current();
-                    break;
-                }
-            }
-            current = next;
+            Group next = groups.get(current);
+            if (next == null) break;
+            current = next.current();
         }
         return route;
     }

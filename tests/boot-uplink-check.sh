@@ -38,13 +38,15 @@ ROUTES
         [ "$standby4" = 0 ] || printf 'default dev rmnet0 table 1017\n'
     else
         [ "${ipv6_route:-1}" = 0 ] || printf 'default via fe80::1 dev rmnet0 table rmnet0 proto ra expires %ss\n' "$lifetime"
+        [ "${wifi6:-0}" = 0 ] || printf 'default via fe80::3 dev wlan0 table wifi_v6\n'
         [ "${ims_route:-0}" = 0 ] || printf 'default via fe80::2 dev rmnet1 table ims\n'
     fi
 }
 
 log() { :; }
 enabled() { [ "$polls" -lt 5 ]; }
-sleep() { polls=$((polls + 1)); }
+. "${CONTROL%/*}/runtime.sh"
+supervisor_sleep() { polls=$((polls + 1)); }
 
 functions=$(awk '/^uplink_routes\(\)/ { copy=1 } /^trim_log\(\)/ { copy=0 } copy' "$CONTROL")
 eval "$functions"
@@ -84,6 +86,18 @@ if printf '%s\n' "$ipv4_wifi" | grep -q '^-6 '; then
 fi
 printf '%s\n' "$ipv4_wifi" | grep -q '^-4 wlan0 ' || { echo 'IPv4-only Wi-Fi lost IPv4 uplink'; exit 1; }
 default6=
+# A missing IPv6 policy cannot turn the only standby route into a default.
+[ "$(uplink_snapshot)" = "$ipv4_wifi" ] || { echo 'Missing IPv6 policy selected standby cellular'; exit 1; }
+wifi6=1
+[ "$(uplink_snapshot)" = "$ipv4_wifi
+-6 wlan0 fe80::3 wifi_v6" ] || { echo 'IPv6 did not recover on the selected Wi-Fi interface'; exit 1; }
+default4=1017
+mobile=$(uplink_snapshot)
+printf '%s\n' "$mobile" | grep -q '^-6 rmnet0 ' || { echo 'Mobile IPv6 did not recover on handoff'; exit 1; }
+if printf '%s\n' "$mobile" | grep -q '^-6 wlan0 '; then echo 'Standby Wi-Fi selected after handoff'; exit 1; fi
+default4=1016
+wifi6=0
+[ "$(uplink_snapshot)" = "$ipv4_wifi" ] || { echo 'Cellular IPv6 survived return to Wi-Fi'; exit 1; }
 empty_default=1
 uplink_snapshot | grep -q '^-4 wlan0 ' || { echo 'Earlier empty default rule blocked live fallback rule'; exit 1; }
 empty_default=0

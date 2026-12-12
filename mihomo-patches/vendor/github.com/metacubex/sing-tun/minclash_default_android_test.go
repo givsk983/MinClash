@@ -120,6 +120,27 @@ func TestMinClashAndroidIPv6RouteEnabled(t *testing.T) {
 	if updates <= prevUpdates {
 		t.Fatal("IPv6 route disable transition did not emit update")
 	}
+	// Removing the IPv6 policy must not promote the standby cellular link.
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{rule4, cellExplicit6}, []netlink.Route{wifi4, cell6}); err != nil {
+		t.Fatal(err)
+	}
+	if iface, blocked := m.DefaultInterfaceForDestination(netip.MustParseAddr("2001:db8::3")); iface != nil || !blocked || m.MinClashIPv6RouteEnabled() {
+		t.Fatal("missing IPv6 policy enabled standby cellular IPv6")
+	}
+	cell4 := netlink.Route{Family: unix.AF_INET, Table: cell6.Table, LinkIndex: cellular.Index, Type: unix.RTN_UNICAST}
+	cellRule4 := netlink.Rule{Family: unix.AF_INET, Table: cell4.Table, IifName: "lo", Mask: androidNetIDMask}
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{cellRule4, cellExplicit6}, []netlink.Route{wifi4, cell4, cell6}); err != nil {
+		t.Fatal(err)
+	}
+	if iface, blocked := m.DefaultInterfaceForDestination(netip.MustParseAddr("2001:db8::3")); iface == nil || !iface.Equals(cellular) || blocked || !m.MinClashIPv6RouteEnabled() {
+		t.Fatal("cellular handoff did not immediately restore IPv6")
+	}
+	if err := m.updateMinClashAndroidUplink([]netlink.Rule{rule4, cellExplicit6}, []netlink.Route{wifi4, cell4, cell6}); err != nil {
+		t.Fatal(err)
+	}
+	if m.MinClashIPv6RouteEnabled() {
+		t.Fatal("return to Wi-Fi retained cellular IPv6")
+	}
 	prevUpdates = updates
 
 	// Even if uplink string/interface match, an IPv6 availability flip must emit.

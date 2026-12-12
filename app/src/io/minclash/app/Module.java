@@ -53,7 +53,7 @@ final class Module {
     record RuntimeStatus(boolean reported, boolean core, boolean tun4, boolean tun6, boolean tun6Required, boolean controller,
                          boolean notificationRecovery, boolean notificationEnabled, String hotspotReason,
                          long hotspotSent, long hotspotReceived, boolean trafficSummary, boolean protectionDegraded,
-                         String coreSession, boolean notificationHeartbeat, boolean appTraffic) {}
+                         String coreSession, boolean notificationHeartbeat, boolean appTraffic, boolean compactOverview) {}
 
     record WebRtcStatus(boolean available, boolean rules, boolean configured, boolean active,
                         boolean pending, boolean legacy, int ruleCount) {
@@ -280,7 +280,7 @@ final class Module {
         boolean hotspotEnabled = false;
         String hotspotState = "off";
         boolean health = false, core = false, tun4 = false, tun6 = false, tun6Required = false, controller = false;
-        boolean trafficSummary = false, appTraffic = false, protectionDegraded = false;
+        boolean trafficSummary = false, appTraffic = false, compactOverview = false, protectionDegraded = false;
         boolean notificationRecovery = false, notificationEnabled = false, notificationHeartbeat = false;
         String coreSession = "";
         String hotspotReason = "none";
@@ -308,6 +308,7 @@ final class Module {
             if (line.equals("protection_degraded=1")) protectionDegraded = true;
             if (line.equals("traffic_summary=1")) trafficSummary = true;
             if (line.equals("app_traffic=1")) appTraffic = true;
+            if (line.equals("compact_overview=1")) compactOverview = true;
             if (line.equals("hotspot=1")) hotspot = true;
             if (line.equals("hotspot_enabled=1")) hotspotEnabled = true;
             if (line.equals("health=1")) health = true;
@@ -353,7 +354,8 @@ final class Module {
         return new Status(state, appManaged, profile, boot, enabled, control, validate, replaceProfile, version, pendingVersion, revision, pendingRevision,
             hotspot, hotspotEnabled, hotspotState, new RuntimeStatus(health, core, tun4, tun6, tun6Required, controller,
                 notificationRecovery, notificationEnabled, hotspotReason, hotspotSent, hotspotReceived, trafficSummary, protectionDegraded,
-                core ? coreSession : "", notificationRecovery && notificationHeartbeat, trafficSummary && appTraffic),
+                core ? coreSession : "", notificationRecovery && notificationHeartbeat, trafficSummary && appTraffic,
+                core && compactOverview),
             TcpKeepAlive.parse(output), new WebRtcStatus(webRtcAvailable || webRtcRules, webRtcRules,
                 (webRtcAvailable || webRtcRules) && webRtcConfigured,
                 (webRtcAvailable || webRtcRules) && core && webRtcActive, core && webRtcPending,

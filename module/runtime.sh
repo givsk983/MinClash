@@ -9,8 +9,38 @@ tun_ready_for_uplink() {
     tun_ready && { ! has_ipv6_uplink "$1" || tun6_ready; }
 }
 
+ensure_tun_routes() {
+    if [ "$1" = rust ]; then rust_trial_routes "$2" || return 1; fi
+    tun_ready_for_uplink "$2"
+}
+
+# Arm before sampling routes. A change during the controller, hotspot or
+# notification checks then leaves a completed waiter for this same pass.
+arm_network_wait() {
+    [ -x "${SOCKET_REQUEST:-}" ] || return 0
+    "$SOCKET_REQUEST" --wait-network "$1" "${2:-0}" </dev/null 8>&- &
+    network_wait_pid=$!
+}
+
+cancel_network_wait() {
+    [ -n "${network_wait_pid:-}" ] || return 0
+    kill "$network_wait_pid" 2>/dev/null || :
+    wait "$network_wait_pid" 2>/dev/null || :
+    network_wait_pid=
+}
+
 supervisor_sleep() {
-    local pause
+    local pause result=0
+    network_woke=0
+    if [ -n "${network_wait_pid:-}" ]; then
+        wait "$network_wait_pid" || result=$?
+        network_wait_pid=
+        case "$result" in
+            0) return 0 ;;
+            2|3) network_woke=1; return 0 ;;
+        esac
+        # Missing helper features or an execution failure: keep timed polling.
+    fi
     sleep "$1" 8>&- &
     pause=$!
     trap 'kill "$pause" 2>/dev/null || :; exit 0' TERM INT
@@ -19,20 +49,23 @@ supervisor_sleep() {
 }
 
 wait_retry_uplink() {
-    local remaining="$1" previous="$2" next pause
+    local remaining="$1" previous="$2" next deadline
+    deadline=$(( $(runtime_now) + remaining ))
     while enabled; do
+        arm_network_wait 1000
         next=$(uplink_snapshot)
         if [ -n "$next" ] && [ "$next" != "$previous" ]; then
+            cancel_network_wait
             return 0
         fi
         previous="$next"
-        [ "$remaining" -gt 0 ] || break
-        sleep 1 8>&- &
-        pause=$!
-        trap 'kill "$pause" 2>/dev/null || :; exit 0' TERM INT
-        wait "$pause"
-        trap 'exit 0' TERM INT
-        remaining=$((remaining - 1))
+        if [ "$remaining" -le 0 ] || [ "$(runtime_now)" -ge "$deadline" ]; then
+            cancel_network_wait
+            break
+        fi
+        supervisor_sleep 1
+        # Unrelated events must neither consume a second nor extend the deadline.
+        if [ "${network_woke:-0}" = 0 ]; then remaining=$((remaining - 1)); fi
     done
     return 1
 }

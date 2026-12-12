@@ -13,21 +13,18 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.Editable;
@@ -35,16 +32,12 @@ import android.text.TextWatcher;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
-import android.widget.BaseAdapter;
 import android.widget.ArrayAdapter;
-import android.widget.CheckedTextView;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -67,9 +60,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.BiConsumer;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends ThemedActivity {
@@ -128,7 +119,7 @@ public final class MainActivity extends ThemedActivity {
     private AppUpdate.Release pendingUpdate;
     private BackgroundWork background;
     private AlertDialog backgroundDialog;
-    private AlertDialog policyDialog;
+    private NodePickerDialog nodePicker;
     private AlertDialog backupPasswordDialog;
     private AlertDialog managementDialog;
     private boolean resumed;
@@ -235,6 +226,8 @@ public final class MainActivity extends ThemedActivity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         ui = new AppUi(this);
+        nodePicker = new NodePickerDialog(this, ui, appPreferences(), main, () -> busy,
+            () -> subscriptions == null ? "" : subscriptions.activeAddress(), this::showMessage);
         Object retained = getLastNonConfigurationInstance();
         background = retained instanceof BackgroundWork work ? work : new BackgroundWork();
         busy = background.backupRestoring;
@@ -995,7 +988,7 @@ public final class MainActivity extends ThemedActivity {
     @Override protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= 33 && settingsBackRegistered) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(settingsBack);
         if (managementDialog != null) managementDialog.dismiss();
-        if (policyDialog != null) policyDialog.dismiss();
+        nodePicker.dismiss();
         if (backupPasswordDialog != null) backupPasswordDialog.dismiss();
         if (backgroundDialog != null) backgroundDialog.dismiss();
         if (!isChangingConfigurations()) background.diagnostics.cancel();
@@ -1072,10 +1065,11 @@ public final class MainActivity extends ThemedActivity {
             measureProxyTargets(generation, proxySummary.probeOutlet(), confirm);
             return;
         }
+        Module.Status current = status;
         networkWorker.execute(() -> {
             if (generation != networkCheckGeneration) return;
             String node = null;
-            try { node = Controller.overview().probeOutlet(); }
+            try { node = Controller.overview(current).probeOutlet(); }
             catch (Exception ignored) { }
             String outlet = node;
             main.post(() -> {
@@ -1250,20 +1244,16 @@ public final class MainActivity extends ThemedActivity {
 
     private static Controller.Overview readProxySummary(Module.Status status) {
         if (!hasProxyControl(status)) return null;
-        try { return Controller.overview(); }
+        try { return Controller.overview(status); }
         catch (Exception error) { return null; }
     }
 
     private void refreshSubscriptionCatalog() {
         Context appContext = getApplicationContext();
         try {
-            record CatalogView(SubscriptionCatalog.Snapshot subscriptions, List<RoutingStore.LocalProfile> locals,
-                               RoutingStore.PrivateNodesSettings privateNodes) {}
-            CatalogView loaded = RoutingMutations.run(appContext, () -> {
+            SubscriptionCatalog.View loaded = RoutingMutations.run(appContext, () -> {
                 RoutingMutations.recoverPending(appContext);
-                RoutingStore routing = new RoutingStore(appContext);
-                SubscriptionCatalog.Snapshot catalog = subscriptionCatalog.load();
-                return new CatalogView(catalog, routing.localProfileEntries(), routing.privateNodesSettings(catalog.activeAddress()));
+                return subscriptionCatalog.view();
             });
             SubscriptionReminders.reconcile(appContext, loaded.subscriptions());
             main.post(() -> {
@@ -1992,93 +1982,11 @@ public final class MainActivity extends ThemedActivity {
         Context context = getApplicationContext();
         SharedPreferences prefs = appPreferences();
         DownloadRequest request = new DownloadRequest();
-        if (background.preview.start(BackgroundWork.DOWNLOADS, () -> {
-            try (request) {
-                if (preferSaved) {
-                    BackgroundWork.ProfilePreview saved = worker.submit(() -> RoutingMutations.run(context, () -> {
-                        request.check();
-                        RoutingMutations.recoverPending(context);
-                        RoutingStore routing = new RoutingStore(context);
-                        SubscriptionCatalog.Snapshot catalog = new SubscriptionCatalog(prefs, routing).load();
-                        if (entry.address().equals(catalog.activeAddress())) return null;
-                        if (catalog.entries().stream().noneMatch(listed -> listed.address().equals(entry.address()))) {
-                            throw new IOException("订阅列表已变化，请重新选择订阅。");
-                        }
-                        RoutingStore.State target = routing.forSubscription(entry.address());
-                        if (target == null) return null;
-                        request.seal();
-                        return buildProfilePreview(routing, entry, target.source(), false, target, target,
-                            "将使用上次保存的订阅配置。", true);
-                    })).get();
-                    if (saved != null) return saved;
-                }
-                long attempt = SubscriptionUpdateStatus.begin();
-                Subscription.Download downloaded;
-                try { downloaded = Subscription.download(entry.address(), request); }
-                catch (Exception error) {
-                    if (!adding && !(error instanceof DownloadRequest.Cancelled)) {
-                        SubscriptionUpdateStatus.complete(prefs, entry.address(), attempt, SubscriptionUpdateStatus.downloadFailure(error));
-                    }
-                    throw error;
-                }
-                // Snapshot and configuration writes share the same queue; downloading does not.
-                try {
-                    return worker.submit(() -> RoutingMutations.run(context, () -> {
-                        RoutingMutations.recoverPending(context);
-                        request.seal();
-                        RoutingStore routing = new RoutingStore(context);
-                        if (adding || new SubscriptionCatalog(prefs, routing).load().entries().stream()
-                            .anyMatch(saved -> saved.address().equals(entry.address()))) {
-                            downloaded.usage().cache(prefs, entry.address());
-                        }
-                        SubscriptionCatalog.Entry named = adding && entry.name().isEmpty()
-                            ? new SubscriptionCatalog.Entry(downloaded.name(), entry.address()) : entry;
-                        RoutingStore.State target = adding ? null : routing.forSubscription(named.address());
-                        BackgroundWork.ProfilePreview preview = buildProfilePreview(routing, named, downloaded.source(), adding, target, target, "");
-                        if (!adding && preview.changes().conflicts()) {
-                            SubscriptionUpdateStatus.complete(prefs, entry.address(), attempt, "订阅缺少分流规则需要的代理组");
-                        } else if (!adding && preview.changes().proxyDnsConflict()) {
-                            SubscriptionUpdateStatus.complete(prefs, entry.address(), attempt, "新配置无法使用已保存的 DNS 出口");
-                        }
-                        return preview;
-                    })).get();
-                } catch (ExecutionException error) {
-                    Exception cause = error.getCause() instanceof Exception known ? known : error;
-                    if (!adding && !(cause instanceof DownloadRequest.Cancelled)) {
-                        String reason = cause instanceof DownloadRequest.Expired ? SubscriptionUpdateStatus.downloadFailure(cause)
-                            : "无法生成配置预览，请检查订阅与当前配置";
-                        SubscriptionUpdateStatus.complete(prefs, entry.address(), attempt, reason);
-                    }
-                    throw cause;
-                }
-            }
-        }, request::cancel)) {
+        if (background.preview.start(BackgroundWork.DOWNLOADS,
+                () -> ProfilePreviewLoader.subscription(context, prefs, entry, adding, preferSaved, request), request::cancel)) {
             showMessage(preferSaved ? "正在准备切换订阅…" : "正在下载订阅并比较配置…");
             render();
         } else request.close();
-    }
-
-    private BackgroundWork.ProfilePreview buildProfilePreview(RoutingStore routing, SubscriptionCatalog.Entry entry,
-            byte[] source, boolean adding, RoutingStore.State target, RoutingStore.State rules, String yamlAdjustment) throws Exception {
-        return buildProfilePreview(routing, entry, source, adding, target, rules, yamlAdjustment, false);
-    }
-
-    private BackgroundWork.ProfilePreview buildProfilePreview(RoutingStore routing, SubscriptionCatalog.Entry entry,
-            byte[] source, boolean adding, RoutingStore.State target, RoutingStore.State rules,
-            String profileNotice, boolean cachedSubscription) throws Exception {
-        Module.Status current = Module.status();
-        RoutingStore.State active = routing.loadIfAvailable(current);
-        List<Controller.Group> selections = current.running() ? null : Collections.emptyList();
-        if (hasProxyControl(current)) {
-            try { selections = Controller.groups().values(); }
-            catch (Exception unavailable) { selections = null; }
-        }
-        SubscriptionPreview changes = SubscriptionPreview.compare(entry, source, RoutingStore.generation(this), adding,
-            active, rules, selections);
-        RoutingStore.State copyFrom = target == null && active != null && (!active.applications().isEmpty() || !active.rules().isEmpty())
-            ? active : null;
-        return new BackgroundWork.ProfilePreview(changes, copyFrom, routing.missingProtectionTargets(current, changes.rules().sourceWithPrivateNodes()),
-            profileNotice, cachedSubscription);
     }
 
     private void showProfilePreview(BackgroundWork.ProfilePreview result) {
@@ -2372,69 +2280,10 @@ public final class MainActivity extends ThemedActivity {
         startActivityForResult(picker, PICK_PROFILE);
     }
 
-    private static String localFileName(Context context, Uri file) {
-        try (Cursor cursor = context.getContentResolver().query(file, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                String name = cursor.getString(0);
-                if (name != null) {
-                    name = name.replaceAll("[\\p{Cntrl}]", " ").trim();
-                    if (!name.isEmpty()) return name.length() <= 128 ? name : name.substring(0, 128);
-                }
-            }
-        } catch (RuntimeException unavailable) { }
-        return "本地配置";
-    }
-
-    private static String uniqueLocalName(String name, List<RoutingStore.LocalProfile> entries) {
-        Set<String> names = new LinkedHashSet<>();
-        for (RoutingStore.LocalProfile entry : entries) names.add(entry.name());
-        String candidate = name;
-        for (int index = 2; names.contains(candidate); index++) {
-            String suffix = " (" + index + ")";
-            candidate = name.substring(0, Math.min(name.length(), 128 - suffix.length())).trim() + suffix;
-        }
-        return candidate;
-    }
-
     private void previewLocalProfile(Uri uri, String profileId) {
         Context context = getApplicationContext();
-        if (background.preview.start(BackgroundWork.DOWNLOADS, () -> {
-            byte[] incoming = null;
-            if (uri != null) {
-                try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-                    if (input == null) throw new IOException("无法打开所选文件。");
-                    incoming = Profile.readLimited(input);
-                }
-            }
-            byte[] source = incoming;
-            String fileName = profileId == null ? localFileName(context, uri) : "";
-            return worker.submit(() -> RoutingMutations.run(context, () -> {
-                RoutingMutations.recoverPending(context);
-                RoutingStore routing = new RoutingStore(context);
-                RoutingStore.State target = profileId == null ? null : routing.forLocalProfile(profileId);
-                if (profileId != null && target == null) throw new IOException("这份本地配置已被删除。");
-                Profile.LocalYaml prepared = Profile.prepareLocalYaml(source == null ? target.source() : source);
-                byte[] yaml = prepared.source();
-                String adjustment = "";
-                Profile.GroupChange group = prepared.group();
-                if (group != null) {
-                    adjustment = switch (group.update()) {
-                        case CREATED -> "已自动添加代理组「" + group.name() + "」。";
-                        case FILLED -> "已自动补全代理组「" + group.name() + "」。";
-                        case NONE -> "";
-                    };
-                    if (group.nodes() > 0) adjustment += "\n已收录 " + group.nodes() + " 个代理节点。";
-                    if (group.providers() > 0) adjustment += "\n已关联 " + group.providers() + " 个代理提供者，节点由 Mihomo 加载。";
-                    if (group.addedCatchAll()) {
-                        if (!adjustment.isEmpty()) adjustment += "\n";
-                        adjustment += "原配置没有规则，已添加一条默认规则，将流量交给「" + group.name() + "」。";
-                    }
-                }
-                RoutingStore.State rules = target == null ? new RoutingStore.State(yaml, Collections.emptyMap(), "", Collections.emptyList(),
-                    Collections.emptySet(), UUID.randomUUID().toString(), uniqueLocalName(fileName, routing.localProfileEntries())) : target;
-                return buildProfilePreview(routing, new SubscriptionCatalog.Entry(rules.localName(), ""), yaml, target == null, target, rules, adjustment);
-            })).get();
-        })) {
+        if (background.preview.start(BackgroundWork.DOWNLOADS,
+                () -> ProfilePreviewLoader.local(context, uri, profileId))) {
             showMessage("正在准备本地配置预览…");
             render();
         }
@@ -2796,7 +2645,7 @@ public final class MainActivity extends ThemedActivity {
         trackManagement(dialog);
         ui.styleList(dialog);
         BottomSheetHelper.asBottomSheet(dialog);
-        enableSearchKeyboard(dialog);
+        BottomSheetHelper.enableSearchKeyboard(dialog);
         Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Runnable filter = () -> {
             String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
@@ -3016,25 +2865,7 @@ public final class MainActivity extends ThemedActivity {
             BottomSheetHelper.styleAlert(empty);
             return;
         }
-        List<Controller.Group> ordered = new ArrayList<>(groups);
-        ordered.sort(Comparator.comparing((Controller.Group group) -> ProxyGroupSection.of(group.name()))
-            .thenComparing(group -> !ProxyGroupSection.isProxies(group.name())));
-        List<PolicyItem> items = new ArrayList<>();
-        for (int i = 0; i < ordered.size(); i++) {
-            Controller.Group group = ordered.get(i);
-            items.add(new PolicyItem(group.name(), "当前出口 · " + groupRoute(group, groups),
-                group.current().equals("DIRECT") ? "直连" : group.automatic() ? "自动" : "手动", false, true, i,
-                ProxyGroupSection.of(group.name()).label));
-        }
-        showPolicyList("代理组与节点", groups.size() + " 个代理组 · 点击查看可选节点", "搜索代理组或当前出口", items,
-            (dialog, index) -> { dialog.dismiss(); showNodes(ordered.get(index), groups, null); }, null, null,
-            index -> ordered.get(index).name(), false, "");
-    }
-
-    private String groupRoute(Controller.Group group, List<Controller.Group> groups) {
-        List<String> route = Controller.route(group, groups);
-        if (route.isEmpty()) return "尚未选择";
-        return TextUtils.join(" → ", route.stream().map(Controller::outletLabel).toArray());
+        nodePicker.showGroups(groups, group -> showNodes(group, groups, null));
     }
 
     private void showNodes(Controller.Group group, List<Controller.Group> groups, Runnable browseGroups) {
@@ -3053,349 +2884,7 @@ public final class MainActivity extends ThemedActivity {
     private record PrivateNodePicker(Controller.Group group, List<Controller.Group> groups, Runnable browseGroups, String provider) {}
 
     private void showNodes(Controller.Group group, List<Controller.Group> groups, Runnable browseGroups, String provider) {
-        List<PolicyItem> items = new ArrayList<>();
-        for (int i = 0; i < group.options().size(); i++) {
-            String option = group.options().get(i);
-            String detail = option.equals("DIRECT") ? "直接连接，不经过代理"
-                : option.equals("REJECT") || option.equals("REJECT-DROP") ? "拒绝连接" : "代理节点";
-            for (Controller.Group candidate : groups) if (candidate.name().equals(option)) {
-                detail = "代理组 · " + groupRoute(candidate, groups);
-                break;
-            }
-            boolean selected = option.equals(group.current());
-            items.add(new PolicyItem(Controller.outletLabel(option), detail,
-                selected ? "当前" : "", selected, false, i, ""));
-        }
-        showPolicyList(group.name() + " · 选择出口", group.options().size() + " 个选项 · 点击切换", "搜索节点或代理组", items,
-            (dialog, index) -> {
-                dialog.dismiss();
-                String option = group.options().get(index);
-                if (!option.equals(group.current())) selectNode(group.name(), option);
-            }, group.automatic() ? () -> selectNode(group.name(), null) : null, browseGroups, group.options()::get, true, provider);
-    }
-
-    private record PolicyItem(String title, String detail, String badge, boolean selected, boolean navigates,
-                              int index, String section) {}
-
-    private void showPolicyList(String title, String subtitle, String hint, List<PolicyItem> items,
-                                BiConsumer<AlertDialog, Integer> onPick, Runnable reset, Runnable browseGroups,
-                                java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
-        if (policyDialog != null) policyDialog.dismiss();
-        LinearLayout header = column();
-        header.setPadding(dp(20), 0, dp(20), dp(10));
-        header.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
-        add(header, ui.title(title, 20), 4);
-        add(header, label(subtitle, 12, MUTED, false), 6);
-        PolicyAdapter adapter = new PolicyAdapter(items, testName, nodePicker, provider);
-        if (nodePicker) adapter.addControls(header);
-        AppUi.SearchBar searchBar = ui.searchBar(hint);
-        EditText search = searchBar.input();
-        add(header, searchBar.container(), 12);
-        adapter.filter("");
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                String query = text.toString().trim().toLowerCase(Locale.ROOT);
-                adapter.filter(query);
-            }
-            @Override public void afterTextChanged(Editable text) {}
-        });
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setCustomTitle(header)
-            .setAdapter(adapter, null).setNegativeButton("关闭", null);
-        if (reset != null) builder.setNeutralButton("恢复自动", (dialog, which) -> reset.run());
-        if (browseGroups != null) builder.setPositiveButton("所有代理组", (dialog, which) -> browseGroups.run());
-        AlertDialog dialog = builder.show();
-        policyDialog = dialog;
-        dialog.setOnDismissListener(dismissed -> {
-            adapter.close();
-            if (policyDialog == dialog) policyDialog = null;
-        });
-        dialog.getListView().setDivider(null);
-        dialog.getListView().setPadding(dp(12), dp(4), dp(12), dp(8));
-        dialog.getListView().setClipToPadding(false);
-        dialog.getListView().setOnItemClickListener((parent, view, index, id) -> {
-            if (adapter.configGeneration != RoutingStore.generation(this)) { adapter.refreshItems(); return; }
-            PolicyItem item = adapter.getItem(index);
-            if (item != null && item.index() >= 0 && !busy) onPick.accept(dialog, item.index());
-        });
-        BottomSheetHelper.asBottomSheet(dialog);
-        enableSearchKeyboard(dialog);
-    }
-
-    private record PolicyRow(LinearLayout card, TextView title, TextView detail, ImageView favorite, TextView badge, ImageView arrow) {}
-
-    private final class PolicyAdapter extends BaseAdapter {
-        private final List<PolicyItem> entries = new ArrayList<>();
-        private final List<PolicyItem> source;
-        private final List<String> names = new ArrayList<>();
-        private final java.util.function.IntFunction<String> testName;
-        private final boolean nodePicker;
-        private final String favoritesKey;
-        private final Set<String> favorites;
-        private final NodeLatencyBatch tests;
-        private NodeLatencyBatch.Snapshot measurement;
-        private String query = "";
-        private boolean sortByDelay;
-        private boolean hideFailed;
-        private boolean closed;
-        private final int configGeneration = RoutingStore.generation(MainActivity.this);
-        private Button batchButton;
-        private TextView progress;
-        private final Runnable update = this::refreshItems;
-
-        PolicyAdapter(List<PolicyItem> items, java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
-            this.source = items;
-            this.testName = testName;
-            this.nodePicker = nodePicker;
-            for (PolicyItem item : items) names.add(testName.apply(item.index()));
-            favoritesKey = NodeList.favoritesKey(subscriptions == null ? "" : subscriptions.activeAddress());
-            favorites = new LinkedHashSet<>(appPreferences().getStringSet(favoritesKey, java.util.Collections.emptySet()));
-            sortByDelay = appPreferences().getBoolean("node_sort_delay", false);
-            hideFailed = appPreferences().getBoolean("node_hide_failed", false);
-            tests = new NodeLatencyBatch(name -> Controller.testDelay(name, provider, NetworkCheck.GOOGLE), () -> main.post(update));
-            measurement = tests.snapshot();
-        }
-
-        void addControls(LinearLayout header) {
-            LinearLayout controls = new LinearLayout(MainActivity.this);
-            batchButton = pickerControl("测本组", false);
-            batchButton.setOnClickListener(view -> {
-                if (measurement.running()) tests.cancel();
-                else if (!busy) tests.start(names);
-            });
-            Button order = pickerControl("延迟排序", sortByDelay);
-            order.setOnClickListener(view -> {
-                sortByDelay = !sortByDelay;
-                appPreferences().edit().putBoolean("node_sort_delay", sortByDelay).apply();
-                stylePickerChip(order, sortByDelay);
-                refreshItems();
-            });
-            Button hide = pickerControl("隐藏失败", hideFailed);
-            hide.setOnClickListener(view -> {
-                hideFailed = !hideFailed;
-                appPreferences().edit().putBoolean("node_hide_failed", hideFailed).apply();
-                stylePickerChip(hide, hideFailed);
-                refreshItems();
-            });
-            for (Button control : new Button[] {batchButton, order, hide}) {
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(40), 1);
-                if (controls.getChildCount() > 0) params.setMarginStart(dp(8));
-                controls.addView(control, params);
-            }
-            add(header, controls, 12);
-            progress = label("Google 204 延迟 · 点击星标收藏并置顶", 11, MUTED, false);
-            add(header, progress, 8);
-        }
-
-        private Button pickerControl(String title, boolean active) {
-            Button control = button(title, false);
-            control.setTextSize(12);
-            control.setMinHeight(dp(40));
-            control.setMinimumHeight(dp(40));
-            control.setPadding(dp(6), 0, dp(6), 0);
-            control.setSingleLine(true);
-            stylePickerChip(control, active);
-            return control;
-        }
-
-        private void stylePickerChip(Button control, boolean active) {
-            control.setSelected(active);
-            control.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
-                active ? ui.outlined(ACCENT_SOFT, 12, MINT, dp(1)) : ui.surface(SURFACE_ALT, 12), null));
-            control.setTextColor(active ? MINT : TEXT);
-        }
-
-        private void measure(int index) {
-            if (!closed && !busy) tests.startOne(testName.apply(index));
-        }
-
-        void close() {
-            closed = true;
-            tests.close();
-            main.removeCallbacks(update);
-        }
-
-        void filter(String query) {
-            this.query = query;
-            refreshItems();
-        }
-
-        private void refreshItems() {
-            if (closed || isDestroyed()) return;
-            if (configGeneration != RoutingStore.generation(MainActivity.this)) {
-                if (policyDialog != null) policyDialog.dismiss();
-                showMessage("配置已变化，请重新打开代理组。");
-                return;
-            }
-            measurement = tests.snapshot();
-            if (batchButton != null) {
-                batchButton.setText(measurement.running() ? "停止测速" : "测本组");
-                batchButton.setEnabled(names.stream().anyMatch(NodeList::testable));
-                String count = measurement.total() == 0 ? "" : (measurement.running() ? "测速中 " : "已测 ")
-                    + measurement.completed() + "/" + measurement.total() + " · ";
-                progress.setText(count + "Google 204 延迟 · 收藏置顶");
-            }
-            entries.clear();
-            String section = "";
-            List<PolicyItem> ordered = source;
-            if (nodePicker) {
-                ordered = new ArrayList<>();
-                for (int index : NodeList.order(names, favorites, measurement.delays(), sortByDelay, hideFailed)) {
-                    ordered.add(source.get(index));
-                }
-            }
-            for (PolicyItem item : ordered) {
-                if (!(item.title() + " " + item.detail()).toLowerCase(Locale.ROOT).contains(query)) continue;
-                if (!item.section().isEmpty() && !section.equals(item.section())) {
-                    section = item.section();
-                    entries.add(new PolicyItem(section, "", "", false, false, -1, ""));
-                }
-                entries.add(item);
-            }
-            notifyDataSetChanged();
-        }
-
-        @Override public int getCount() { return Math.max(1, entries.size()); }
-        @Override public PolicyItem getItem(int index) { return index < entries.size() ? entries.get(index) : null; }
-        @Override public long getItemId(int index) { return index; }
-        @Override public boolean areAllItemsEnabled() { return false; }
-        @Override public boolean isEnabled(int index) {
-            PolicyItem item = getItem(index);
-            return item != null && item.index() >= 0;
-        }
-        @Override public View getView(int index, View reusable, ViewGroup parent) {
-            PolicyItem item = getItem(index);
-            if (item == null) {
-                TextView empty = label(nodePicker && hideFailed ? "没有可显示的项目\n可关闭“隐藏失败”或修改搜索" : "没有匹配的项目", 14, MUTED, false);
-                empty.setPadding(dp(20), dp(32), dp(20), dp(32));
-                empty.setGravity(Gravity.CENTER);
-                return empty;
-            }
-            if (item.index() < 0) {
-                TextView heading = ui.sectionTitle(item.title());
-                heading.setPadding(dp(8), dp(12), dp(8), dp(4));
-                heading.setAccessibilityHeading(true);
-                return heading;
-            }
-            LinearLayout row;
-            PolicyRow holder;
-            if (reusable instanceof LinearLayout layout && reusable.getTag() instanceof PolicyRow existing) {
-                row = layout;
-                holder = existing;
-            } else {
-                row = column();
-                row.setPadding(dp(4), dp(4), dp(4), dp(4));
-                LinearLayout card = new LinearLayout(MainActivity.this);
-                card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(14), dp(13), dp(12), dp(13));
-                card.setDuplicateParentStateEnabled(true);
-                LinearLayout details = column();
-                card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
-                TextView name = label("", 15, TEXT, true);
-                name.setMaxLines(2);
-                name.setEllipsize(TextUtils.TruncateAt.END);
-                add(details, name, 0);
-                TextView detail = label("", 11, MUTED, false);
-                detail.setMaxLines(2);
-                detail.setEllipsize(TextUtils.TruncateAt.END);
-                add(details, detail, 5);
-                ImageView favorite = new ImageView(MainActivity.this);
-                favorite.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                favorite.setPadding(dp(10), dp(12), dp(10), dp(12));
-                favorite.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_NEUTRAL), null, ui.surface(Color.WHITE, 20)));
-                card.addView(favorite, new LinearLayout.LayoutParams(dp(40), dp(44)));
-                TextView badge = label("", 11, MINT, true);
-                ui.tnum(badge);
-                badge.setSingleLine(true);
-                badge.setGravity(Gravity.CENTER);
-                badge.setMinHeight(dp(32));
-                badge.setPadding(dp(10), dp(6), dp(10), dp(6));
-                LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-2, -2);
-                badgeParams.setMarginStart(dp(6));
-                card.addView(badge, badgeParams);
-                ImageView arrow = new ImageView(MainActivity.this);
-                arrow.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(dp(16), dp(16));
-                arrowParams.setMarginStart(dp(8));
-                card.addView(arrow, arrowParams);
-                add(row, card, 0);
-                holder = new PolicyRow(card, name, detail, favorite, badge, arrow);
-                row.setTag(holder);
-            }
-            holder.title().setText(item.title());
-            holder.detail().setText(item.detail());
-            String name = testName.apply(item.index());
-            boolean testable = NodeList.testable(name);
-            boolean measurable = testable || name.equals("DIRECT");
-            boolean favorite = favorites.contains(name);
-            holder.favorite().setVisibility(nodePicker && testable ? View.VISIBLE : View.GONE);
-            Drawable star = getDrawable(favorite ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
-            if (star != null) {
-                star = star.mutate();
-                star.setTint(favorite ? AMBER : SUBTLE);
-                holder.favorite().setImageDrawable(star);
-            }
-            holder.favorite().setContentDescription((favorite ? "取消收藏 " : "收藏 ") + item.title());
-            holder.favorite().setOnClickListener(view -> {
-                if (!favorites.add(name)) favorites.remove(name);
-                appPreferences().edit().putStringSet(favoritesKey, new LinkedHashSet<>(favorites)).apply();
-                refreshItems();
-            });
-            Integer delay = measurement.delays().get(name);
-            if (!measurable) {
-                holder.badge().setText(item.badge());
-                holder.badge().setVisibility(item.badge().isEmpty() ? View.GONE : View.VISIBLE);
-                holder.badge().setContentDescription(item.badge());
-                holder.badge().setEnabled(false);
-                holder.badge().setClickable(false);
-                holder.badge().setOnClickListener(null);
-            } else {
-                holder.badge().setText(measurement.pending().contains(name) ? "…"
-                    : delay == null ? "测速" : delay > 0 ? delay + " ms" : "失败");
-                holder.badge().setVisibility(View.VISIBLE);
-                holder.badge().setContentDescription(item.title() + " · Google 204 延迟测速 · " + holder.badge().getText());
-                holder.badge().setEnabled(!measurement.running());
-                holder.badge().setClickable(true);
-                holder.badge().setOnClickListener(view -> measure(item.index()));
-            }
-            int badgeTextColor;
-            int badgeBgColor;
-            if (!measurable || measurement.pending().contains(name) || delay == null) {
-                boolean accent = item.selected() || item.badge().equals("直连") || item.badge().equals("自动");
-                badgeTextColor = accent ? MINT : MUTED;
-                badgeBgColor = accent ? ACCENT_SOFT : SURFACE_ELEVATED;
-            } else if (delay <= 0) {
-                badgeTextColor = RED;
-                badgeBgColor = RED_SOFT;
-            } else if (delay < 200) {
-                badgeTextColor = MINT;
-                badgeBgColor = ACCENT_SOFT;
-            } else if (delay < 500) {
-                badgeTextColor = AMBER;
-                badgeBgColor = AMBER_SOFT;
-            } else {
-                badgeTextColor = RED;
-                badgeBgColor = RED_SOFT;
-            }
-            holder.badge().setTextColor(badgeTextColor);
-            holder.badge().setBackground(ui.surface(badgeBgColor, 100));
-            holder.card().setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
-                ui.outlined(item.selected() ? ACCENT_SOFT : SURFACE_ALT, 16,
-                    item.selected() ? MINT : BORDER, dp(1)), null));
-            if (item.navigates() || item.selected()) {
-                Drawable icon = getDrawable(item.navigates() ? R.drawable.ic_chevron_right : R.drawable.ic_check);
-                if (icon != null) {
-                    icon = icon.mutate();
-                    icon.setTint(item.selected() ? MINT : SUBTLE);
-                    holder.arrow().setImageDrawable(icon);
-                }
-                holder.arrow().setVisibility(View.VISIBLE);
-            } else {
-                holder.arrow().setVisibility(View.INVISIBLE);
-            }
-            return row;
-        }
+        nodePicker.showNodes(group, groups, browseGroups, provider, this::selectNode);
     }
 
     private void selectNode(String group, String node) {
@@ -3702,7 +3191,7 @@ public final class MainActivity extends ThemedActivity {
         List<AppCategories.Category> custom = AppCategories.load(appPreferences());
         Map<String, AppRouting.Choice> pending = new TreeMap<>();
         boolean[] reapply = {false};
-        RoutingAdapter adapter = new RoutingAdapter(screen.allowRoot());
+        RoutingAdapter adapter = new RoutingAdapter(ui, routingIcons, screen.allowRoot());
         Runnable filter = () -> {
             String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
             routingQuery = search.getText().toString();
@@ -3711,16 +3200,8 @@ public final class MainActivity extends ThemedActivity {
                 .findFirst().orElse(categories.get(0));
             routingFilter = category.id();
             categoryButton.setText(category.name() + "  ▾");
-            adapter.entries.clear();
-            for (AppRouting.Entry original : screen.applications()) {
-                AppRouting.Choice edit = pending.get(original.packageName());
-                AppRouting.Entry app = edit == null ? original : new AppRouting.Entry(original.label(), original.packageName(), edit.target(), original.installed(), original.system(), original.launchable(), edit.bypassed());
-                if (!category.includes(app)) continue;
-                if (!(app.label() + " " + app.packageName()).toLowerCase(Locale.ROOT).contains(query)) continue;
-                adapter.entries.add(app);
-            }
-            count.setText("待应用 " + pending.size() + " 项 · " + adapter.entries.size() + " 个应用 · 已指定 " + (screen.state().applications().size() + screen.state().bypassedApps().size()) + " 个");
-            adapter.notifyDataSetChanged();
+            int matches = adapter.filter(screen.applications(), pending, category, query);
+            count.setText("待应用 " + pending.size() + " 项 · " + matches + " 个应用 · 已指定 " + (screen.state().applications().size() + screen.state().bypassedApps().size()) + " 个");
         };
         categoryButton.setOnClickListener(view -> {
             List<AppCategories.Category> categories = AppCategories.all(custom);
@@ -3844,7 +3325,7 @@ public final class MainActivity extends ThemedActivity {
             });
         });
         BottomSheetHelper.asBottomSheet(dialog);
-        enableSearchKeyboard(dialog);
+        BottomSheetHelper.enableSearchKeyboard(dialog);
     }
 
     private void bindAppRoutingBack(AlertDialog dialog, Runnable closeRouting) {
@@ -3980,118 +3461,6 @@ public final class MainActivity extends ThemedActivity {
         } catch (org.json.JSONException error) {
             showMessage("无法保存分类，请重试。");
             return false;
-        }
-    }
-
-    private void enableSearchKeyboard(AlertDialog dialog) {
-        // AlertDialog's text-editor detection does not inspect its custom title.
-        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-            | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
-    }
-
-    private record RoutingRow(ImageView icon, TextView missingIcon, TextView name, TextView packageName, TextView policy) {}
-
-    private final class RoutingAdapter extends BaseAdapter {
-        final List<AppRouting.Entry> entries = new ArrayList<>();
-        private final boolean allowRoot;
-
-        RoutingAdapter(boolean allowRoot) { this.allowRoot = allowRoot; }
-
-        @Override public int getCount() { return Math.max(1, entries.size()); }
-        @Override public AppRouting.Entry getItem(int index) { return index < entries.size() ? entries.get(index) : null; }
-        @Override public long getItemId(int index) { return index; }
-        @Override public boolean isEnabled(int index) { return !entries.isEmpty(); }
-
-        @Override public View getView(int index, View reusable, ViewGroup parent) {
-            AppRouting.Entry app = getItem(index);
-            if (app == null) {
-                LinearLayout empty = column();
-                empty.setPadding(dp(20), dp(32), dp(20), dp(32));
-                TextView title = label(routingFilter.equals(AppCategories.ASSIGNED) && routingQuery.trim().isEmpty()
-                    ? "还没有指定应用" : "没有匹配的应用", 15, TEXT, true);
-                title.setGravity(Gravity.CENTER);
-                add(empty, title, 0);
-                TextView hint = label(routingFilter.equals(AppCategories.ASSIGNED) ? "在“应用”中选择一个 App，为它指定出口。"
-                    : "试试其他名称，或切换到“全部”查找系统组件。", 12, MUTED, false);
-                hint.setGravity(Gravity.CENTER);
-                add(empty, hint, 10);
-                return empty;
-            }
-            LinearLayout row;
-            RoutingRow holder;
-            if (reusable instanceof LinearLayout layout && reusable.getTag() instanceof RoutingRow existing) {
-                row = layout;
-                holder = existing;
-            } else {
-                row = column();
-                row.setPadding(dp(4), dp(4), dp(4), dp(4));
-                LinearLayout card = new LinearLayout(MainActivity.this);
-                card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(12), dp(12), dp(12), dp(12));
-                card.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
-                    ui.outlined(SURFACE_ALT, 16, BORDER, dp(1)), null));
-                card.setDuplicateParentStateEnabled(true);
-                FrameLayout iconBox = new FrameLayout(MainActivity.this);
-                iconBox.setBackground(ui.surface(SURFACE_ELEVATED, 12));
-                iconBox.setClipToOutline(true);
-                ImageView icon = new ImageView(MainActivity.this);
-                icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                iconBox.addView(icon, new FrameLayout.LayoutParams(-1, -1));
-                TextView missingIcon = label("!", 18, AMBER, true);
-                missingIcon.setGravity(Gravity.CENTER);
-                iconBox.addView(missingIcon, new FrameLayout.LayoutParams(-1, -1));
-                card.addView(iconBox, new LinearLayout.LayoutParams(dp(40), dp(40)));
-                LinearLayout details = column();
-                LinearLayout.LayoutParams detailsParams = new LinearLayout.LayoutParams(0, -2, 1);
-                detailsParams.setMarginStart(dp(12));
-                card.addView(details, detailsParams);
-                TextView name = label("", 15, TEXT, true);
-                name.setSingleLine(true);
-                name.setEllipsize(TextUtils.TruncateAt.END);
-                add(details, name, 0);
-                TextView packageName = label("", 11, MUTED, false);
-                packageName.setSingleLine(true);
-                packageName.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-                add(details, packageName, 4);
-                TextView policy = label("", 11, MUTED, true);
-                policy.setSingleLine(true);
-                policy.setEllipsize(TextUtils.TruncateAt.END);
-                policy.setMaxWidth(dp(104));
-                policy.setPadding(dp(10), dp(5), dp(10), dp(5));
-                LinearLayout.LayoutParams policyParams = new LinearLayout.LayoutParams(-2, -2);
-                policyParams.setMarginStart(dp(8));
-                card.addView(policy, policyParams);
-                ImageView arrow = ui.icon(R.drawable.ic_chevron_right, 16, SUBTLE);
-                LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(dp(16), dp(16));
-                arrowParams.setMarginStart(dp(8));
-                card.addView(arrow, arrowParams);
-                add(row, card, 0);
-                holder = new RoutingRow(icon, missingIcon, name, packageName, policy);
-                row.setTag(holder);
-            }
-            String name = app.label().isEmpty() ? app.packageName() : app.label();
-            AppIconLoader.Result icon = routingIcons.get(app.packageName());
-            boolean loaded = icon != null && icon.bitmap() != null;
-            if (icon == null && app.installed()) routingIcons.request(app.packageName(), allowRoot);
-            holder.icon().setImageBitmap(loaded ? icon.bitmap() : null);
-            holder.icon().setContentDescription(name + "图标");
-            holder.icon().setVisibility(loaded ? View.VISIBLE : View.GONE);
-            holder.missingIcon().setVisibility(loaded ? View.GONE : View.VISIBLE);
-            holder.missingIcon().setText(icon == null && app.installed() ? "…" : "!");
-            holder.missingIcon().setTextColor(icon == null && app.installed() ? MUTED : AMBER);
-            boolean denied = icon != null && icon.issue().equals("permission");
-            holder.missingIcon().setContentDescription(loaded ? "" : icon == null && app.installed()
-                ? "图标正在加载" : denied ? "图标读取无权限" : "图标未能读取");
-            holder.name().setText(name);
-            holder.packageName().setText(!app.installed() ? "未在应用列表中找到 · " + app.packageName()
-                : denied ? "图标读取无权限 · " + app.packageName() : app.packageName());
-            holder.policy().setText(app.bypassed() ? "绕过 TUN" : app.target().isEmpty() ? "跟随规则" : app.target().equals("DIRECT") ? "直连" : app.target());
-            int policyColor = app.bypassed() ? AMBER : app.assigned() ? MINT : MUTED;
-            int policyBg = app.bypassed() ? AMBER_SOFT : app.assigned() ? ACCENT_SOFT : SURFACE_ELEVATED;
-            holder.policy().setTextColor(policyColor);
-            holder.policy().setBackground(ui.surface(policyBg, 100));
-            return row;
         }
     }
 
@@ -4301,7 +3670,7 @@ public final class MainActivity extends ThemedActivity {
         holder[0] = shown;
         trackManagement(shown); ui.styleList(shown);
         BottomSheetHelper.asBottomSheet(shown);
-        enableSearchKeyboard(shown);
+        BottomSheetHelper.enableSearchKeyboard(shown);
         shown.getListView().setOnItemClickListener((parent, view, position, id) -> {
             AppUi.Summary row = adapter.getItem(position); if (row == null) return;
             int index = row.sourceIndex(); shown.dismiss();
@@ -4485,7 +3854,7 @@ public final class MainActivity extends ThemedActivity {
             dialog.setOnCancelListener(view -> close());
             ui.styleList(dialog);
             BottomSheetHelper.asBottomSheet(dialog);
-            enableSearchKeyboard(dialog);
+            BottomSheetHelper.enableSearchKeyboard(dialog);
             trackManagement(dialog);
             dialog.getListView().setSelection(Math.min(firstVisible, adapter.getCount() - 1));
             dialog.getListView().setOnItemClickListener((parent, view, position, id) -> {

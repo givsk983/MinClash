@@ -283,21 +283,27 @@ uplink_routes() {
 }
 
 uplink_snapshot() {
-    local routes family
+    local routes family snapshot ipv4
     routes=$(uplink_routes)
     [ -n "$routes" ] || return 0
     # Android can switch the default lookup rule while both physical route tables stay installed.
-    # Prefer the first matching live default policy table per family. Only fall back to physical
-    # routes when that family has no default policy rule, keeping standby families isolated.
+    # A live IPv4 policy anchors IPv6 fallback only when Android supplies no IPv6 policy.
+    ipv4=
     for family in -4 -6; do
-        "$IP" "$family" rule show 2>/dev/null |
-            ROUTES="$routes" awk -v family="$family" -v tun_table="$TABLE" -v tun="$IFACE" '
+        snapshot=$("$IP" "$family" rule show 2>/dev/null |
+            ROUTES="$routes" IPV4="$ipv4" awk -v family="$family" -v tun_table="$TABLE" -v tun="$IFACE" '
                 BEGIN {
+                    n = split(ENVIRON["IPV4"], active, "\n")
+                    for (i = 1; i <= n; i++) {
+                        split(active[i], fields)
+                        if (fields[1] == "-4") active_dev[fields[2]] = 1
+                    }
                     size = split(ENVIRON["ROUTES"], rows, "\n")
                     for (i = 1; i <= size; i++) {
                         split(rows[i], columns)
                         if (columns[1] != family) continue
                         route_tables[i] = columns[4]
+                        route_devs[i] = columns[2]
                         by_table[columns[4]] = by_table[columns[4]] rows[i] "\n"
                     }
                 }
@@ -345,6 +351,7 @@ uplink_snapshot() {
                     } else {
                         for (i = 1; i <= size; i++) {
                             if (!(i in route_tables)) continue
+                            if (n && !(route_devs[i] in active_dev)) continue
                             table = route_tables[i]
                             if (!(table in explicit) || (table in public))
                                 selected = selected rows[i] "\n"
@@ -355,15 +362,23 @@ uplink_snapshot() {
                     for (i = 1; i <= count; i++)
                         print "default-rule", family, marks[i], tables[i] net_ids[tables[i]]
                 }
-            '
+            ')
+        [ -z "$snapshot" ] || printf '%s\n' "$snapshot"
+        case "$snapshot" in
+            *"default-rule -4 "*) ipv4=$snapshot ;;
+        esac
     done
 }
 
 wait_boot_uplink() {
     log 'Waiting for a system uplink at boot.'
     while enabled; do
-        [ -z "$(uplink_snapshot)" ] || return 0
-        sleep 1
+        arm_network_wait 1000
+        if [ -n "$(uplink_snapshot)" ]; then
+            cancel_network_wait
+            return 0
+        fi
+        supervisor_sleep 1
     done
     return 1
 }
@@ -380,9 +395,9 @@ trim_log() {
 }
 
 run_supervisor() {
-    local uplink= delay=3
-    local child startup_deadline startup_failed age was_ready mode_restored failure mode
-    local ready_uplink current_uplink route_failed rebuild_now policy_stamp policy_applied
+    local uplink= delay=0 healthy_since= network_wait_pid= network_woke=0
+    local child startup_deadline startup_failed age was_ready mode_restored failure last_failure mode
+    local current_uplink route_failed rebuild_now policy_stamp policy_applied
     local backend=${2:-go} startup_fallback=0
     case "$backend" in
         rust-auto) backend=rust; startup_fallback=1 ;;
@@ -392,7 +407,7 @@ run_supervisor() {
     exec 8>"$DATA/daemon.lock"
     lock_fd 8 || exit 0
     if [ "$backend" = rust ]; then rust_trial_allowed || exit 1; fi
-    trap 'exec 6>&-; if stop_core && clean_routes; then write_state stopped; else write_state orphaned; fi; rm -f "$DATA/daemon.pid"' EXIT
+    trap 'cancel_network_wait; exec 6>&-; if stop_core && clean_routes; then write_state stopped; else write_state orphaned; fi; rm -f "$DATA/daemon.pid"' EXIT
     trap 'exit 0' TERM INT
     save_pid daemon "$$" "$backend" || fail 'Could not record supervisor PID.'
 
@@ -429,24 +444,43 @@ run_supervisor() {
             if save_pid core "$child"; then
                 startup_deadline=$(($(runtime_now) + 45))
                 age=0
+                last_failure=
                 was_ready=0
                 mode_restored=0
                 policy_applied=0
-                ready_uplink=
+                healthy_since=
                 while enabled && read_pid core >/dev/null; do
                     # Mihomo handles uplink changes in place. Rebuild only if routing
                     # or the controller actually fails its health checks.
+                    if [ "$was_ready" = 0 ]; then arm_network_wait 1000 "$child"
+                    else arm_network_wait 3000 "$child"; fi
                     uplink=$(uplink_snapshot)
                     failure=
                     route_failed=0
-                    if [ "$backend" = rust ] && ! rust_trial_allowed; then
-                        break
-                    elif [ "$backend" = rust ] && ! rust_trial_routes "$uplink"; then
-                        failure='Rust TUN routes are unavailable'
+                    if [ "$backend" = rust ] && ! rust_trial_allowed; then break; fi
+                    if ! ensure_tun_routes "$backend" "$uplink"; then
                         route_failed=1
-                    elif ! tun_ready_for_uplink "$uplink"; then
-                        failure='required TUN routing is unavailable'
-                        route_failed=1
+                        # Repair against fresh policy immediately. Never wait on a
+                        # stale snapshot or infer a healthy link from stale rules.
+                        if [ "$was_ready" = 1 ]; then
+                            current_uplink=$(uplink_snapshot)
+                            if ensure_tun_routes "$backend" "$current_uplink"; then
+                                route_failed=0
+                            elif [ "$current_uplink" = "$uplink" ]; then
+                                # A newly advertised IPv6 route can precede
+                                # address setup. Give a working IPv4 TUN one
+                                # short repair pass before tearing it down.
+                                if [ "$backend" != rust ] || ! has_ipv6_uplink "$uplink" ||
+                                   ! tun_ready || tun6_ready; then
+                                    log "Rebuilding the connection because required $backend TUN routing is unavailable."
+                                    break
+                                fi
+                            fi
+                            uplink="$current_uplink"
+                        fi
+                    fi
+                    if [ "$route_failed" = 1 ]; then
+                        failure="required $backend TUN routing is unavailable"
                     elif ! controller_probe; then
                         failure='Mihomo local controller is unavailable'
                     elif [ "$mode_restored" = 0 ]; then
@@ -476,36 +510,30 @@ run_supervisor() {
                         if [ -z "$uplink" ]; then
                             write_state waiting_network
                         else
-                            ready_uplink="$uplink"
                             write_state running
                         fi
                         with_hotspot_lock 0 sync_hotspot_status "$uplink" || :
                         sync_notification
-                        delay=3
+                        # A core that repeatedly starts and immediately dies
+                        # must not receive a new free restart on every launch.
+                        if [ "$delay" -gt 0 ]; then
+                            if [ -z "$healthy_since" ]; then healthy_since=$(runtime_now)
+                            elif [ "$(runtime_now)" -ge $((healthy_since + 30)) ]; then delay=0; fi
+                        fi
                         age=0
+                        last_failure=
                         was_ready=1
                         startup_fallback=0
                     else
-                        # Confirm missing local routes quickly on a changed uplink.
-                        if [ "$route_failed" = 1 ] && [ -n "$ready_uplink" ] &&
-                           [ -n "$uplink" ] && [ "$uplink" != "$ready_uplink" ]; then
-                            sleep 0.25
-                            current_uplink=$(uplink_snapshot)
-                            if [ "$current_uplink" = "$uplink" ]; then
-                                if tun_ready_for_uplink "$current_uplink"; then
-                                    age=0
-                                    continue
-                                fi
-                                rebuild_now=1
-                            fi
-                        fi
+                        healthy_since=
                         rm -f "$DATA/controller-ready"
                         write_state starting
                         age=$((age + 1))
-                        if [ "$was_ready" = 1 ] && { [ "$age" -ge 2 ] || [ "$rebuild_now" = 1 ]; }; then
+                        if [ "$was_ready" = 1 ] && { [ "$last_failure" = "$failure" ] || [ "$age" -ge 3 ]; }; then
                             log "Rebuilding the connection because $failure."
                             break
                         fi
+                        last_failure=$failure
                         if [ "$was_ready" = 0 ] && [ "$(runtime_now)" -ge "$startup_deadline" ]; then
                             log "Connection did not become ready within 45 seconds because $failure."
                             startup_failed=1
@@ -513,7 +541,15 @@ run_supervisor() {
                         fi
                     fi
                     trim_log
-                    if [ "$was_ready" = 0 ]; then supervisor_sleep 1; else supervisor_sleep 3; fi
+                    if [ "$was_ready" = 0 ]; then
+                        supervisor_sleep 1
+                    elif [ "$age" -gt 0 ]; then
+                        cancel_network_wait
+                        arm_network_wait 200 "$child"
+                        supervisor_sleep 0.2
+                    else
+                        supervisor_sleep 3
+                    fi
                 done
                 if [ "$was_ready" = 0 ] && ! read_pid core >/dev/null; then startup_failed=1; fi
             else
@@ -521,6 +557,7 @@ run_supervisor() {
                 wait "$child" 2>/dev/null || :
                 startup_failed=1
             fi
+            cancel_network_wait
             stop_core && clean_routes || fail 'Could not stop the previous core.'
             wait "$child" 2>/dev/null || :
             [ "$rebuild_now" = 0 ] || continue
@@ -534,11 +571,16 @@ run_supervisor() {
         fi
         enabled || break
         write_state retrying
+        if [ "$delay" = 0 ]; then
+            delay=1
+            log 'TUN inactive. Retrying immediately.'
+            continue
+        fi
         log "Mihomo TUN inactive. Retrying in ${delay}s."
         trim_log
         if wait_retry_uplink "$delay" "$uplink"; then
             log 'System uplink changed. Rebuilding TUN before retry delay elapsed.'
-            delay=3
+            delay=1
             continue
         fi
         delay=$((delay * 2))
@@ -787,6 +829,7 @@ case "${1:-}" in
         echo app_traffic=1
         if [ -f "$MODDIR/rust-trial.sh" ] && rust_trial_active; then
             echo core_backend=rust
+            echo compact_overview=1
         elif [ "$core_up" = 1 ]; then
             echo core_backend=go
         fi

@@ -42,6 +42,21 @@ public final class LiveConnectionsCheck {
         require(LiveConnections.activeOutlet(active, "com.example.untracked", -1).isEmpty(), "unattributed app fallback");
         require(LiveConnections.activeOutlet(new JSONObject("{\"connections\":null}"), "com.example.app", 12345).isEmpty(),
             "idle app fallback");
+        JSONObject profiles = new JSONObject("""
+            {"connections":[
+              {"metadata":{"process":"com.example.app:worker","uid":12345,"host":"mine.example"},"chains":["Mine"]},
+              {"metadata":{"process":"com.example.app","uid":112345,"host":"other.example"},"chains":["Other"]},
+              {"metadata":{"process":"com.example.app:worker","uid":112345},"chains":["OtherWorker"]},
+              {"metadata":{"uid":12345},"chains":["Shared"]}
+            ]}
+            """);
+        for (boolean unique : new boolean[] {true, false}) {
+            var id = new LiveConnections.AppIdentity(12345, unique);
+            String view = LiveConnections.describe(profiles, "com.example.app", id);
+            require(view.contains("mine.example") && !view.contains("other.example"), "exclude another profile");
+            require(LiveConnections.activeOutlet(profiles, "com.example.app", id).equals(unique ? "Mine +1" : "Mine"),
+                "exclude cross-profile outlets and require process for shared UIDs");
+        }
         JSONObject beforeAndAfter = new JSONObject("""
             {"connections":[
               {"id":"00000000-0000-0000-0000-000000000001","start":"2026-11-18T10:00:00Z","metadata":{"process":"com.example.app:worker","uid":12345}},

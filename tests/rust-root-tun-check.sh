@@ -18,6 +18,7 @@ esac
 here=$(readlink /proc/self/ns/net)
 [ "$here" != "$(readlink /proc/1/ns/net)" ] && [ -z "$(ip -o link show up)" ] || exit 2
 ip link set lo up
+elapsed_ms() { awk -v start="$1" '{printf "%.0f", ($1-start)*1000}' /proc/uptime; }
 
 control=${MINCLASH_TRIAL_CONTROL:-}
 trial_data=${MINCLASH_TRIAL_DATA:-}
@@ -225,6 +226,29 @@ EOF
         fi
         # Never change real Android tethering offload settings from a namespace.
         revision=$(sed -n 's/^revision=//p' "$module/module.prop")
+        if [ "$revision" -ge 40 ] && [ "$mode" = warm ]; then
+            # A rule-only update leaves both physical route tables unchanged.
+            # The C waiter has three distinct successful completion reasons.
+            helper=$module/bin/socket-request
+            "$helper" --wait-network 1500 0 &
+            waiter=$!
+            sleep 0.1
+            ip -6 rule add pref 21789 lookup 21789
+            result=0
+            wait "$waiter" || result=$?
+            ip -6 rule del pref 21789 lookup 21789
+            [ "$result" = 2 ] || { echo "Rule notification unavailable ($result)"; exit 1; }
+            sleep 0.15 &
+            sleeper=$!
+            result=0
+            "$helper" --wait-network 1500 "$sleeper" || result=$?
+            wait "$sleeper"
+            [ "$result" = 3 ] || { echo "Process exit notification unavailable ($result)"; exit 1; }
+            read -r stamp rest < /proc/uptime
+            "$helper" --wait-network 100 0
+            [ "$(elapsed_ms "$stamp")" -ge 90 ]
+            echo 'PASS: rule-only notification, process exit and timer fallback'
+        fi
         if [ "$revision" -lt 34 ]; then
             if printf '%s\n' "$status" | grep -qx 'hotspot=1'; then exit 1; fi
         else
@@ -463,12 +487,15 @@ EOF
     if [ "$mode" = warm ]; then
         previous_core=$(cat "$trial_data/core.pid")
         supervisor=$(cat "$trial_data/daemon.pid")
+        [ "$(readlink "/proc/${previous_core%% *}/ns/net")" = "$here" ] || exit 2
+        read -r stamp rest < /proc/uptime
         kill -KILL "${previous_core%% *}"
         i=0
         until started && [ "$(cat "$trial_data/core.pid" 2>/dev/null)" != "$previous_core" ]; do
             if [ "$i" -ge 120 ]; then cat "$log"; exit 1; fi
             i=$((i+1)); sleep 0.1
         done
+        echo "Controller ready after isolated core exit in $(elapsed_ms "$stamp") ms"
         [ "$(cat "$trial_data/daemon.pid")" = "$supervisor" ]
         sh "$control" status | grep -q '^core_backend=rust$'
         cmp app-policy.yaml "$trial_data/config.yaml"
@@ -523,6 +550,40 @@ if [ -n "$control" ]; then
     check_proxy
     ./rust_root_tun_dns
     echo 'PASS: dual-stack traffic, proxy and DNS after both default routes return'
+    if [ "$no_go" = 1 ] && [ "$revision" -ge 39 ]; then
+        # Only the two synthetic links in this namespace are changed. Keep
+        # IPv4 live and measure the full supervisor path, including shell cost.
+        wait_capture() {
+            local count=0 present
+            while :; do
+                present=0
+                if ip -6 route show table 20882 2>/dev/null | grep -q "^default dev $iface "; then present=1; fi
+                [ "$present" != "$1" ] || return 0
+                count=$((count+1))
+                [ "$count" -lt 160 ] || return 1
+                sleep 0.025
+            done
+        }
+        original=$(cat "$trial_data/core.pid")
+        ip -6 route del default via fd73:1::2 dev patha metric 500
+        ip -6 route del default via fd73:2::2 dev pathb metric 50
+        read -r stamp rest < /proc/uptime
+        wait_capture 0
+        echo "IPv6 capture withdrawn in $(elapsed_ms "$stamp") ms"
+        check_proxy
+        ip -6 route add default via fd73:2::2 dev pathb metric 50
+        read -r stamp rest < /proc/uptime
+        wait_capture 1
+        echo "IPv6 capture restored in $(elapsed_ms "$stamp") ms"
+        ( check_proxy && echo "SOCKS5 check complete by $(elapsed_ms "$stamp") ms" ) &
+        proxy_check=$!
+        ./rust_root_tun_dns
+        echo "DNS checks complete by $(elapsed_ms "$stamp") ms"
+        wait "$proxy_check"
+        ./tun_probe restored
+        [ "$(cat "$trial_data/core.pid")" = "$original" ]
+        echo 'PASS: IPv6 loss and recovery preserved IPv4 proxy and the original TUN session'
+    fi
     if [ "$mode" = early ] && [ "$no_go" = 1 ]; then
         # A third namespace is a tethered client, with no access to either uplink.
         unshare -n sleep 60 &

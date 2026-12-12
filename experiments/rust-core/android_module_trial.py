@@ -41,11 +41,11 @@ def run(options):
         if options.skroot:
             expected.remove("MIHOMO-SOURCE.txt")
             expected.update(("rust-default", "rust-standalone"))
-        elif "rust-only-test" in names:
+        elif "rust-only-test" in names or "rust-standalone" in names:
             if any(mode not in {"no-go", "protection-no-go", "early-no-go", "warm-no-go"} for mode in options.modes):
                 raise ValueError("The Rust-only test module requires a mode without Go")
             expected.remove("MIHOMO-SOURCE.txt")
-            expected.update(("rust-default", "rust-only-test"))
+            expected.update(("rust-default", "rust-standalone" if "rust-standalone" in names else "rust-only-test"))
         else:
             expected.update(("bin/mihomo", "LICENSE-mihomo.txt"))
         if "rust-default" in names:

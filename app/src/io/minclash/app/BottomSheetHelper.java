@@ -18,6 +18,13 @@ import android.widget.TextView;
 final class BottomSheetHelper {
     private BottomSheetHelper() {}
 
+    static void enableSearchKeyboard(AlertDialog dialog) {
+        // AlertDialog's text-editor detection does not inspect its custom title.
+        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+    }
+
     static void asBottomSheet(AlertDialog dialog) {
         if (dialog == null) return;
         styleButtons(dialog);

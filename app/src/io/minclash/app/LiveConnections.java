@@ -52,16 +52,17 @@ final class LiveConnections {
         if (!status.enabled || !status.control || !status.state.equals("running")) {
             return new View("TUN 和内核控制接口就绪后，可查看此应用当前经过 Mihomo 的连接。", false);
         }
-        String details = describe(Controller.connections(), packageName, uniqueUid(packages, packageName));
+        String details = describe(Controller.connections(), packageName, identity(packages, packageName));
         return new View(details, !Controller.identifiesAllProcesses());
     }
 
-    static int uniqueUid(PackageManager packages, String packageName) {
+    static AppIdentity identity(PackageManager packages, String packageName) {
         try {
             int candidate = packages.getApplicationInfo(packageName, 0).uid;
-            if (ownsUidUniquely(packages, packageName, candidate)) return candidate;
-        } catch (PackageManager.NameNotFoundException ignored) { }
-        return -1;
+            return new AppIdentity(candidate, ownsUidUniquely(packages, packageName, candidate));
+        } catch (PackageManager.NameNotFoundException | SecurityException ignored) {
+            return new AppIdentity(-1, false);
+        }
     }
 
     private static boolean ownsUidUniquely(PackageManager packages, String packageName, int uid) {
@@ -228,33 +229,63 @@ final class LiveConnections {
         return connections;
     }
 
+    private static final class Outlets {
+        private final Set<String> names = new HashSet<>();
+        private String latest = "";
+        private Instant latestStart = Instant.MIN;
+
+        void add(String outlet, String timestamp) {
+            if (outlet.trim().isEmpty()) return;
+            names.add(outlet);
+            Instant start;
+            try { start = Instant.parse(timestamp); }
+            catch (DateTimeParseException error) { start = Instant.MIN; }
+            if (start.isAfter(latestStart) || start.equals(latestStart)
+                && (latest.isEmpty() || outlet.compareTo(latest) < 0)) {
+                latestStart = start;
+                latest = outlet;
+            }
+        }
+
+        String label() {
+            return Controller.outletLabel(latest) + (names.size() > 1 ? " +" + (names.size() - 1) : "");
+        }
+    }
+
+    static String compactOutlet(JSONObject snapshot) {
+        Outlets outlets = new Outlets();
+        for (var keys = snapshot.keys(); keys.hasNext();) {
+            String name = keys.next();
+            outlets.add(name, snapshot.optString(name));
+        }
+        return outlets.label();
+    }
+
     static String activeOutlet(JSONObject snapshot, String packageName, int uid) throws IOException {
+        return activeOutlet(snapshot, packageName, new AppIdentity(uid, uid > 0));
+    }
+
+    static String activeOutlet(JSONObject snapshot, String packageName, AppIdentity identity) throws IOException {
         JSONArray connections = connections(snapshot);
-        Set<String> outlets = new HashSet<>();
-        String latestOutlet = "";
-        Instant latestStart = Instant.MIN;
+        Outlets outlets = new Outlets();
         for (int i = 0; connections != null && i < connections.length(); i++) {
             JSONObject connection = connections.optJSONObject(i);
             if (connection == null) continue;
             JSONObject metadata = connection.optJSONObject("metadata");
-            if (metadata == null || !belongsTo(metadata, packageName, uid)) continue;
+            if (metadata == null || !belongsTo(metadata, packageName, identity)) continue;
             JSONArray chain = connection.optJSONArray("chains");
-            if (chain == null || !(chain.opt(0) instanceof String outlet) || outlet.trim().isEmpty()) continue;
-            outlets.add(outlet);
-            Instant start;
-            try { start = Instant.parse(connection.optString("start")); }
-            catch (DateTimeParseException error) { start = Instant.MIN; }
-            if (start.isAfter(latestStart) || start.equals(latestStart)
-                && (latestOutlet.isEmpty() || outlet.compareTo(latestOutlet) < 0)) {
-                latestStart = start;
-                latestOutlet = outlet;
+            if (chain != null && chain.opt(0) instanceof String outlet) {
+                outlets.add(outlet, connection.optString("start"));
             }
         }
-        return outlets.size() <= 1 ? Controller.outletLabel(latestOutlet)
-            : Controller.outletLabel(latestOutlet) + " +" + (outlets.size() - 1);
+        return outlets.label();
     }
 
     static String describe(JSONObject snapshot, String packageName, int uid) throws IOException {
+        return describe(snapshot, packageName, new AppIdentity(uid, uid > 0));
+    }
+
+    static String describe(JSONObject snapshot, String packageName, AppIdentity identity) throws IOException {
         JSONArray connections = connections(snapshot);
         List<String> entries = new ArrayList<>();
         int total = 0;
@@ -262,7 +293,7 @@ final class LiveConnections {
             JSONObject connection = connections.optJSONObject(i);
             if (connection == null) continue;
             JSONObject metadata = connection.optJSONObject("metadata");
-            if (metadata == null || !belongsTo(metadata, packageName, uid)) continue;
+            if (metadata == null || !belongsTo(metadata, packageName, identity)) continue;
             if (++total <= DISPLAY_LIMIT) entries.add(describeConnection(connection, metadata));
         }
         if (total == 0) {
@@ -272,10 +303,16 @@ final class LiveConnections {
         return count + "\n\n" + String.join("\n\n", entries);
     }
 
-    private static boolean belongsTo(JSONObject metadata, String packageName, int uid) {
+    private static boolean belongsTo(JSONObject metadata, String packageName, AppIdentity identity) {
+        // The same package can run in multiple Android profiles. Process-only
+        // attribution is a fallback for older cores that omit socket ownership.
+        long uid = metadata.optLong("uid", -1);
+        if (uid > 0) {
+            if (uid != identity.uid()) return false;
+            if (identity.uniqueUid()) return true;
+        }
         String process = value(metadata, "process");
-        if (process.equals(packageName) || process.startsWith(packageName + ":")) return true;
-        return uid > 0 && metadata.optLong("uid", -1) == uid;
+        return process.equals(packageName) || process.startsWith(packageName + ":");
     }
 
     private static String describeConnection(JSONObject connection, JSONObject metadata) {

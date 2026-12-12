@@ -12,6 +12,10 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/rtnetlink.h>
+#include <sys/syscall.h>
+#endif
 
 #define REQUEST_TIMEOUT_MS 10000
 #define MAX_RESPONSE_BYTES (16u * 1024u * 1024u)
@@ -26,6 +30,76 @@ static int64_t monotonic_ms(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) fail("clock_gettime");
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+
+#ifdef __linux__
+// A notification is only a hint. The supervisor re-reads both policy tables
+// before changing TUN routes, including after a receive queue overflow.
+static int network_event(int fd) {
+    struct sockaddr_nl from = {0};
+    socklen_t len = sizeof(from);
+    union { struct nlmsghdr align; char data[16384]; } buf;
+    ssize_t n = recvfrom(fd, buf.data, sizeof(buf.data), MSG_TRUNC,
+                         (struct sockaddr *)&from, &len);
+    if (n < 0) return errno == ENOBUFS ? 1 : (errno == EINTR || errno == EAGAIN ? 0 : -1);
+    if (from.nl_pid != 0) return 0;
+    if ((size_t)n > sizeof(buf.data)) return 1;
+    for (struct nlmsghdr *h = &buf.align; NLMSG_OK(h, n); h = NLMSG_NEXT(h, n)) {
+        switch (h->nlmsg_type) {
+            case RTM_NEWROUTE: case RTM_DELROUTE:
+                if (h->nlmsg_len >= NLMSG_LENGTH(sizeof(struct rtmsg)) &&
+                    ((struct rtmsg *)NLMSG_DATA(h))->rtm_dst_len == 0) return 1;
+                break;
+            case RTM_NEWLINK: case RTM_DELLINK:
+            case RTM_NEWADDR: case RTM_DELADDR:
+            case RTM_NEWRULE: case RTM_DELRULE: case NLMSG_OVERRUN:
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static int wait_network(const char *ms, const char *pid) {
+    char *end;
+    long timeout = strtol(ms, &end, 10);
+    if (*end || timeout < 1 || timeout > 60000) return EXIT_FAILURE;
+    long child = strtol(pid, &end, 10);
+    if (!*pid || *end || child < 0 || child > INT32_MAX) return EXIT_FAILURE;
+    int64_t deadline = monotonic_ms() + timeout;
+    struct pollfd fds[2] = {{.fd = -1, .events = POLLIN}, {.fd = -1, .events = POLLIN}};
+#ifdef SYS_pidfd_open
+    if (child) {
+        fds[1].fd = syscall(SYS_pidfd_open, child, 0);
+        if (fds[1].fd < 0 && errno == ESRCH) return 3;
+    }
+#endif
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+    if (fd >= 0) {
+        struct sockaddr_nl addr = {.nl_family = AF_NETLINK,
+            .nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR |
+                RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE | RTMGRP_IPV4_RULE |
+                (1u << (RTNLGRP_IPV6_RULE - 1))};
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) fds[0].fd = fd;
+    }
+    // Both facilities are optional on Android. A denied subscription must
+    // still observe the original timer, never cause a busy retry loop.
+    for (;;) {
+        int64_t left = deadline - monotonic_ms();
+        if (left <= 0) return 0;
+        int ready = poll(fds, 2, (int)left);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0) return EXIT_FAILURE;
+        if (!ready) return 0;
+        if (fds[1].revents & (POLLIN | POLLHUP)) return 3;
+        if (fds[1].revents) fds[1].fd = -1;
+        if (fds[0].revents & (POLLIN | POLLERR)) {
+            int changed = network_event(fd);
+            if (changed > 0) return 2;
+            if (changed < 0) fds[0].fd = -1;
+        }
+        if (fds[0].revents & (POLLHUP | POLLNVAL)) fds[0].fd = -1;
+    }
+}
+#endif
 
 static int remaining_ms(int64_t deadline) {
     int64_t left = deadline - monotonic_ms();
@@ -99,6 +173,10 @@ static void write_stdout(const char *buffer, size_t size, int64_t deadline) {
 
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
+#ifdef __linux__
+    if (argc == 4 && strcmp(argv[1], "--wait-network") == 0)
+        return wait_network(argv[2], argv[3]);
+#endif
     if (argc >= 2 && strcmp(argv[1], "--keepalive-check") == 0) {
         if (argc > 3) return EXIT_FAILURE;
         return keepalive_check(argc == 3 ? argv[2] : "balanced");

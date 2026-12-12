@@ -29,6 +29,28 @@ runtime_now() { printf '%s\n' "$clock"; }
     : > "$elapsed"
     if wait_retry_uplink 6 mobile; then echo 'Same uplink interrupted retry'; exit 1; fi
     [ "$(cat "$elapsed")" = "$(printf '%s\n' 1 1 1 1 1 1)" ]
+
+    # Queue an event before the supervisor enters wait, as happens while
+    # synchronizing notifications. A failed helper must use the timer instead.
+    : > "$elapsed"
+    SOCKET_REQUEST="$DATA/watch"
+    printf '#!%s\nexit "$WAKE"\n' "$(command -v sh)" > "$SOCKET_REQUEST"
+    chmod 700 "$SOCKET_REQUEST"
+    export WAKE
+    for WAKE in 2 3 0 1; do
+        arm_network_wait 3000 123
+        supervisor_sleep 3
+        case "$WAKE" in 2|3) [ "$network_woke" = 1 ] ;; *) [ "$network_woke" = 0 ] ;; esac
+        [ -z "$network_wait_pid" ]
+    done
+    [ "$(cat "$elapsed")" = 3 ] || exit 1
+
+    # Repeated unrelated signals can't exhaust the budget or defer recovery.
+    signals=0
+    supervisor_sleep() { network_woke=1; signals=$((signals+1)); clock=$((100+signals/3)); }
+    arm_network_wait() { :; }
+    if wait_retry_uplink 2 mobile; then exit 1; fi
+    [ "$signals" = 6 ] || exit 1
 )
 
 v4=1 v6=0
@@ -90,7 +112,11 @@ if tun_ready_for_uplink '-6 wlan0 default'; then echo 'Missing IPv4 TUN route re
         [ "$clock" -ge 1 ] || return 1
         case "$route_check_failure" in
             0) return 0 ;;
-            transient) [ "$clock" -ne 4 ] || [ "$fast_samples" -gt 0 ] ;;
+            transient)
+                if [ "$clock" = 4 ]; then
+                    fast_samples=$((fast_samples+1))
+                    [ "$fast_samples" -ge 2 ]
+                fi ;;
             *) [ "$clock" -lt 4 ] ;;
         esac
     }
@@ -117,11 +143,7 @@ if tun_ready_for_uplink '-6 wlan0 default'; then echo 'Missing IPv4 TUN route re
     }
     sleep() {
         echo "sleep $1" >> "$events"
-        if [ "$1" = 0.25 ]; then
-            fast_samples=$((fast_samples + 1))
-        else
-            clock=$((clock + $1))
-        fi
+        if [ "$1" != 0.2 ]; then clock=$((clock + $1)); fi
     }
     supervisor_sleep() { sleep "$1"; }
 
@@ -139,17 +161,9 @@ sleep 3
 stop running
 clean routes
 retrying
-sleep 1
-sleep 1
-sleep 1
 starting
 launch 2
 retrying
-sleep 1
-sleep 1
-sleep 1
-sleep 1
-sleep 1
 sleep 1
 starting
 launch 3'
@@ -158,7 +172,7 @@ launch 3'
         printf 'Unexpected supervisor timeline:\n%s\n' "$actual" >&2
         exit 1
     fi
-    # A required route that is still missing on the next check causes a rebuild.
+    # Two failed repairs against the same policy restart without a timer.
     : > "$events"
     state= clock=0 launches=0 route_check_failure=1
     uplink_snapshot() { echo mobile; }
@@ -168,22 +182,12 @@ launch 1
 sleep 1
 running
 sleep 3
-starting
-sleep 3
-stop starting
+stop running
 clean routes
 retrying
-sleep 1
-sleep 1
-sleep 1
 starting
 launch 2
 retrying
-sleep 1
-sleep 1
-sleep 1
-sleep 1
-sleep 1
 sleep 1
 starting
 launch 3'
@@ -197,22 +201,7 @@ launch 3'
     state= clock=0 launches=0 fast_samples=0 route_check_failure=1
     uplink_snapshot() { if [ "$clock" -lt 4 ]; then echo mobile; else echo wifi; fi; }
     run_supervisor
-    expected='starting
-launch 1
-sleep 1
-running
-sleep 3
-sleep 0.25
-starting
-stop starting
-clean routes
-launch 2
-retrying
-sleep 1
-sleep 1
-sleep 1
-starting
-launch 3'
+    # The same timeline applies even if the physical uplink changed.
     actual=$(cat "$events")
     if [ "$actual" != "$expected" ]; then
         printf 'Unexpected changed-uplink route recovery timeline:\n%s\n' "$actual" >&2
@@ -222,7 +211,7 @@ launch 3'
     : > "$events"
     state= clock=0 launches=0 fast_samples=0 route_check_failure=transient
     run_supervisor
-    [ "$fast_samples" = 1 ] && grep -qx 'stop running' "$events" || {
+    [ "$fast_samples" = 2 ] && [ "$(grep -c '^sleep 3$' "$events")" = 4 ] || {
         printf 'A brief route failure caused a restart:\n%s\n' "$(cat "$events")" >&2
         exit 1
     }
@@ -237,7 +226,7 @@ launch 3'
         fi
     }
     run_supervisor
-    [ "$fast_samples" = 1 ] && grep -qx 'stop running' "$events" || {
+    [ "$fast_samples" = 2 ] && [ "$(grep -c '^sleep 3$' "$events")" = 4 ] || {
         printf 'A changing uplink sample caused a restart:\n%s\n' "$(cat "$events")" >&2
         exit 1
     }
@@ -250,10 +239,29 @@ launch 3'
         printf 'Unexpected controller recovery timeline:\n%s\n' "$(cat "$events")" >&2
         exit 1
     }
-    [ "$(grep -c '^stop starting$' "$events")" -ge 1 ] || {
+    grep -qx 'sleep 0.2' "$events" && grep -qx 'stop starting' "$events" || {
         echo 'Unresponsive local API did not rebuild the core while the TUN routes remained ready.'
         exit 1
     }
+
+    # Briefly reaching running between consecutive crashes must not reset
+    # the delay. After a sustained healthy session the first restart is free.
+    (
+        launches=0 clock=1 state= checks=0 delays=
+        enabled() { [ "$launches" -lt 11 ]; }
+        read_pid() { [ "$1" = core ] && [ "$checks" = 0 ]; }
+        save_pid() {
+            if [ "$1" = core ]; then launches=$((launches+1)); checks=0; fi
+        }
+        controller_probe() { return 0; }
+        supervisor_sleep() {
+            clock=$((clock+3))
+            if [ "$launches" != 10 ] || [ "$clock" -ge 61 ]; then checks=1; fi
+        }
+        wait_retry_uplink() { delays="$delays $1"; return 1; }
+        run_supervisor
+        [ "$delays" = ' 1 2 4 8 16 32 60 60' ] || fail "Unexpected crash backoff:$delays"
+    )
 
     # A live Rust process with no ready TUN falls back once the startup deadline expires.
     : > "$events"

@@ -8,6 +8,10 @@ public final class ModuleStatusCheck {
         require(active.installed() && active.state.equals("running") && active.profile && active.boot
             && active.enabled && active.control && active.version.equals("0.0.1"), "active module");
         Module.Status fresh = Module.parseStatus("state=missing\n");
+        require(!active.runtime.compactOverview()
+            && !Module.parseStatus("state=running\nrevision=38\ncore_running=1\n").runtime.compactOverview()
+            && Module.parseStatus("state=running\ncore_running=1\ncompact_overview=1\n").runtime.compactOverview(),
+            "only a live core advertising the new endpoint enables compact polling");
         Module.Status standalone = Module.parseStatus("state=stopped\nversion=1.2.5\nrevision=36\napp_managed=1\nboot=1\nenabled=1\n");
         require(standalone.appManaged && standalone.boot && !standalone.protection
             && !standalone.updateAvailable(36) && standalone.updateAvailable(37), "SKRoot standalone capabilities");

@@ -8,7 +8,15 @@
 | 完整双栈、缺少 NAT66 的 IPv4 兼容模式、防绕行 | hotspot-sharing-check.sh | 状态化路由与防火墙模型 |
 | 热点接口变化、规则丢失、无 IPv4 上游、能力缺失 | hotspot-sharing-check.sh | 状态化模型 |
 | 系统修改加速设置、BPF 服务重启、设置服务失败 | hotspot-sharing-check.sh | 时钟与命令故障注入 |
-| Wi-Fi／移动／双卡路由变化、离线恢复、防抖冷却 | runtime-recovery-check.sh | 稳定采样与单调时钟模型 |
+| Wi-Fi／移动／双卡路由变化、离线恢复、新出口中断退避 | runtime-recovery-check.sh | 模拟时钟与路由变化 |
+| 监听失败回退、无关事件、连续崩溃、稳定运行后恢复首次立即重试 | runtime-recovery-check.sh | 进程退出状态和模拟时钟 |
+| 策略规则变更唤醒、进程退出、IPv6 接管撤销和恢复、直连与代理、DNS | android_module_trial.py、rust-root-tun-check.sh | ARM64 手机独立网络和挂载命名空间 |
+| 纯 IPv4 Wi-Fi 缺少 IPv6 默认规则、蜂窝待机、同网卡 IPv6 恢复与双向切换 | boot-uplink-check.sh、minclash_uplink_linux_test.go、minclash_default_android_test.go | 模拟 Android 路由与策略规则 |
+| Rust 双栈切换、IPv6 清理失败、IPv4 保持可用、TUN 接口失效 | rust-handoff-check.sh | 真实守护循环与模拟 ip 命令 |
+| UDP 已排队同流包合并、端点切换、查询失败、队列清空后重新归属 | udp_burst.rs、socket_table.rs | Rust 主机单元测试 |
+| 概览摘要与旧接口结果一致、同包名跨用户隔离、共享 UID、计数缺失 | LatencyOverviewCheck.java、LiveConnectionsCheck.java、ModuleStatusCheck.java | JVM |
+| 单次读取订阅目录、本地配置排序、旧配置兼容、私人节点状态 | ProfileIndexCheck.java | JVM 元数据快照 |
+| 上游锚点缺失或重复、补丁冲突、覆盖文件重名 | test_meow_patches.py | Python 临时源码树 |
 | 通知开关、心跳超时、启动限流、强行停止、跨开机记录 | runtime-recovery-check.sh | 通知生命周期模型 |
 | 旧模块协议、实际健康状态、共享原因与回包解析 | ModuleStatusCheck.java | JVM |
 | 订阅、应用分流、连接归属、诊断隐私 | 其余 Java 检查 | JVM／专用 Android 检查 |
@@ -26,6 +34,22 @@
 | 保活开关持久化、延后应用、旧模块能力门控与不支持时退让 | tcp-keepalive-check.sh、TcpKeepAliveCheck.java | BusyBox 模型与 JVM 状态检查 |
 
 模拟测试覆盖不同能力和失败情形，不代表对应 Android 版本或厂商已经通过真机验证。
+
+## Rust 模块 1.2.9 网络恢复对照（2026-12-13）
+
+同一台 ARM64 手机（Android 内核 6.6.77），用 `experiments/rust-core/android_module_trial.py` 的 `warm-no-go` 模式在独立网络和挂载命名空间测试。两个版本各运行三轮，使用相同的 meow 二进制、探针与虚拟双栈出口。表中为中位耗时，单位毫秒。
+
+| 测量项 | 1.2.8 | 1.2.9 |
+| --- | ---: | ---: |
+| 结束测试内核至新控制器就绪 | 5460 | 700 |
+| 删除最后一条 IPv6 默认路由至撤销 TUN IPv6 接管 | 300 | 100 |
+| 恢复 IPv6 默认路由至恢复 TUN IPv6 接管 | 3110 | 220 |
+| 恢复 IPv6 默认路由至 SOCKS5 HTTP 校验完成 | 3150 | 270 |
+| 恢复 IPv6 默认路由至双栈 TCP、UDP Fake-IP DNS 校验全部完成 | 3400 | 550 |
+
+代理和 DNS 校验在观察到 IPv6 接管恢复后并发启动，两个数值都包含接管等待和探针执行时间。IPv6 撤销期间 IPv4 代理仍可用。两版在双栈出口 A 切至 B 后，IPv4、IPv6 的 TCP 和 UDP 新流均首次尝试收到 B 回包，已有 TCP 流仍能通过 A 收发。此处未切换手机的实际 Wi-Fi 或蜂窝网络。
+
+1.2.9 另通过 `early-no-go` 和 `protection-no-go`。验证了先启动后联网、热点共享、受保护应用代理失效时阻断、严格 DNS 和开机恢复。定时兜底、连续短时崩溃和故障恢复由守护脚本回归补充覆盖。
 
 ## 0.2.4：后台连接恢复指南
 

@@ -30,17 +30,25 @@ rust_refresh_profile() (
 )
 
 rust_trial_routes() {
-    local family rules routes
+    local family rules
     # Checking the link up flag also waits for the core to assign its addresses.
     "$IP" -o link show dev "$IFACE" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,|>)' || return 1
     for family in -4 -6; do
         if [ "$family" = -6 ] && ! has_ipv6_uplink "$1"; then
-            routes=$("$IP" -6 route show table "$TABLE" 2>/dev/null) || routes=
-            if [ -n "$routes" ]; then
-                "$IP" -6 route del default dev "$IFACE" table "$TABLE" || return 1
+            # A stale capture route must not take down working IPv4. Retry on the
+            # next supervisor pass, without deleting any other route in the table.
+            if "$IP" -6 route show table "$TABLE" 2>/dev/null | grep -Eq "^default dev $IFACE( |$)" &&
+               ! "$IP" -6 route del default dev "$IFACE" table "$TABLE" 2>/dev/null; then
+                if [ "${RUST_V6_CLEANUP_PENDING:-0}" = 0 ]; then
+                    log 'Could not remove the inactive IPv6 TUN route. Retrying during normal health checks.'
+                fi
+                RUST_V6_CLEANUP_PENDING=1
+            else
+                RUST_V6_CLEANUP_PENDING=0
             fi
             continue
         fi
+        if [ "$family" = -6 ]; then RUST_V6_CLEANUP_PENDING=0; fi
         rules=$("$IP" "$family" rule show) || return 1
         printf '%s\n' "$rules" | grep -q "^$LAST_RULE:" ||
             "$IP" "$family" rule add pref "$LAST_RULE" nop || return 1

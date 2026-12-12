@@ -94,6 +94,8 @@ public final class ProxyNotificationService extends Service {
     private long connectionTime;
     private AppOutletSample sampledOutlet;
     private CounterSample previousCounters;
+    private Module.TunCounters pollCounters;
+    private boolean compactOverview;
 
     static boolean canShow(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -295,34 +297,56 @@ public final class ProxyNotificationService extends Service {
     private Sample sample() {
         long now = SystemClock.elapsedRealtime();
         boolean interactive = getSystemService(PowerManager.class).isInteractive();
-        boolean refresh = refreshConnection;
-        if (refresh || sampledConnection == null || now - connectionTime >= CONNECTION_INTERVAL) {
-            refreshConnection = false;
-            sampledConnection = readConnection(interactive);
-            connectionTime = SystemClock.elapsedRealtime();
-        }
-        Speed speed = sampleSpeed(interactive && sampledConnection.running());
         ForegroundApp.App app = new ForegroundApp.App(null, "MinClash");
         if (interactive) {
             try { app = foregroundApp.current(); }
             catch (RuntimeException error) { app = ForegroundApp.UNKNOWN; }
         }
-        String node = sampleAppOutlet(app.packageName(), refresh);
+        pollCounters = null;
+        if (refreshConnection || sampledConnection == null || now - connectionTime >= CONNECTION_INTERVAL) {
+            refreshConnection = false;
+            sampledOutlet = null;
+            sampledConnection = readConnection(interactive, app.packageName());
+            connectionTime = SystemClock.elapsedRealtime();
+        }
+        String node = sampleAppOutlet(app.packageName());
+        Speed speed = sampleSpeed(interactive && sampledConnection.running());
         return new Sample(sampledConnection, app.label(), node, speed, Settings.canDrawOverlays(this));
     }
 
-    private String sampleAppOutlet(String packageName, boolean refresh) {
+    private Controller.Overview readSummary(String packageName, boolean interactive) throws Exception {
+        LiveConnections.AppIdentity identity = packageName == null ? null
+            : LiveConnections.identity(getPackageManager(), packageName);
+        int uid = identity != null && identity.uniqueUid() ? identity.uid() : -1;
+        Controller.Summary summary = Controller.summary(uid, interactive);
+        pollCounters = summary.counters();
+        if (uid > 0) sampledOutlet = new AppOutletSample(packageName, summary.outlet(), SystemClock.elapsedRealtime());
+        return summary.overview();
+    }
+
+    private String sampleAppOutlet(String packageName) {
         if (!sampledConnection.canReadOutlets() || packageName == null) {
             sampledOutlet = null;
         } else {
             long now = SystemClock.elapsedRealtime();
             // The first snapshot can arrive before the foreground app opens a connection.
-            if (refresh || sampledOutlet == null || !packageName.equals(sampledOutlet.packageName())
+            if (sampledOutlet == null || !packageName.equals(sampledOutlet.packageName())
                 || now - sampledOutlet.time() >= CONNECTION_INTERVAL) {
                 String node = "";
                 try {
-                    int uid = LiveConnections.uniqueUid(getPackageManager(), packageName);
-                    node = LiveConnections.activeOutlet(Controller.connections(), packageName, uid);
+                    var identity = LiveConnections.identity(getPackageManager(), packageName);
+                    if (compactOverview && identity.uniqueUid()) {
+                        try {
+                            var summary = Controller.summary(identity.uid(), true);
+                            pollCounters = summary.counters();
+                            node = summary.outlet();
+                        } catch (Exception unavailable) {
+                            compactOverview = false;
+                        }
+                    }
+                    if (!compactOverview || !identity.uniqueUid()) {
+                        node = LiveConnections.activeOutlet(Controller.connections(), packageName, identity);
+                    }
                 } catch (Exception ignored) { }
                 sampledOutlet = new AppOutletSample(packageName, node, SystemClock.elapsedRealtime());
             }
@@ -334,7 +358,7 @@ public final class ProxyNotificationService extends Service {
     private Speed sampleSpeed(boolean read) {
         if (read) {
             try {
-                Module.TunCounters counters = Module.tunCounters();
+                Module.TunCounters counters = pollCounters == null ? Module.tunCounters() : pollCounters;
                 CounterSample before = previousCounters;
                 previousCounters = new CounterSample(counters, SystemClock.elapsedRealtime());
                 if (before == null) return Speed.UNKNOWN;
@@ -351,9 +375,10 @@ public final class ProxyNotificationService extends Service {
         return Speed.UNKNOWN;
     }
 
-    private Connection readConnection(boolean interactive) {
+    private Connection readConnection(boolean interactive, String packageName) {
         try {
             Module.Status status = RuntimeStatusCache.notification(this);
+            compactOverview = status.runtime.compactOverview();
             boolean sessionChanged = !coreSession.equals(status.runtime.coreSession());
             if (sessionChanged) {
                 coreSession = status.runtime.coreSession();
@@ -375,7 +400,14 @@ public final class ProxyNotificationService extends Service {
             }
             if (status.control) {
                 try {
-                    Controller.Overview overview = Controller.overview();
+                    Controller.Overview overview;
+                    if (compactOverview) {
+                        try { overview = readSummary(packageName, interactive); }
+                        catch (Exception unavailable) {
+                            compactOverview = false;
+                            overview = Controller.overview();
+                        }
+                    } else overview = Controller.overview();
                     String node = overview.mode() == Controller.Mode.DIRECT ? "直接连接" : overview.node();
                     return new Connection(overview.mode().label + "模式", node, true, false, true);
                 } catch (Exception ignored) { }

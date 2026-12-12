@@ -1,23 +1,56 @@
 """Android Root TUN port for the pinned meow-rs source."""
 
 from pathlib import Path
-import shutil
 from textwrap import indent
+
+
+class PatchPlan:
+    """Validate the whole pinned source layout before writing any upstream file."""
+
+    def __init__(self, source):
+        self.source = source
+        self.files = {}
+
+    def read(self, path):
+        if path not in self.files:
+            self.files[path] = (self.source / path).read_text(encoding="utf-8")
+        return self.files[path]
+
+    def _position(self, path, anchor):
+        code = self.read(path)
+        count = code.count(anchor)
+        if count != 1:
+            raise RuntimeError(f"{path}: expected one patch anchor, found {count}: {anchor[:100]!r}")
+        return code.index(anchor)
+
+    def section(self, path, first, after):
+        start = self._position(path, first)
+        end = self._position(path, after)
+        if end <= start:
+            raise RuntimeError(f"{path}: out-of-order patch anchors: {first!r}, {after!r}")
+        return self.read(path)[start:end]
+
+    def replace(self, path, anchor, value):
+        start = self._position(path, anchor)
+        code = self.read(path)
+        self.files[path] = code[:start] + value + code[start + len(anchor):]
+
+    def add(self, path, overlay):
+        if path in self.files or (self.source / path).exists():
+            raise RuntimeError(f"Upstream already provides overlay path: {path}")
+        self.files[path] = overlay.read_text(encoding="utf-8")
+
+    def write(self):
+        for path, code in self.files.items():
+            (self.source / path).write_text(code, encoding="utf-8", newline="\n")
 
 
 def apply(source):
     overlay = Path(__file__).with_name("meow-patches")
-
-    def replace(path, anchor, value):
-        file = source / path
-        code = file.read_text(encoding="utf-8")
-        if code.count(anchor) != 1:
-            raise RuntimeError(f"Unexpected meow-rs source in {path}: {anchor.splitlines()[0]}")
-        file.write_text(code.replace(anchor, value), encoding="utf-8", newline="\n")
-
+    plan = PatchPlan(source)
+    replace = plan.replace
     cli = "crates/meow-app/src/main.rs"
-    shutil.copyfile(overlay.parent / "module-src/protection/src/policy.rs",
-                    source / "crates/meow-common/src/protection_policy.rs")
+    plan.add("crates/meow-common/src/protection_policy.rs", overlay.parent / "module-src/protection/src/policy.rs")
     install = "        Command::Install { config } => {"
     uninstall = "        Command::Uninstall => uninstall_service(),"
     status = "        Command::Status => service_status(),"
@@ -56,7 +89,7 @@ def apply(source):
 # listener-tun: the Wintun adapter''')
 
     config = "crates/meow-config/src/lib.rs"
-    shutil.copyfile(overlay / "module_trial.rs", source / "crates/meow-config/src/module_trial.rs")
+    plan.add("crates/meow-config/src/module_trial.rs", overlay / "module_trial.rs")
     replace(config, "pub mod raw;", '''pub mod raw;
 #[cfg(target_os = "android")]
 mod module_trial;''')
@@ -140,10 +173,12 @@ mod module_trial;''')
             "    let inet6_address = inet6_address.filter(|_| supports_ipv6);\n\n    Ok(TunConfig {\n        enable: r.enable,")
 
     tun = "crates/meow-listener/src/tun/"
-    for overlay_file in ("android_owner.rs", "socket_table.rs", "android_root.rs", "android_routes.rs", "android_webrtc.rs"):
-        shutil.copyfile(overlay / overlay_file, source / tun / overlay_file)
+    for overlay_file in ("android_owner.rs", "android_udp.rs", "socket_table.rs", "android_root.rs", "android_routes.rs", "android_webrtc.rs"):
+        plan.add(tun + overlay_file, overlay / overlay_file)
     replace(tun + "mod.rs", "mod route;", '''#[cfg(target_os = "android")]
 mod android_owner;
+#[cfg(target_os = "android")]
+mod android_udp;
 #[cfg(target_os = "android")]
 mod android_root;
 #[cfg(target_os = "android")]
@@ -187,7 +222,94 @@ async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: Soc
     }
     true
 }''')
+    apply_udp(tun, replace)
+    apply_protection(plan, overlay, replace, tunnel)
+
+    device = plan.section(tun + "mod.rs", "        // Try up to 5 device names", "        let tun_create_ms = t0.elapsed()")
+    gateway = plan.section(tun + "mod.rs", "        let fake_ip_gateway = match", "        let mut device:")
+    if gateway not in device:
+        raise RuntimeError("TUN gateway initialization moved outside the device setup block")
+    desktop = device.replace(gateway, "", 1)
+    replace(tun + "mod.rs", device, gateway + '''        #[cfg(target_os = "android")]
+        let (device, dev_name, used_addr, used_addr6, if_index) = android_root::open(cfg)?;
+        #[cfg(not(target_os = "android"))]
+        let (device, dev_name, used_addr, used_addr6, if_index) = {
+''' + indent(desktop, "    ") + '''            (device, dev_name, used_addr, used_addr6, if_index)
+        };
+
+        let prefix = cfg.inet4_address.prefix_len();
+''')
+    for function in ("device_name_for_attempt", "rotate_v4", "rotate_v6"):
+        replace(tun + "mod.rs", f"fn {function}(", f'#[cfg(any(not(target_os = "android"), test))]\nfn {function}(')
+
+    routes = "crates/meow-api/src/routes.rs"
+    plan.add("crates/meow-api/src/minclash_api.rs", overlay / "minclash_api.rs")
+    apply_app_traffic(replace)
+    replace(routes, "fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {", '''fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let policy = meow_common::minclash_protection::policy();
+        // The typed DoH bindings are absent from the raw YAML. Rebind them
+        // and validate the protected app targets against each new route table.
+        if policy.strict_dns.is_some() || !policy.apps.is_empty() {
+            return true;
+        }
+    }''')
+    replace(routes, "pub fn create_router(state: Arc<AppState>) -> Router {", '''fn minclash_module_trial() -> bool {
+    cfg!(target_os = "android") && std::env::var("MINCLASH_MODULE_TRIAL").as_deref() == Ok("1")
+}
+
+pub fn create_router(state: Arc<AppState>) -> Router {
+    let configs = get(get_configs).put(put_configs).patch(update_configs);
+    let configs = if minclash_module_trial() {
+        // The App sends up to 2 MiB of YAML, with JSON escapes of up to six bytes each.
+        configs.layer(axum::extract::DefaultBodyLimit::max(6 * 2 * 1024 * 1024 + 32))
+    } else {
+        configs
+    };''')
+    replace(routes, '''        .route(
+            "/configs",
+            get(get_configs).put(put_configs).patch(update_configs),
+        )''', '        .route("/configs", configs)')
+    replace(routes, '        (_, Some(b64)) => {', '''        (_, Some(payload)) if minclash_module_trial() => payload,
+        (_, Some(b64)) => {''')
+    replace(routes, '    // YAML syntax check — always 400 even with force=true (per spec).', '''    if minclash_module_trial() && yaml.len() > 2 * 1024 * 1024 {
+        return reload_rejected(StatusCode::BAD_REQUEST, "MinClash profile exceeds 2 MiB");
+    }
+
+    // YAML syntax check — always 400 even with force=true (per spec).''')
+    replace(routes, '        .route("/statistics", get(get_statistics))',
+            '''        .route("/statistics", get(get_statistics))
+        .route("/minclash/statistics", get(minclash_api::minclash_statistics))
+        .route("/minclash/overview", get(minclash_api::overview))''')
+    replace(routes, "async fn connections_json(state: &AppState) -> String {", '''#[path = "minclash_api.rs"]
+mod minclash_api;
+
+async fn connections_json(state: &AppState) -> String {''')
+    plan.write()
+
+
+def apply_udp(tun, replace):
     udp = tun + "udp.rs"
+    replace(udp, "    loop {\n        let packet = tokio::select! {\n            packet = incoming.next() => packet,", '''    #[cfg(target_os = "android")]
+    let mut burst = super::android_udp::Burst::default();
+    loop {
+        #[cfg(target_os = "android")]
+        let mut checked = None;
+        let packet = tokio::select! {
+            packet = async {
+                #[cfg(target_os = "android")]
+                {
+                    if let Some((packet, owner)) = burst.pop() {
+                        checked = Some(owner);
+                        return Some(packet);
+                    }
+                    if let Some(packet) = burst.take_next_flow() {
+                        return Some(packet);
+                    }
+                }
+                incoming.next().await
+            } => packet,''')
     replace(udp, "type FlowKey = (SocketAddr, SocketAddr);",
             "type FlowKey = (SocketAddr, SocketAddr, Option<u32>);")
     replace(udp, '''        if is_looping_dst(dst.ip(), tun_net) {
@@ -208,7 +330,14 @@ async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: Soc
             let filter = android_webrtc::udp_candidate(dst.port(), &data);
             let owns_flow = !hijack && tunnel.inner().android_socket_ownership_enabled();
             if filter || owns_flow {
-                let owner = android_owner::lookup(Network::Udp, src, dst).await;
+                let owner = if let Some(owner) = checked {
+                    owner
+                } else {
+                    burst.drain_ready(src, dst, || incoming.next().now_or_never().flatten());
+                    let owner = android_owner::lookup(Network::Udp, src, dst).await;
+                    burst.checked(owner);
+                    owner
+                };
                 if filter && owner.and_then(|owner| android_owner::package_name(owner.uid))
                     .is_some_and(|package| android_webrtc::blocks_package(&package))
                 {
@@ -254,107 +383,26 @@ async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: Soc
     for prefix in ("key: ", "let key = "):
         replace(udp, prefix + test_key, prefix + test_key[:-1] + ", None)")
 
-    apply_protection(source, overlay, replace, tunnel)
-
-    path = source / tun / "mod.rs"
-    code = path.read_text(encoding="utf-8")
-    start = code.index("        // Try up to 5 device names")
-    end = code.index("        let tun_create_ms = t0.elapsed()", start)
-    desktop = code[start:end]
-    gateway_start = desktop.index("        let fake_ip_gateway = match")
-    gateway_end = desktop.index("        let mut device:", gateway_start)
-    gateway = desktop[gateway_start:gateway_end]
-    desktop = desktop[:gateway_start] + desktop[gateway_end:]
-    replace(tun + "mod.rs", code[start:end], gateway + '''        #[cfg(target_os = "android")]
-        let (device, dev_name, used_addr, used_addr6, if_index) = android_root::open(cfg)?;
-        #[cfg(not(target_os = "android"))]
-        let (device, dev_name, used_addr, used_addr6, if_index) = {
-''' + indent(desktop, "    ") + '''            (device, dev_name, used_addr, used_addr6, if_index)
-        };
-
-        let prefix = cfg.inet4_address.prefix_len();
-''')
-    for function in ("device_name_for_attempt", "rotate_v4", "rotate_v6"):
-        replace(tun + "mod.rs", f"fn {function}(", f'#[cfg(any(not(target_os = "android"), test))]\nfn {function}(')
-
-    routes = "crates/meow-api/src/routes.rs"
-    apply_app_traffic(replace)
-    replace(routes, "fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {", '''fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {
-    #[cfg(target_os = "android")]
-    {
-        let policy = meow_common::minclash_protection::policy();
-        // The typed DoH bindings are absent from the raw YAML. Rebind them
-        // and validate the protected app targets against each new route table.
-        if policy.strict_dns.is_some() || !policy.apps.is_empty() {
-            return true;
-        }
-    }''')
-    replace(routes, "pub fn create_router(state: Arc<AppState>) -> Router {", '''fn minclash_module_trial() -> bool {
-    cfg!(target_os = "android") && std::env::var("MINCLASH_MODULE_TRIAL").as_deref() == Ok("1")
-}
-
-pub fn create_router(state: Arc<AppState>) -> Router {
-    let configs = get(get_configs).put(put_configs).patch(update_configs);
-    let configs = if minclash_module_trial() {
-        // The App sends up to 2 MiB of YAML, with JSON escapes of up to six bytes each.
-        configs.layer(axum::extract::DefaultBodyLimit::max(6 * 2 * 1024 * 1024 + 32))
-    } else {
-        configs
-    };''')
-    replace(routes, '''        .route(
-            "/configs",
-            get(get_configs).put(put_configs).patch(update_configs),
-        )''', '        .route("/configs", configs)')
-    replace(routes, '        (_, Some(b64)) => {', '''        (_, Some(payload)) if minclash_module_trial() => payload,
-        (_, Some(b64)) => {''')
-    replace(routes, '    // YAML syntax check — always 400 even with force=true (per spec).', '''    if minclash_module_trial() && yaml.len() > 2 * 1024 * 1024 {
-        return reload_rejected(StatusCode::BAD_REQUEST, "MinClash profile exceeds 2 MiB");
-    }
-
-    // YAML syntax check — always 400 even with force=true (per spec).''')
-    replace(routes, '        .route("/statistics", get(get_statistics))',
-            '''        .route("/statistics", get(get_statistics))
-        .route("/minclash/statistics", get(minclash_statistics))''')
-    replace(routes, "async fn connections_json(state: &AppState) -> String {", '''#[derive(Deserialize)]
-struct MinClashStatisticsQuery {
-    details: Option<String>,
-    apps: Option<String>,
-}
-
-async fn minclash_statistics(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<MinClashStatisticsQuery>,
-) -> Response {
-    static SESSION: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
-    let stats = state.tunnel.statistics();
-    let (upload, download) = stats.snapshot();
-    let mut result = serde_json::json!({
-        "session": SESSION.to_string(),
-        "uploadTotal": upload,
-        "downloadTotal": download,
-    });
-    if query.details.as_deref() == Some("1") {
-        result["connections"] = stats.active_connection_count().into();
-        let memory = read_rss_bytes().await;
-        if memory != 0 {
-            result["memory"] = memory.into();
-        }
-    }
-    #[cfg(target_os = "android")]
-    if query.apps.as_deref() == Some("1") {
-        let apps: Vec<_> = stats.minclash_app_totals().into_iter().map(|(uid, (up, down))| {
-            serde_json::json!({"uid": uid, "uploadTotal": up, "downloadTotal": down})
-        }).collect();
-        result["apps"] = apps.into();
-    }
-    Json(result).into_response()
-}
-
-async fn connections_json(state: &AppState) -> String {''')
-
 
 def apply_app_traffic(replace):
     stats = "crates/meow-tunnel/src/statistics.rs"
+    replace(stats, "    pub fn active_connections(&self) -> Vec<ConnectionInfo> {", '''    #[cfg(target_os = "android")]
+    pub fn minclash_outlets(&self, uid: u32) -> BTreeMap<String, String> {
+        let mut outlets = BTreeMap::<String, String>::new();
+        for entry in self.connections.iter() {
+            let conn = entry.value();
+            if conn.metadata.uid != Some(uid) { continue; }
+            let Some(node) = conn.chains.first() else { continue };
+            // The core emits fixed-width UTC RFC3339 timestamps at second precision.
+            let start = conn.start.as_str();
+            if outlets.get(node.as_ref()).is_none_or(|prev| prev.as_str() < start) {
+                outlets.insert(node.to_string(), start.to_owned());
+            }
+        }
+        outlets
+    }
+
+    pub fn active_connections(&self) -> Vec<ConnectionInfo> {''')
     replace(stats, "    proxy: Option<Arc<ProxyTraffic>>,\n    /// Where the traffic ledger", '''    proxy: Option<Arc<ProxyTraffic>>,
     #[cfg(target_os = "android")]
     minclash_app: Option<Arc<ProxyTraffic>>,
@@ -421,9 +469,9 @@ def apply_app_traffic(replace):
     pub fn proxy_counters(&self, proxy: &str) -> Option<Arc<ProxyTraffic>> {''')
 
 
-def apply_protection(source, overlay, replace, tunnel):
+def apply_protection(plan, overlay, replace, tunnel):
     common = "crates/meow-common/src/"
-    shutil.copyfile(overlay / "minclash_protection.rs", source / common / "minclash_protection.rs")
+    plan.add(common + "minclash_protection.rs", overlay / "minclash_protection.rs")
     replace(common + "lib.rs", "pub mod process_lookup;", '''#[cfg(target_os = "android")]
 pub mod minclash_protection;
 pub mod process_lookup;''')

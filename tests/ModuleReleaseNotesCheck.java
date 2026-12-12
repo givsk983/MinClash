@@ -53,6 +53,18 @@ public final class ModuleReleaseNotesCheck {
         String wifi = notes.message(new BundledModule.Info("1.2.5", 46, 36, true), status("3.1.3", 35));
         require(wifi.contains("Wi-Fi") && wifi.contains("SKRoot") && wifi.contains("35 → 36")
             && !wifi.contains("#DIRECT"), "revision 36 upgrades the historical 3.1.3 by functionality");
+        String handoff = notes.message(new BundledModule.Info("1.2.6", 47, 37, true), status("1.2.5", 36));
+        require(handoff.contains("IPv6") && handoff.contains("IPv4") && handoff.contains("36 → 37")
+            && !handoff.contains("SKRoot"), "revision 37 only describes network recovery");
+        String polling = notes.message(new BundledModule.Info("1.2.7", 48, 38, true), status("1.2.6", 37));
+        require(polling.contains("UDP") && polling.contains("通知栏") && polling.contains("37 → 38")
+            && !polling.contains("IPv6"), "revision 38 lists batching and compact polling");
+        String standby = notes.message(new BundledModule.Info("1.2.8", 49, 39, true), status("1.2.7", 38));
+        require(standby.contains("Wi-Fi") && standby.contains("待机蜂窝 IPv6") && standby.contains("38 → 39")
+            && !standby.contains("UDP"), "revision 39 describes standby cellular isolation");
+        String recovery = notes.message(new BundledModule.Info("1.2.9", 50, 40, true), status("1.2.8", 39));
+        require(recovery.contains("监听系统路由") && recovery.contains("首次立即重试") && recovery.contains("39 → 40")
+            && !recovery.contains("待机蜂窝"), "revision 40 describes event-driven recovery");
         System.out.println("PASS: module release notes, skipped revisions, legacy equivalence and fallback.");
     }
 

@@ -130,35 +130,45 @@ func TestMinClashAndroidPhysicalFallbacks(t *testing.T) {
 	dummyV6 := netlink.Route{Family: unix.AF_INET6, Table: 1013, LinkIndex: 12, Type: unix.RTN_UNICAST}
 	usableLink := func(index int) bool { return index != dummyV6.LinkIndex }
 
-	t.Run("missing family uses its own unique default", func(t *testing.T) {
-		tables := minclashAndroidTables{ipv4: ipv4.Table}
+	t.Run("missing IPv6 policy cannot borrow a unique standby default", func(t *testing.T) {
+		rules := []netlink.Rule{
+			{Family: unix.AF_INET, Table: ipv4.Table, IifName: "lo", Mask: androidNetIDMask},
+			{Family: unix.AF_INET6, Table: ipv6.Table, IifName: "lo", Mark: 0x10088, Mask: androidExplicitNetID | androidNetIDMask},
+		}
 		routes := []netlink.Route{ipv4, ipv6, tunV6, downV6, dummyV6}
-		fallbacks := minclashAndroidPhysicalFallbacks(nil, routes, tables, tunTable, usableLink)
-		if len(fallbacks) != 1 || fallbacks[0].LinkIndex != ipv6.LinkIndex {
-			t.Fatalf("fallbacks = %v; want only IPv6 link %d", fallbacks, ipv6.LinkIndex)
+		tables := minclashAndroidDefaultTables(rules, routes, tunTable, false)
+		if fallbacks := minclashAndroidPhysicalFallbacks(rules, routes, tables, tunTable, usableLink); len(fallbacks) != 0 {
+			t.Fatalf("borrowed standby IPv6: %v", fallbacks)
+		}
+		sameLink := otherV6
+		sameLink.Table = 1014
+		routes = append(routes, sameLink)
+		fallbacks := minclashAndroidPhysicalFallbacks(rules, routes, tables, tunTable, usableLink)
+		if len(fallbacks) != 1 || fallbacks[0].LinkIndex != ipv4.LinkIndex {
+			t.Fatalf("did not restore IPv6 on the selected interface: %v", fallbacks)
 		}
 	})
 
 	t.Run("ambiguous family does not borrow another link", func(t *testing.T) {
-		tables := minclashAndroidTables{ipv4: ipv4.Table}
-		fallbacks := minclashAndroidPhysicalFallbacks(nil, []netlink.Route{ipv4, ipv6, otherV6}, tables, tunTable, usableLink)
+		tables := minclashAndroidTables{}
+		fallbacks := minclashAndroidPhysicalFallbacks(nil, []netlink.Route{ipv6, otherV6}, tables, tunTable, usableLink)
 		if len(fallbacks) != 0 {
 			t.Fatalf("guessed a default link from ambiguous routes: %v", fallbacks)
 		}
 	})
 
 	t.Run("system-only default does not hide the public uplink", func(t *testing.T) {
-		tables := minclashAndroidTables{ipv4: ipv4.Table}
+		tables := minclashAndroidTables{}
 		rules := []netlink.Rule{
 			{Family: unix.AF_INET6, Table: otherV6.Table, IifName: "lo", Mask: 0xdffff, Mark: 0xd0065},
 			{Family: unix.AF_INET6, Table: ipv6.Table, IifName: "lo", Mask: 0x1ffff, Mark: 0x10088},
 		}
-		routes := []netlink.Route{ipv4, ipv6, otherV6}
+		routes := []netlink.Route{ipv6, otherV6}
 		fallbacks := minclashAndroidPhysicalFallbacks(rules, routes, tables, tunTable, usableLink)
 		if len(fallbacks) != 1 || fallbacks[0].LinkIndex != ipv6.LinkIndex {
 			t.Fatalf("fallbacks = %v; want public IPv6 link %d", fallbacks, ipv6.LinkIndex)
 		}
-		if fallbacks := minclashAndroidPhysicalFallbacks(rules, []netlink.Route{ipv4, otherV6}, tables, tunTable, usableLink); len(fallbacks) != 0 {
+		if fallbacks := minclashAndroidPhysicalFallbacks(rules, []netlink.Route{otherV6}, tables, tunTable, usableLink); len(fallbacks) != 0 {
 			t.Fatalf("used a system-only uplink: %v", fallbacks)
 		}
 	})

@@ -249,13 +249,28 @@ final class RoutingStore {
         return inactiveProfile(object, "subscription", address);
     }
 
-    PrivateNodesSettings privateNodesSettings(String address) throws Exception {
-        if (address.isEmpty()) return null;
+    record ProfileIndex(String activeAddress, List<LocalProfile> locals, PrivateNodesSettings privateNodes) {}
+
+    ProfileIndex profileIndex(String legacy) throws Exception {
         JSONObject saved = readObject();
-        if (saved == null) return null;
-        String active = saved.isNull("subscription") ? legacyAddress() : saved.getString("subscription");
-        if (!address.equals(active)) return null;
-        return new PrivateNodesSettings(saved.optBoolean("privateNodesEnabled"), !saved.optString("privateNodes").isEmpty());
+        if (saved != null) return profileIndex(saved, legacy);
+        LocalProfile local = localEntry(null, true);
+        return new ProfileIndex(legacy, local == null ? List.of() : List.of(local), null);
+    }
+
+    // Derive all catalog metadata from one routing revision without retaining any YAML.
+    static ProfileIndex profileIndex(JSONObject saved, String legacy) throws Exception {
+        String address = saved.optString("subscription", legacy);
+        PrivateNodesSettings nodes = address.isEmpty() ? null : new PrivateNodesSettings(
+            saved.optBoolean("privateNodesEnabled"), !saved.optString("privateNodes").isEmpty());
+        List<LocalProfile> locals = new ArrayList<>();
+        if (address.isEmpty()) locals.add(localMetadata(saved, true));
+        JSONArray profiles = saved.optJSONArray(INACTIVE_PROFILES);
+        if (profiles != null) for (int i = 0; i < profiles.length(); i++) {
+            JSONObject entry = profiles.getJSONObject(i);
+            if (entry.optString("subscription").isEmpty()) locals.add(localMetadata(entry, false));
+        }
+        return new ProfileIndex(address, Collections.unmodifiableList(locals), nodes);
     }
 
     State forLocalProfile(String id) throws Exception {
@@ -420,16 +435,7 @@ final class RoutingStore {
     }
 
     List<LocalProfile> localProfileEntries() throws Exception {
-        JSONObject object = readObject();
-        List<LocalProfile> local = new ArrayList<>();
-        LocalProfile active = localEntry(object, true);
-        if (active != null) local.add(active);
-        JSONArray profiles = object == null ? null : object.optJSONArray(INACTIVE_PROFILES);
-        if (profiles != null) for (int index = 0; index < profiles.length(); index++) {
-            LocalProfile entry = localEntry(profiles.getJSONObject(index), false);
-            if (entry != null) local.add(entry);
-        }
-        return Collections.unmodifiableList(local);
+        return profileIndex(legacyAddress()).locals();
     }
 
     private LocalProfile localEntry(JSONObject object, boolean active) throws Exception {
@@ -440,8 +446,12 @@ final class RoutingStore {
             return null;
         }
         String address = object.isNull("subscription") && active ? legacyAddress() : object.optString("subscription");
-        return address.isEmpty() ? new LocalProfile(object.optString("localId", LEGACY_LOCAL_ID),
-            object.optString("localName", LEGACY_LOCAL_NAME), active) : null;
+        return address.isEmpty() ? localMetadata(object, active) : null;
+    }
+
+    private static LocalProfile localMetadata(JSONObject object, boolean active) {
+        return new LocalProfile(object.optString("localId", LEGACY_LOCAL_ID),
+            object.optString("localName", LEGACY_LOCAL_NAME), active);
     }
 
     List<State> inactiveProfiles() throws Exception {

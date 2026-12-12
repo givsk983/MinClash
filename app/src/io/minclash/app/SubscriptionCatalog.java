@@ -13,6 +13,8 @@ final class SubscriptionCatalog {
     private static final String LEGACY_ADDRESS = "subscription";
 
     record Entry(String name, String address) {}
+    record View(Snapshot subscriptions, List<RoutingStore.LocalProfile> locals,
+                RoutingStore.PrivateNodesSettings privateNodes) {}
     record Snapshot(List<Entry> entries, String activeAddress) {
         Entry active() {
             return entries.stream().filter(entry -> entry.address().equals(activeAddress)).findFirst().orElse(null);
@@ -29,7 +31,16 @@ final class SubscriptionCatalog {
 
     Snapshot load() throws Exception {
         String legacy = preferences.getString(LEGACY_ADDRESS, "");
-        String active = routing.savedSubscription(legacy);
+        return load(legacy, routing.savedSubscription(legacy));
+    }
+
+    View view() throws Exception {
+        String legacy = preferences.getString(LEGACY_ADDRESS, "");
+        RoutingStore.ProfileIndex index = routing.profileIndex(legacy);
+        return new View(load(legacy, index.activeAddress()), index.locals(), index.privateNodes());
+    }
+
+    private Snapshot load(String legacy, String active) throws Exception {
         String saved = preferences.getString(ENTRIES, null);
         List<Entry> entries = new ArrayList<>();
         if (saved == null && !legacy.isEmpty()) entries.add(defaultEntry(legacy));
