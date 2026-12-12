@@ -1,23 +1,80 @@
-# MinClash
+<p align="center">
+  <img src="docs/images/minclash.svg" width="88" height="88" alt="">
+</p>
+<h1 align="center">MinClash</h1>
+<p align="center"><strong>为已 Root 的 Android 设备打造的透明代理客户端</strong></p>
 
-**简体中文** · [English](docs/README.en.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md)
+<p align="center">
+  <a href="https://github.com/givsk983/MinClash/releases/latest"><img src="https://img.shields.io/github/v/release/givsk983/MinClash?color=21866e" alt="最新版本"></a>
+  <a href="https://github.com/givsk983/MinClash/releases"><img src="https://img.shields.io/github/downloads/givsk983/MinClash/total?color=21866e" alt="发布附件总下载量"></a>
+  <img src="https://img.shields.io/badge/Android-9%2B-34495e" alt="Android 9+">
+  <img src="https://img.shields.io/badge/CPU-ARM64-34495e" alt="ARM64">
+</p>
 
-Android Root TUN 客户端，内置适用于 KernelSU、APatch 和 Magisk 的模块，另提供 SKRoot 独立模式。4.5.3 发布包使用 Rust 单内核（meow-rs），不含 Go Mihomo。
+<p align="center">
+  <strong>简体中文</strong> · <a href="docs/README.en.md">English</a> · <a href="docs/README.ja.md">日本語</a> · <a href="docs/README.ko.md">한국어</a>
+</p>
+<p align="center">
+  <a href="https://github.com/givsk983/MinClash/releases/latest"><strong>下载最新版</strong></a> ·
+  <a href="docs/guide.zh-CN.md">使用指南</a> ·
+  <a href="CHANGELOG.md">更新日志</a> ·
+  <a href="https://github.com/givsk983/MinClash/issues">问题反馈</a>
+</p>
 
-[下载最新版](https://github.com/givsk983/MinClash/releases/latest) · [更新记录](CHANGELOG.md)
+MinClash 通过 TUN 接管设备流量。你可以让浏览器走指定代理组，让地图直连，其余应用继续跟随订阅规则。点通知栏里的节点名，就能为正在使用的应用切换出口。
 
-## 设备要求
+<p align="center">
+  <img src="docs/images/overview.png" width="30%" alt="概览页的首次连接引导">
+  <img src="docs/images/profiles.png" width="30%" alt="配置页的订阅与分流规则">
+  <img src="docs/images/settings.png" width="30%" alt="设置页的模块与连接选项">
+</p>
+<p align="center"><sub>概览 · 配置 · 设置（v4.5.1）</sub></p>
 
-已 Root 的 ARM64 设备，Android 9 或更高版本，内核支持 TUN。
+## 主要功能
 
-## 快速开始
+- **应用、域名和 IP 分流**　每份订阅和本地 YAML 都能单独保存规则。更新同一订阅时，个人规则会保留。
+- **模式与节点**　在规则、全局、直连三种模式间切换。可以整组测试延迟、按延迟排序、隐藏测试失败的节点或收藏常用节点。
+- **订阅与备份**　支持每日自动更新、用量查询和到期提醒。配置、规则和收藏可以一起加密备份。
+- **流量统计**　在概览查看实时网速和连接延迟，在流量详情查看近七天各应用的上传和下载量。
+- **网络设置**　支持 IPv4 / IPv6 双栈、切网后自动恢复、自定义 DNS 上游和按应用设置 WebRTC 规则。
+- **热点共享与防泄漏**　可以让连入手机热点的设备共用代理，也可以在代理不可用时阻止指定应用联网。这两项功能不能同时开启。
 
-1. 安装 `MinClash.apk`，在 Root 管理器中授权 MinClash 使用 `su`。
-2. 首次使用时，在「设置 → 内置模块」安装模块，然后重启手机。
-3. 添加 HTTPS 订阅或导入本地 YAML，然后在「概览」启动 TUN。
+## 首次安装
 
-SKRoot Lite、Pro 和 Skroot-Next 用户可在提供 `su -c` 的环境中选择「设置 → 内置模块 → SKRoot 独立安装」，跳过第 2 步。该模式无需重启，不提供开机早期防泄漏。详见[使用条件](docs/guide.zh-CN.md#skroot-独立模式)。
+需要已 Root 的 **ARM64** 设备，运行 **Android 9 或更高版本**，且系统内核支持 TUN。
 
-支持按配置保存应用分流和自定义规则，以及备份与恢复。点通知栏的节点名可修改当前应用的分流出口。在设置首页搜索「节点浮窗」可切回代理组与节点选择。
+1. 从 [Releases](https://github.com/givsk983/MinClash/releases/latest) 下载并安装 `MinClash.apk`，在 Root 管理器里授权。APK 已包含模块，无需单独下载 ZIP。
+2. 打开「设置 → 内置模块」，按下表选择安装方式。
+3. 在「概览」添加并启用 Clash / Mihomo 格式的 HTTPS 订阅，或导入本地 YAML。
+4. 点「启动 TUN」。连接后，打开「代理组与节点」选择节点。
 
-[详细使用与构建说明（中文）](docs/guide.zh-CN.md)
+| Root 环境 | 安装方式 |
+| --- | --- |
+| KernelSU、APatch、Magisk | 点「安装内置模块」，成功后重启手机。若无法直接安装，可导出 ZIP 交给管理器安装。 |
+| SKRoot Lite、Pro、Skroot-Next | 仅提供已授权的 `su -c` 时，按[独立模式的使用条件](docs/guide.zh-CN.md#skroot-独立模式)选择「SKRoot 独立安装」。无需重启，不支持应用防泄漏或开机早期防护。 |
+
+## 常见问题
+
+**怎样只改当前应用的出口？**
+
+在「设置 → 通知栏控制」开启控制通知，按提示授予悬浮窗和使用情况访问权限。使用目标应用时，点通知里的节点名，核对应用名和包名，选择直连或代理组，再点「保存并应用」。修改对**规则模式下的新连接**生效，选择「跟随订阅规则」即可撤销。
+
+想切换整个代理组的节点，可以在设置首页搜索「节点浮窗」，开启「节点浮窗使用『代理组与节点』」。
+
+**升级 App 需要重装模块吗？**
+
+仅更新 App 时，覆盖安装 APK 即可。原模块会保留，无需重启。需要新版模块的功能或修复时，再按「设置 → 内置模块」的提示更新。
+
+**换用 Rust 模块前要注意什么？**
+
+发布版内置的模块只包含 Rust 内核 meow-rs，配置不兼容或启动失败时无法回退到 Go Mihomo。依赖「绕过 TUN」或非默认协议栈的用户，请保留现有兼容模块。
+
+## 详细文档
+
+[安装与使用](docs/guide.zh-CN.md#安装和使用) · [SKRoot](docs/guide.zh-CN.md#skroot-独立模式) · [从源码构建](docs/guide.zh-CN.md#构建) · [测试与验证](docs/guide.zh-CN.md#验证)
+
+## 致谢
+
+[meow-rs](https://github.com/meow-rs/meow-rs) （Rust 内核） · [Mihomo](https://github.com/MetaCubeX/mihomo) （早期版本内核） · [SnakeYAML](https://bitbucket.org/snakeyaml/snakeyaml) （YAML 解析）
+
+[第三方组件与许可](THIRD_PARTY_NOTICES.md)
