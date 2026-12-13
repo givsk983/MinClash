@@ -17,6 +17,7 @@ public final class NodePickerCheck {
         try {
             selectionIdentity();
             boundedBatch();
+            burst();
             cancelledResults();
             individualDirect();
             System.out.println("PASS: node identity after sorting/filtering, subscription-scoped favorites, bounded probes, cancellation and stale results.");
@@ -45,6 +46,21 @@ public final class NodePickerCheck {
         require(!first.equals(NodeList.favoritesKey("https://two.example/secret-token"))
             && !first.equals(NodeList.favoritesKey("")) && !first.contains("secret-token"),
             "subscriptions and local profiles have separate favorite keys without exposing URLs");
+    }
+
+    private static void burst() throws Exception {
+        RecordingPool pool = new RecordingPool();
+        AtomicInteger changes = new AtomicInteger();
+        try (NodeLatencyBatch batch = new NodeLatencyBatch(pool, name -> 17, changes::incrementAndGet)) {
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i < 500; i++) names.add("proxy" + i);
+            require(batch.start(names), "large group starts");
+            for (int i = 0; i < 3; i++) require(pool.finished.poll(2, TimeUnit.SECONDS) != null, "burst drained");
+            require(changes.get() == 3, "before the UI consumes a snapshot, signal start, progress and finish only");
+            var result = batch.snapshot();
+            require(!result.running() && result.completed() == 500 && result.delays().size() == 500,
+                "coalescing retains every measurement");
+        }
     }
 
     private static void boundedBatch() throws Exception {

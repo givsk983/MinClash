@@ -137,6 +137,7 @@ final class NodePickerDialog {
         if (browseGroups != null) builder.setPositiveButton("所有代理组", (dialog, which) -> browseGroups.run());
         AlertDialog dialog = builder.show();
         policyDialog = dialog;
+        adapter.list = dialog.getListView();
         dialog.setOnDismissListener(dismissed -> {
             adapter.close();
             if (policyDialog == dialog) policyDialog = null;
@@ -159,6 +160,9 @@ final class NodePickerDialog {
         private final List<PolicyItem> entries = new ArrayList<>();
         private final List<PolicyItem> source;
         private final List<String> names = new ArrayList<>();
+        private final List<String> searchKeys = new ArrayList<>();
+        private android.widget.ListView list;
+        private List<Integer> order;
         private final java.util.function.IntFunction<String> testName;
         private final boolean nodePicker;
         private final String favoritesKey;
@@ -172,18 +176,21 @@ final class NodePickerDialog {
         private final int configGeneration = RoutingStore.generation(activity);
         private Button batchButton;
         private TextView progress;
-        private final Runnable update = this::refreshItems;
+        private final Runnable update = () -> refreshItems(true);
 
         PolicyAdapter(List<PolicyItem> items, java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
             this.source = items;
             this.testName = testName;
             this.nodePicker = nodePicker;
-            for (PolicyItem item : items) names.add(testName.apply(item.index()));
+            for (PolicyItem item : items) {
+                names.add(testName.apply(item.index()));
+                searchKeys.add((item.title() + " " + item.detail()).toLowerCase(Locale.ROOT));
+            }
             favoritesKey = NodeList.favoritesKey(activeAddress.get());
             favorites = new LinkedHashSet<>(prefs.getStringSet(favoritesKey, java.util.Collections.emptySet()));
             sortByDelay = prefs.getBoolean("node_sort_delay", false);
             hideFailed = prefs.getBoolean("node_hide_failed", false);
-            tests = new NodeLatencyBatch(name -> Controller.testDelay(name, provider, NetworkCheck.GOOGLE), () -> main.post(update));
+            tests = new NodeLatencyBatch(name -> Controller.testDelay(name, provider, NetworkCheck.GOOGLE), this::measurementsChanged);
             measurement = tests.snapshot();
         }
 
@@ -248,17 +255,32 @@ final class NodePickerDialog {
 
         void filter(String query) {
             this.query = query;
-            refreshItems();
+            refreshItems(false);
+        }
+
+        private void measurementsChanged() {
+            if (tests.running() && android.os.Looper.myLooper() != main.getLooper()) main.postDelayed(update, 80);
+            else {
+                main.removeCallbacks(update);
+                main.post(update);
+            }
         }
 
         private void refreshItems() {
+            order = null;
+            refreshItems(false);
+        }
+
+        private void refreshItems(boolean progressOnly) {
             if (closed || activity.isDestroyed()) return;
             if (configGeneration != RoutingStore.generation(activity)) {
                 if (policyDialog != null) policyDialog.dismiss();
                 message.accept("配置已变化，请重新打开代理组。");
                 return;
             }
+            NodeLatencyBatch.Snapshot previous = measurement;
             measurement = tests.snapshot();
+            if ((sortByDelay || hideFailed) && !previous.delays().equals(measurement.delays())) order = null;
             if (batchButton != null) {
                 batchButton.setText(measurement.running() ? "停止测速" : "测本组");
                 batchButton.setEnabled(names.stream().anyMatch(NodeList::testable));
@@ -266,17 +288,23 @@ final class NodePickerDialog {
                     + measurement.completed() + "/" + measurement.total() + " · ";
                 progress.setText(count + "Google 204 延迟 · 收藏置顶");
             }
+            if (progressOnly && list != null && (!nodePicker || order != null)) {
+                for (int i = 0; i < list.getChildCount(); i++) {
+                    View row = list.getChildAt(i);
+                    if (row.getTag() instanceof PolicyRow holder && holder.badge().getTag() instanceof PolicyItem item) {
+                        bindMeasurement(holder, item, testName.apply(item.index()));
+                    }
+                }
+                return;
+            }
             entries.clear();
             String section = "";
-            List<PolicyItem> ordered = source;
-            if (nodePicker) {
-                ordered = new ArrayList<>();
-                for (int index : NodeList.order(names, favorites, measurement.delays(), sortByDelay, hideFailed)) {
-                    ordered.add(source.get(index));
-                }
-            }
-            for (PolicyItem item : ordered) {
-                if (!(item.title() + " " + item.detail()).toLowerCase(Locale.ROOT).contains(query)) continue;
+            if (nodePicker && order == null) order = NodeList.order(names, favorites, measurement.delays(), sortByDelay, hideFailed);
+            int count = nodePicker ? order.size() : source.size();
+            for (int i = 0; i < count; i++) {
+                int index = nodePicker ? order.get(i) : i;
+                if (!query.isEmpty() && !searchKeys.get(index).contains(query)) continue;
+                PolicyItem item = source.get(index);
                 if (!item.section().isEmpty() && !section.equals(item.section())) {
                     section = item.section();
                     entries.add(new PolicyItem(section, "", "", false, false, -1, ""));
@@ -358,7 +386,6 @@ final class NodePickerDialog {
             holder.detail().setText(item.detail());
             String name = testName.apply(item.index());
             boolean testable = NodeList.testable(name);
-            boolean measurable = testable || name.equals("DIRECT");
             boolean favorite = favorites.contains(name);
             holder.favorite().setVisibility(nodePicker && testable ? View.VISIBLE : View.GONE);
             Drawable star = activity.getDrawable(favorite ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
@@ -373,6 +400,27 @@ final class NodePickerDialog {
                 prefs.edit().putStringSet(favoritesKey, new LinkedHashSet<>(favorites)).apply();
                 refreshItems();
             });
+            holder.badge().setTag(item);
+            bindMeasurement(holder, item, name);
+            holder.card().setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
+                ui.outlined(item.selected() ? ACCENT_SOFT : SURFACE_ALT, 16,
+                    item.selected() ? MINT : BORDER, ui.dp(1)), null));
+            if (item.navigates() || item.selected()) {
+                Drawable icon = activity.getDrawable(item.navigates() ? R.drawable.ic_chevron_right : R.drawable.ic_check);
+                if (icon != null) {
+                    icon = icon.mutate();
+                    icon.setTint(item.selected() ? MINT : SUBTLE);
+                    holder.arrow().setImageDrawable(icon);
+                }
+                holder.arrow().setVisibility(View.VISIBLE);
+            } else {
+                holder.arrow().setVisibility(View.INVISIBLE);
+            }
+            return row;
+        }
+
+        private void bindMeasurement(PolicyRow holder, PolicyItem item, String name) {
+            boolean measurable = NodeList.testable(name) || name.equals("DIRECT");
             Integer delay = measurement.delays().get(name);
             if (!measurable) {
                 holder.badge().setText(item.badge());
@@ -411,21 +459,6 @@ final class NodePickerDialog {
             }
             holder.badge().setTextColor(badgeTextColor);
             holder.badge().setBackground(ui.surface(badgeBgColor, 100));
-            holder.card().setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
-                ui.outlined(item.selected() ? ACCENT_SOFT : SURFACE_ALT, 16,
-                    item.selected() ? MINT : BORDER, ui.dp(1)), null));
-            if (item.navigates() || item.selected()) {
-                Drawable icon = activity.getDrawable(item.navigates() ? R.drawable.ic_chevron_right : R.drawable.ic_check);
-                if (icon != null) {
-                    icon = icon.mutate();
-                    icon.setTint(item.selected() ? MINT : SUBTLE);
-                    holder.arrow().setImageDrawable(icon);
-                }
-                holder.arrow().setVisibility(View.VISIBLE);
-            } else {
-                holder.arrow().setVisibility(View.INVISIBLE);
-            }
-            return row;
         }
     }
 }

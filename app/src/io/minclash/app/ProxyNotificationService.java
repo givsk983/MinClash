@@ -123,7 +123,7 @@ public final class ProxyNotificationService extends Service {
     }
 
     static boolean requestPanel(Context context, boolean mode) {
-        if (!enabled(context) || !isRunning(context) || !Settings.canDrawOverlays(context)) return false;
+        if (!isRunning(context) || !Settings.canDrawOverlays(context)) return false;
         try {
             context.startService(new Intent(context, ProxyNotificationService.class).setAction(ACTION_OPEN_PANEL)
                 .putExtra(EXTRA_MODE_PANEL, mode));
@@ -199,7 +199,8 @@ public final class ProxyNotificationService extends Service {
             main.post(poll);
         }
         // Satisfy startForegroundService even if the user disabled controls during startup.
-        if (!enabled(this) || !canShow(this)) {
+        // pollStatus verifies the cross-process preference off the main thread.
+        if (!canShow(this)) {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
@@ -208,7 +209,7 @@ public final class ProxyNotificationService extends Service {
         }
         if (intent != null && ACTION_REFRESH.equals(intent.getAction())) requestRefresh();
         if (intent != null && ACTION_OPEN_PANEL.equals(intent.getAction())) {
-            showPanel(intent.getBooleanExtra(EXTRA_MODE_PANEL, false));
+            requestOverlay(intent.getBooleanExtra(EXTRA_MODE_PANEL, false));
         }
         return START_STICKY;
     }
@@ -224,7 +225,7 @@ public final class ProxyNotificationService extends Service {
         }
         // The launcher task can disappear while this foreground process continues running.
         closePanel();
-        if (enabled(this) && canShow(this) && current != null) {
+        if (canShow(this) && current != null) {
             if (!isRunning(this)) startStatusForeground();
             requestRefresh();
         }
@@ -385,7 +386,7 @@ public final class ProxyNotificationService extends Service {
                 sampledOutlet = null;
                 previousCounters = null;
             }
-            NotificationRecovery.sync(this, status);
+            NotificationRecovery.sync(this, status, true);
             if (status.runtime.protectionDegraded()) {
                 return new Connection("防泄漏规则待恢复", "请检查保护设置", status.running(), false, false);
             }
@@ -464,8 +465,31 @@ public final class ProxyNotificationService extends Service {
         return PendingIntent.getActivity(this, mode ? 1 : 2, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
-    private void showPanel(boolean mode) {
+    private int panelGeneration;
+
+    private void requestOverlay(boolean mode) {
         closePanel();
+        int generation = panelGeneration;
+        NotificationPreference.IO.execute(() -> {
+            if (!enabled(this)) return;
+            try {
+                boolean appRouting = !mode && !NotificationPreference.groupPicker(getFilesDir()).enabled(false);
+                main.post(() -> {
+                    if (!destroyed && panelGeneration == generation && getSystemService(PowerManager.class).isInteractive()) {
+                        showPanel(mode, appRouting);
+                    }
+                });
+            } catch (java.io.IOException error) {
+                main.post(() -> {
+                    if (!destroyed && panelGeneration == generation) {
+                        Toast.makeText(this, "无法读取节点浮窗设置，请在「通知栏控制」中重新选择", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void showPanel(boolean mode, boolean appRouting) {
         if (!Settings.canDrawOverlays(this)) {
             reportOverlayFailure("请点通知，允许 MinClash 显示在其他应用上层");
             return;
@@ -478,7 +502,6 @@ public final class ProxyNotificationService extends Service {
                     context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
                 }
             }
-            boolean appRouting = !mode && !NotificationPreference.groupPicker(getFilesDir()).enabled(false);
             ProxyQuickControls next = new ProxyQuickControls(context, mode, appRouting ? foregroundApp : null);
             next.setOnDismissListener(dialog -> {
                 if (panel == next) panel = null;
@@ -489,8 +512,6 @@ public final class ProxyNotificationService extends Service {
                 overlayFailed = false;
                 publishNotification();
             }
-        } catch (java.io.IOException error) {
-            Toast.makeText(this, "无法读取节点浮窗设置，请在「通知栏控制」中重新选择", Toast.LENGTH_SHORT).show();
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException error) {
             Log.w("MinClash", "Cannot show proxy overlay", error);
             reportOverlayFailure("系统未能打开浮窗，请点通知检查权限");
@@ -506,6 +527,7 @@ public final class ProxyNotificationService extends Service {
     }
 
     private void closePanel() {
+        panelGeneration++;
         if (panel == null) return;
         panel.dismiss();
         panel = null;

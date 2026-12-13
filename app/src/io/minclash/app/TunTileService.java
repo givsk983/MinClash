@@ -58,6 +58,9 @@ public final class TunTileService extends TileService {
             try { current = RuntimeStatusCache.read(this); }
             catch (Exception error) { current = null; }
             Module.Status result = current;
+            if (result != null && result.runtime.notificationRecovery()) {
+                NotificationRecovery.sync(this, result, ProxyNotificationService.enabled(this));
+            }
             main.post(() -> {
                 reading = false;
                 if (!listening || operating) return;
@@ -92,27 +95,28 @@ public final class TunTileService extends TileService {
                 });
                 SharedPreferences preferences = getSharedPreferences("MainActivity", MODE_PRIVATE);
                 preferences.edit().putBoolean("connected", true).apply();
-                main.post(() -> {
-                    ProxyNotificationService.sync(this, ProxyNotificationService.enabled(this)
-                        && result.enabled && active(result));
-                    finish(result, false);
-                });
+                completeToggle(result, false);
             } catch (Exception error) {
                 Module.Status current;
                 try { current = Module.status(); }
                 catch (Exception unavailable) { current = null; }
                 Module.Status result = current;
-                main.post(() -> finish(result, true));
+                completeToggle(result, true);
             }
         });
     }
 
+    private void completeToggle(Module.Status current, boolean failed) {
+        if (current != null) {
+            boolean enabled = ProxyNotificationService.enabled(this);
+            ProxyNotificationService.sync(this, enabled && current.enabled && active(current));
+            NotificationRecovery.sync(this, current, enabled);
+        }
+        main.post(() -> finish(current, failed));
+    }
+
     private void finish(Module.Status current, boolean failed) {
         operating = false;
-        if (current != null) {
-            ProxyNotificationService.sync(this, ProxyNotificationService.enabled(this)
-                && current.enabled && active(current));
-        }
         if (!listening) return;
         renderStatus(current);
         if (failed && canToggle(current)) render(active(current) ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE, "操作失败");
@@ -143,7 +147,6 @@ public final class TunTileService extends TileService {
         }
         String detail = current.phase().label;
         if (!active(current) && current.protectionArmed) detail = "已停止 · 防泄漏阻断保留";
-        NotificationRecovery.sync(this, current);
         render(active(current) ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE, detail);
     }
 

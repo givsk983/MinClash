@@ -15,7 +15,7 @@ public final class NotificationLifecycleCheck {
             NotificationPreference.groupPicker(new File(args[1])).setEnabled(true);
             return;
         }
-        durablePreference();
+        try { durablePreference(); } finally { NotificationPreference.IO.shutdownNow(); }
         sessionLifetime();
         notificationUpdates();
         rankingRefresh();
@@ -32,7 +32,10 @@ public final class NotificationLifecycleCheck {
             NotificationPreference groups = NotificationPreference.groupPicker(directory.toFile());
             require(!groups.enabled(false), "default picker edits the current app");
             require(reader.enabled(true) && !reader.enabled(false), "upgrade preserves the legacy choice");
-            reader.setEnabled(true);
+            var save = NotificationPreference.IO.submit(() -> { reader.setEnabled(true); return Thread.currentThread(); });
+            var reload = NotificationPreference.IO.submit(() -> reader.enabled(false));
+            require(save.get(3, TimeUnit.SECONDS) != Thread.currentThread() && reload.get(3, TimeUnit.SECONDS),
+                "queued reload observes the preceding background write");
             require(new NotificationPreference(directory.toFile()).enabled(false), "opt-in survives recreation");
             Files.writeString(pending, "0");
             require(reader.enabled(false), "an interrupted unpublished write cannot change the setting");

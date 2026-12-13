@@ -14,6 +14,7 @@ import org.json.JSONObject;
 
 final class AppCategories {
     static final String APPS = "apps";
+    static final String PENDING = "pending";
     static final String ASSIGNED = "assigned";
     static final String CUSTOM_PREFIX = "custom:";
     private static final String KEY = "routing_categories";
@@ -32,7 +33,7 @@ final class AppCategories {
     }
 
     private static final List<Category> BUILT_IN = Arrays.asList(
-        builtIn(APPS, "应用"), builtIn(ASSIGNED, "已指定"), builtIn("all", "全部"),
+        builtIn(APPS, "应用"), builtIn(PENDING, "待应用"), builtIn(ASSIGNED, "已指定"), builtIn("all", "全部"),
         builtIn("system", "系统"), builtIn("google", "Google"));
 
     static boolean isGoogle(String name) {

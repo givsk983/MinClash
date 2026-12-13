@@ -9,10 +9,9 @@ final class NotificationRecovery {
     private static boolean pending;
     private static long retryAfter;
 
-    static synchronized void sync(Context context, Module.Status status) {
+    static synchronized void sync(Context context, Module.Status status, boolean desired) {
         if (status == null || !status.runtime.notificationRecovery()) return;
         Context appContext = context.getApplicationContext();
-        boolean desired = ProxyNotificationService.enabled(appContext);
         if (desired == status.runtime.notificationEnabled() || pending || SystemClock.elapsedRealtime() < retryAfter) return;
         pending = true;
         RoutingStore.WORKER.execute(() -> {

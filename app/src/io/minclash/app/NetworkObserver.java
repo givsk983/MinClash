@@ -14,15 +14,28 @@ final class NetworkObserver implements AutoCloseable {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable changed;
     private boolean registered;
+    private final NetworkChanges<Network, LinkProperties> changes = new NetworkChanges<>();
     private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(Network network) { dispatch(); }
-        @Override public void onLost(Network network) { dispatch(); }
-        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { dispatch(); }
+        @Override public void onAvailable(Network network) {
+            if (changes.available(network)) dispatch();
+        }
+        @Override public void onLost(Network network) {
+            if (changes.lost(network)) dispatch();
+        }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+            if (changes.properties(network, properties)) dispatch();
+        }
     };
 
     NetworkObserver(Context context, Runnable changed) {
         manager = context.getSystemService(ConnectivityManager.class);
         this.changed = changed;
+        try {
+            // Both callers already sample on start. Do not mistake Android's initial
+            // callback for a handoff and launch another burst of Root status probes.
+            Network current = manager.getActiveNetwork();
+            if (current != null) changes.properties(current, manager.getLinkProperties(current));
+        } catch (SecurityException | IllegalArgumentException ignored) { }
         try {
             manager.registerDefaultNetworkCallback(callback, main);
             registered = true;
@@ -33,7 +46,7 @@ final class NetworkObserver implements AutoCloseable {
 
     private void dispatch() {
         main.removeCallbacks(changed);
-        if (registered) main.postDelayed(changed, 250);
+        if (registered) main.post(changed);
     }
 
     @Override public void close() {

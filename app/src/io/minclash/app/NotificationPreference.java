@@ -10,6 +10,8 @@ import java.nio.file.StandardCopyOption;
 
 /** One UI writer, uncached readers in both processes. Publish only a fully synced value. */
 final class NotificationPreference {
+    // Independent of Root operations and downloads. One queue orders reads after saves.
+    static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final Object LOCK = new Object();
     private final File file;
 

@@ -102,6 +102,13 @@ public final class PrivateNodesCheck {
         require(!paused.selectableRoutingTargets().contains(OUTLET), "a paused outlet disappears from policy choices");
         require(paused.withPrivateNodesEnabled(true).selectableRoutingTargets().contains(OUTLET), "reenabling restores the policy choice");
         require(!paused.withSource(updated, ADDRESS).privateNodesEnabled(), "refresh retains the disabled setting");
+        var batch = new java.util.TreeMap<String, AppRouting.Choice>();
+        for (int i = 0; i < 20; i++) batch.put("com.example.client" + i, new AppRouting.Choice(OUTLET, false));
+        var originalProfile = new RoutingStore.SavedProfile(reopened, -1);
+        var edited = RoutingStore.mergeAppEdits(originalProfile, reopened, batch);
+        require(edited.applications().size() == 21 && edited.applications().values().stream().allMatch(OUTLET::equals),
+            "all staged private choices survive one merge");
+        expectFailure(() -> RoutingStore.mergeAppEdits(originalProfile, paused, batch));
         byte[] pausedYaml = RoutingStore.render(paused);
         Map<?, ?> pausedConfig = new Yaml().load(text(pausedYaml));
         Map<?, ?> pausedGroup = group(pausedConfig, OUTLET);

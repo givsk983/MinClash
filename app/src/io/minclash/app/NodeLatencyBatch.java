@@ -28,6 +28,7 @@ final class NodeLatencyBatch implements AutoCloseable {
     private int completed;
     private int generation;
     private boolean running;
+    private boolean progressPending;
     private boolean closed;
 
     NodeLatencyBatch(Probe probe, Runnable changed) {
@@ -40,7 +41,10 @@ final class NodeLatencyBatch implements AutoCloseable {
         this.changed = changed;
     }
 
+    synchronized boolean running() { return running; }
+
     synchronized Snapshot snapshot() {
+        progressPending = false;
         return new Snapshot(Collections.unmodifiableMap(new HashMap<>(delays)),
             Collections.unmodifiableSet(new HashSet<>(pending)), completed, names.size(), running);
     }
@@ -64,6 +68,7 @@ final class NodeLatencyBatch implements AutoCloseable {
             next = 0;
             completed = 0;
             running = true;
+            progressPending = false;
             pending.clear();
             pending.addAll(names);
             names.forEach(delays::remove);
@@ -92,7 +97,11 @@ final class NodeLatencyBatch implements AutoCloseable {
                 delays.put(name, delay);
                 pending.remove(name);
                 completed++;
+                // A queued UI snapshot will include subsequent results. Always signal
+                // completion so the picker can flush immediately, even during a burst.
                 if (completed == names.size()) running = false;
+                else if (progressPending) continue;
+                else progressPending = true;
             }
             changed.run();
         }

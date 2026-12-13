@@ -17,6 +17,8 @@ final class BackgroundWork {
     final RetainedTask<DiagnosticReport> diagnostics = new RetainedTask<>();
     record ProfilePreview(SubscriptionPreview changes, RoutingStore.State copyFrom, List<String> missingProtectionTargets,
                           String profileNotice, boolean cachedSubscription) {}
+    AppRouting.Draft routingDraft;
+    MainActivity.ProfileRulesTarget routingTarget;
     SubscriptionPreview editedPreview;
     boolean copiedPreviewRules;
     record UsageResult(SubscriptionCatalog.Entry entry, SubscriptionUsage value) {}

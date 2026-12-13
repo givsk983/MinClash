@@ -415,6 +415,7 @@ final class RoutingStore {
     static State mergeAppEdits(SavedProfile expected, State state, Map<String, AppRouting.Choice> edits) throws IOException {
         Map<String, String> rules = new TreeMap<>(state.applications());
         Set<String> bypassed = new TreeSet<>(state.bypassedApps());
+        boolean privateOutletChecked = false;
         for (var edit : edits.entrySet()) {
             String name = edit.getKey();
             AppRouting.Choice choice = edit.getValue();
@@ -423,8 +424,11 @@ final class RoutingStore {
                 || expected.state().bypassedApps().contains(name) != state.bypassedApps().contains(name))) {
                 throw new IOException("该应用的分流已变化，请重新打开后再编辑。");
             }
-            if (Profile.PRIVATE_OUTLET.equals(choice.target()) && !state.selectableRoutingTargets().contains(choice.target())) {
-                throw new IOException("私人出口当前不可选，请重新打开应用分流。");
+            if (!privateOutletChecked && Profile.PRIVATE_OUTLET.equals(choice.target())) {
+                if (!state.selectableRoutingTargets().contains(choice.target())) {
+                    throw new IOException("私人出口当前不可选，请重新打开应用分流。");
+                }
+                privateOutletChecked = true;
             }
             rules.remove(name);
             bypassed.remove(name);

@@ -26,7 +26,7 @@ final class RoutingAdapter extends BaseAdapter {
     private final AppIconLoader routingIcons;
     private final boolean allowRoot;
     private final List<AppRouting.Entry> entries = new ArrayList<>();
-    private boolean assigned, emptyQuery;
+    private boolean assigned, staged, emptyQuery;
 
     RoutingAdapter(AppUi ui, AppIconLoader icons, boolean allowRoot) {
         this.ui = ui;
@@ -36,6 +36,7 @@ final class RoutingAdapter extends BaseAdapter {
 
     int filter(List<AppRouting.Entry> apps, Map<String, AppRouting.Choice> pending,
                AppCategories.Category category, String query) {
+        staged = category.id().equals(AppCategories.PENDING);
         assigned = category.id().equals(AppCategories.ASSIGNED);
         emptyQuery = query.isEmpty();
         entries.clear();
@@ -43,7 +44,7 @@ final class RoutingAdapter extends BaseAdapter {
             AppRouting.Choice edit = pending.get(original.packageName());
             AppRouting.Entry app = edit == null ? original : new AppRouting.Entry(original.label(), original.packageName(),
                 edit.target(), original.installed(), original.system(), original.launchable(), edit.bypassed());
-            if (!category.includes(app)) continue;
+            if (staged ? edit == null : !category.includes(app)) continue;
             if (!emptyQuery && !(app.label() + " " + app.packageName()).toLowerCase(Locale.ROOT).contains(query)) continue;
             entries.add(app);
         }
@@ -61,7 +62,7 @@ final class RoutingAdapter extends BaseAdapter {
         if (app == null) {
             LinearLayout empty = ui.column();
             empty.setPadding(ui.dp(20), ui.dp(32), ui.dp(20), ui.dp(32));
-            TextView title = ui.label(assigned && emptyQuery
+            TextView title = ui.label(staged && emptyQuery ? "没有待应用的修改" : assigned && emptyQuery
                 ? "还没有指定应用" : "没有匹配的应用", 15, TEXT, true);
             title.setGravity(Gravity.CENTER);
             ui.add(empty, title, 0);

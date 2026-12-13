@@ -50,6 +50,62 @@ final class AppRouting {
         return List.copyOf(result);
     }
 
+    /** In-memory session shared across inventory reloads and Activity recreation. */
+    static final class Draft {
+        private final boolean active;
+        private final String subscription, localId;
+        private final Map<String, String> applications;
+        private final Set<String> bypassed;
+        final Map<String, Choice> edits = new TreeMap<>();
+        boolean reapply;
+        String filter = AppCategories.APPS;
+        String query = "";
+
+        Draft(RoutingStore.SavedProfile original) {
+            active = original.active();
+            RoutingStore.State state = original.state();
+            subscription = state.subscription();
+            localId = state.localId();
+            applications = state.applications();
+            bypassed = state.bypassedApps();
+        }
+
+        boolean dirty() { return reapply || !edits.isEmpty(); }
+
+        private Choice original(String name) {
+            return new Choice(applications.getOrDefault(name, ""), bypassed.contains(name));
+        }
+
+        void stage(String name, Choice value) {
+            if (original(name).equals(value)) edits.remove(name);
+            else edits.put(name, value);
+        }
+
+        List<Entry> includeMissing(List<Entry> entries) {
+            if (edits.isEmpty()) return entries;
+            Set<String> missing = new java.util.TreeSet<>(edits.keySet());
+            for (Entry app : entries) missing.remove(app.packageName());
+            if (missing.isEmpty()) return entries;
+            List<Entry> result = new ArrayList<>(entries);
+            for (String name : missing) result.add(new Entry(name, name, applications.getOrDefault(name, ""),
+                false, false, false, bypassed.contains(name)));
+            return result;
+        }
+
+        boolean compatible(RoutingStore.SavedProfile current, List<String> targets) {
+            RoutingStore.State now = current.state();
+            if (active != current.active()
+                || !java.util.Objects.equals(subscription, now.subscription())
+                || !java.util.Objects.equals(localId, now.localId())) return false;
+            for (var entry : edits.entrySet()) {
+                String name = entry.getKey(), target = entry.getValue().target();
+                if (!original(name).equals(new Choice(now.applications().getOrDefault(name, ""), now.bypassedApps().contains(name)))
+                        || !target.isEmpty() && !targets.contains(target)) return false;
+            }
+            return true;
+        }
+    }
+
     // Pin both the package and the active profile while the user searches the overlay.
     record QuickRule(ForegroundApp.App app, RoutingStore.State state, List<Choice> choices) {
         static QuickRule open(ForegroundApp.App app, RoutingStore.State state) throws IOException {
