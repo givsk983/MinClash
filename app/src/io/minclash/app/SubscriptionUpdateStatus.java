@@ -53,6 +53,7 @@ final class SubscriptionUpdateStatus {
         if (error instanceof Subscription.SecureRequired) return "请使用 HTTPS 订阅链接";
         if (error instanceof Subscription.TlsFailure) return "TLS 连接失败";
         if (error instanceof Subscription.HttpFailure response) return switch (response.status) {
+            case 429 -> "订阅请求过于频繁（HTTP 429），请稍后重试";
             case 401, 403 -> "订阅链接未获授权（HTTP " + response.status + "）";
             case 404, 410 -> "订阅链接可能已失效（HTTP " + response.status + "）";
             default -> "服务器返回 HTTP " + response.status;

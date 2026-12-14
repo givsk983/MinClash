@@ -31,6 +31,8 @@ hotspot_ipv4_uplink() { [ "$uplink_available" = 1 ]; }
 hotspot_counters() { printf '3 2\n'; }
 uplink_available=1
 ipv6_nat=1
+local_conflict=
+lan_conflict=
 hotspot_ipv6_nat() { [ "$ipv6_nat" = 1 ]; }
 
 mock_ip() {
@@ -45,6 +47,14 @@ mock_ip() {
             # Never treat loopback, TUN, or an upstream lacking a downstream route as a hotspot.
             printf '13000: from all iif lo lookup wlan0\n14000: from all iif minclash0 lookup 20882\n21000: from all iif rmnet0 lookup 1001\n'
             cat "$file"
+            ;;
+        'route show table local match '*)
+            if [ "$6" = "$local_conflict" ] || [ "$6" = 198.18.0.1 ]; then
+                printf 'local %s dev minclash0 scope host\n' "$6"
+            fi
+            ;;
+        'route show table 97 match '*)
+            if [ "$6" = "$lan_conflict" ]; then printf '%s dev %s\n' "$6" "$downstream"; fi
             ;;
         'route show table 97')
             [ -z "$downstream" ] || printf '192.168.43.0/24 dev %s proto static scope link\n' "$downstream"
@@ -116,8 +126,10 @@ for family in 4 6; do
     grep -q -- '-i minclash0 -o ap0 -j ACCEPT' "$DATA/ipt$family-filter-$HOTSPOT_FWD"
     [ "$(wc -l < "$DATA/ipt$family-nat-$HOTSPOT_DNS")" -eq 2 ]
 done
-grep -q -- '-p udp --dport 53 -j DNAT --to-destination 198.18.0.1' "$DATA/ipt4-nat-$HOTSPOT_DNS"
-grep -q -- '-p tcp --dport 53 -j DNAT --to-destination fdfe:dcba:9876::2' "$DATA/ipt6-nat-$HOTSPOT_DNS"
+for protocol in udp tcp; do
+    grep -Fqx -- "-A $HOTSPOT_DNS -i ap0 -p $protocol --dport 53 -j DNAT --to-destination 198.18.0.2" "$DATA/ipt4-nat-$HOTSPOT_DNS"
+    grep -Fqx -- "-A $HOTSPOT_DNS -i ap0 -p $protocol --dport 53 -j DNAT --to-destination fdfe:dcba:9876::2" "$DATA/ipt6-nat-$HOTSPOT_DNS"
+done
 # Repeated polling must not duplicate either rules or firewall entries.
 sync_hotspot
 [ "$(wc -l < "$DATA/rules4")" -eq 3 ]
@@ -137,9 +149,30 @@ sync_hotspot
 [ ! -f "$DATA/hotspot-owned" ]
 [ ! -s "$DATA/rules4" ] && [ ! -s "$DATA/rules6" ]
 
-# A failure midway through IPv6 installation must roll back IPv4 as well.
+# A vendor bridge and overlapping addresses must still route DNS to the TUN.
+downstream=ap_br_wlan2
+local_conflict=198.18.0.2
+lan_conflict=fdfe:dcba:9876::2
+sync_hotspot
+grep -Fq -- '-i ap_br_wlan2 -p udp --dport 53 -j DNAT --to-destination 198.19.0.2' "$DATA/ipt4-nat-$HOTSPOT_DNS"
+grep -Fq -- '-i ap_br_wlan2 -p tcp --dport 53 -j DNAT --to-destination fdfe:dcba:9877::2' "$DATA/ipt6-nat-$HOTSPOT_DNS"
+clean_hotspot
+lan_conflict=198.19.0.2
+if sync_hotspot; then echo 'DNS destination conflict ignored'; exit 1; fi
+[ ! -f "$DATA/hotspot-owned" ]
+local_conflict=
+lan_conflict=
 downstream=ap0
+# The IPv6 nat table exists, but its DNAT extension rejects a rule.
 fail_command='-6 nat -A MINCLASH_DNS -i ap0 -p tcp --dport 53 -j DNAT --to-destination fdfe:dcba:9876::2'
+sync_hotspot
+[ "$(cat "$DATA/hotspot-state")" = active_ipv4 ]
+[ ! -f "$DATA/ipt6-nat-$HOTSPOT_DNS" ]
+grep -q -- '-i ap0 -j REJECT' "$DATA/ipt6-filter-$HOTSPOT_FWD"
+grep -q 'iif ap0 lookup 20882' "$DATA/rules4"
+clean_hotspot
+# Failure outside the optional NAT66 capability must still roll back both families.
+fail_command='-6 filter -I FORWARD 1 -j MINCLASH_HOTSPOT'
 if sync_hotspot; then echo 'Partial dual-stack setup accepted'; exit 1; fi
 [ ! -s "$DATA/rules4" ] && [ ! -s "$DATA/rules6" ]
 [ ! -f "$DATA/hotspot-owned" ]

@@ -1,5 +1,19 @@
 [
   {
+    "revision": 42,
+    "version": "1.3.0",
+    "changes": [
+      "热点 DNS 自动避开本机和局域网占用的地址。部分系统支持 IPv6 NAT 表但无法添加 DNS 转发规则，此时保留 IPv4 共享并阻止热点 IPv6 绕过代理。"
+    ]
+  },
+  {
+    "revision": 41,
+    "version": "1.2.10",
+    "changes": [
+      "修复热点设备的 IPv4 DNS 请求被送到手机本机，导致部分网页无法打开或 Wi-Fi 显示感叹号的问题。"
+    ]
+  },
+  {
     "revision": 40,
     "version": "1.2.9",
     "changes": [

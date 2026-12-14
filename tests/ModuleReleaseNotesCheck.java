@@ -65,6 +65,12 @@ public final class ModuleReleaseNotesCheck {
         String recovery = notes.message(new BundledModule.Info("1.2.9", 50, 40, true), status("1.2.8", 39));
         require(recovery.contains("监听系统路由") && recovery.contains("首次立即重试") && recovery.contains("39 → 40")
             && !recovery.contains("待机蜂窝"), "revision 40 describes event-driven recovery");
+        String hotspotDns = notes.message(new BundledModule.Info("1.2.10", 51, 41, true), status("1.2.9", 40));
+        require(hotspotDns.contains("IPv4 DNS") && hotspotDns.contains("40 → 41")
+            && !hotspotDns.contains("监听系统路由"), "revision 41 describes hotspot DNS delivery");
+        String compatibility = notes.message(new BundledModule.Info("1.3.0", 52, 42, true), status("1.2.9", 40));
+        require(compatibility.contains("IPv4 DNS") && compatibility.contains("IPv6 NAT")
+            && compatibility.contains("40 → 42"), "1.3.0 includes both hotspot fixes");
         System.out.println("PASS: module release notes, skipped revisions, legacy equivalence and fallback.");
     }
 

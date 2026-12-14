@@ -69,6 +69,9 @@ public final class SubscriptionReminderCheck {
         require(!SubscriptionReminders.refreshDue(preferences, address, now + SubscriptionReminderPolicy.CHECK_INTERVAL + 1000), "offline attempt allows cached alert without spinning");
         require(SubscriptionReminders.refreshDue(preferences, address, now - 1000), "clock rollback rechecks freshness");
 
+        memory.put("subscription_usage_" + hash, "{\"checkedAt\":" + now + ",\"expire\":" + expiry + "}");
+        require(!SubscriptionReminders.refreshDue(preferences, address, now + day), "future expiry uses local reminders");
+        require(SubscriptionReminders.refreshDue(preferences, address, expiry * 1000), "check for renewal at expiry");
         SubscriptionUsage usage = new SubscriptionUsage(10, 20, 100, expiry, now);
         require(Math.abs(usage.remainingRatio() - .7) < 1e-12, "bar encodes remaining, not used quota");
         require(new SubscriptionUsage(10, 20, 0, -1, now).remainingRatio() == -1, "zero total never looks exhausted or unlimited");

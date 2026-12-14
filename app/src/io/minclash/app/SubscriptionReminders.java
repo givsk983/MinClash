@@ -107,13 +107,16 @@ final class SubscriptionReminders {
             } catch (SecurityException denied) { /* Permission can be revoked between the check and notify. */ }
         }
         long delay = SubscriptionReminderPolicy.nextDelay(usage.expire(), now, days);
+        if (usage.expire() * 1000 > now) return delay;
         long last = Math.max(usage.checkedAt(), prefs.getLong(attemptKey(entry.address()), 0));
         long age = Math.max(0, now - last);
         return Math.min(delay, Math.max(1_000, SubscriptionReminderPolicy.CHECK_INTERVAL - age));
     }
 
     static boolean refreshDue(SharedPreferences prefs, String address, long now) {
-        long last = Math.max(SubscriptionUsage.load(prefs, address).checkedAt(), prefs.getLong(attemptKey(address), 0));
+        SubscriptionUsage usage = SubscriptionUsage.load(prefs, address);
+        if (usage.expire() * 1000 > now) return false;
+        long last = Math.max(usage.checkedAt(), prefs.getLong(attemptKey(address), 0));
         return last == 0 || now < last || now - last >= SubscriptionReminderPolicy.CHECK_INTERVAL;
     }
     static void markAttempt(SharedPreferences prefs, String address, long now) { prefs.edit().putLong(attemptKey(address), now).apply(); }

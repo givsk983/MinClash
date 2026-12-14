@@ -74,28 +74,42 @@ final class DownloadRequest implements AutoCloseable {
         if (alarm == null) alarm = CLOCK.schedule(this::expire, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
     }
 
-    <T> T call(Callable<T> operation) throws IOException {
+    <T> CompletableFuture<T> start(Callable<T> operation) throws IOException {
         CompletableFuture<T> result = new CompletableFuture<>();
         synchronized (this) {
             check();
             pending = result;
             if (alarm == null) alarm = CLOCK.schedule(this::expire, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         }
-        Future<?> submitted = null;
         try {
-            submitted = NETWORK.submit(() -> {
+            Future<?> submitted = NETWORK.submit(() -> {
                 try { check(); result.complete(operation.call()); }
                 catch (Throwable error) { result.completeExceptionally(error); }
             });
             synchronized (this) {
-                if (pending == result) {
-                    if (cancelled || expired) submitted.cancel(true);
-                    else job = submitted;
-                }
+                if (cancelled || expired) submitted.cancel(true);
+                else job = submitted;
             }
-            return result.get();
+            return result;
         } catch (RejectedExecutionException busy) {
             throw new IOException("同时进行的订阅请求较多，请稍后重试。");
+        }
+    }
+
+    // Each subscriber owns its deadline and cancellation, never the shared result.
+    <T> T await(CompletableFuture<T> shared) throws IOException {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        synchronized (this) {
+            check();
+            pending = result;
+            alarm = CLOCK.schedule(this::expire, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        }
+        shared.whenComplete((value, error) -> {
+            if (error == null) result.complete(value);
+            else result.completeExceptionally(error);
+        });
+        try {
+            return result.get();
         } catch (InterruptedException interrupted) {
             cancel();
             Thread.currentThread().interrupt();
@@ -107,7 +121,6 @@ final class DownloadRequest implements AutoCloseable {
         } finally {
             synchronized (this) {
                 if (pending == result) pending = null;
-                if (submitted != null && job == submitted) job = null;
             }
         }
     }

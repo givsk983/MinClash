@@ -24,7 +24,13 @@ final class Subscription {
         final int status;
 
         HttpFailure(int status) {
-            super("订阅服务器返回 HTTP " + status + "，请检查链接是否有效。");
+            this(status, 0);
+        }
+
+        HttpFailure(int status, long waitSeconds) {
+            super(status == 429 ? "订阅请求过于频繁（HTTP 429），" +
+                (waitSeconds > 0 ? "请在 " + waitSeconds + " 秒后重试。" : "请稍后重试。")
+                : "订阅服务器返回 HTTP " + status + "，请检查链接是否有效。");
             this.status = status;
         }
     }
@@ -66,7 +72,11 @@ final class Subscription {
     }
 
     static Download download(String address, DownloadRequest request) throws IOException {
-        return request.call(() -> response(address, true, request));
+        return download(address, request, SubscriptionRequests.Origin.MANUAL);
+    }
+
+    static Download download(String address, DownloadRequest request, SubscriptionRequests.Origin origin) throws IOException {
+        return SubscriptionRequests.get(address, request, origin);
     }
 
     static SubscriptionUsage usage(String address) throws IOException {
@@ -74,18 +84,18 @@ final class Subscription {
     }
 
     static SubscriptionUsage usage(String address, DownloadRequest request) throws IOException {
-        return request.call(() -> response(address, false, request)).usage();
+        return SubscriptionRequests.get(address, request, SubscriptionRequests.Origin.USAGE).usage();
     }
 
     static String lookupName(String address, String host) {
         try (DownloadRequest request = new DownloadRequest(5_000)) {
-            return request.call(() -> response(address, false, request)).name();
+            return SubscriptionRequests.get(address, request, SubscriptionRequests.Origin.NAME).name();
         } catch (IOException unavailable) {
             return host;
         }
     }
 
-    private static Download response(String address, boolean includeConfig, DownloadRequest request) throws IOException {
+    static Download response(String address, SubscriptionRequests transfer, DownloadRequest request) throws IOException {
         URL url = requireSecure(parse(null, address));
         String host = url.getHost();
         Set<String> visited = new HashSet<>();
@@ -119,11 +129,14 @@ final class Subscription {
                     url = requireSecure(next);
                     continue;
                 }
+                transfer.received(status);
+                if (status == 429) throw transfer.limited(connection.getHeaderField("Retry-After"));
                 if (status != 200) throw new HttpFailure(status);
                 SubscriptionUsage usage = SubscriptionUsage.parse(connection.getHeaderField("Subscription-Userinfo"), System.currentTimeMillis());
                 String name = SubscriptionName.fromHeaders(connection.getHeaderField("Profile-Title"),
                     connection.getHeaderField("Content-Disposition"), host);
-                if (!includeConfig) return new Download(null, usage, name);
+                Download metadata = new Download(null, usage, name);
+                if (!transfer.headers(metadata)) return metadata;
                 if (connection.getContentLengthLong() > Profile.MAX_BYTES) {
                     throw new IOException("订阅配置最大为 2 MiB。");
                 }

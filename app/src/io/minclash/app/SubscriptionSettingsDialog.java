@@ -45,7 +45,7 @@ final class SubscriptionSettingsDialog {
         ui.tnum(days);
         ui.add(form, days, 6);
         ui.add(form, ui.label("填写 1–30 天，以逗号分隔，可设置多个时间。每个阶段提醒一次，到期时再提醒一次；错过多个阶段时只发当前最紧急的一条。", 12, MUTED, false), 8);
-        ui.add(form, ui.label("按已读取的有效期安排本机提醒，后台会定期刷新用量信息；不应用配置、不触发重连。续费并读到新有效期后重新安排。", 12, MUTED, false), 10);
+        ui.add(form, ui.label("有效期内按本机记录提醒。到期或未获取有效期时，后台会定期查询用量，不会应用配置或触发重连。续费后请刷新用量。", 12, MUTED, false), 10);
         ui.add(form, ui.label("退出 App、停止 TUN 或关闭通知栏控制后仍可提醒。省电策略可能延后通知；系统强行停止后需重新打开 App 才能恢复提醒。", 12, MUTED, false), 8);
         android.widget.Button notifications = ui.button(SubscriptionReminders.canShow(activity) ? "系统通知设置" : "开启到期通知权限");
         notifications.setOnClickListener(view -> permission.run());

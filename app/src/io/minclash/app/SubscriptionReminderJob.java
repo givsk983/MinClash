@@ -54,7 +54,7 @@ public final class SubscriptionReminderJob extends JobService {
     private void download(JobParameters params, SubscriptionCatalog.Entry entry, DownloadRequest request) {
         if (active != params) { request.close(); return; }
         SubscriptionUsage downloaded = null;
-        try { downloaded = Subscription.usage(entry.address(), request); }
+        try { downloaded = SubscriptionRequests.get(entry.address(), request, SubscriptionRequests.Origin.REMINDER).usage(); }
         catch (Exception unavailable) { /* Keep the known expiry and still check its local deadline. */ }
         SubscriptionUsage result = downloaded;
         RoutingStore.WORKER.execute(() -> {

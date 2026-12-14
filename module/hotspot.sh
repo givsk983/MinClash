@@ -250,18 +250,53 @@ check_hotspot() {
     done
 }
 
+# Both the local table and the downstream LAN take precedence over the TUN.
+# Probe only during setup. DNS interception accepts any destination on port 53.
+hotspot_dns_destination() {
+    local family=$1 candidate routes
+    shift
+    for candidate in "$@"; do
+        routes=$("$IP" "$family" route show table local match "$candidate") || return 1
+        [ -z "$routes" ] || continue
+        routes=$("$IP" "$family" route show table 97 match "$candidate") || return 1
+        [ -z "$routes" ] || continue
+        printf '%s\n' "$candidate"
+        return 0
+    done
+    return 1
+}
+
+hotspot_dns_chain() {
+    local family=$1 destination=$2 dev protocol
+    hotspot_iptables "$family" -t nat -N "$HOTSPOT_DNS" || return 1
+    while read -r dev; do
+        for protocol in udp tcp; do
+            hotspot_iptables "$family" -t nat -A "$HOTSPOT_DNS" -i "$dev" -p "$protocol" --dport 53 \
+                -j DNAT --to-destination "$destination" || return 2
+        done
+    done < "$DATA/hotspot-interfaces"
+}
+
 prepare_hotspot() {
-    local family dev protocol destination
+    local family dev dns4 dns6 mode=ipv4
     check_hotspot || return 1
+    dns4=$(hotspot_dns_destination -4 198.18.0.2 198.19.0.2) || return 1
     printf '%s\n' "$1" > "$DATA/hotspot-interfaces" &&
         printf '%s\n' "$BOOT_ID" > "$DATA/hotspot-owned" || return 1
-    if hotspot_ipv6_nat; then
-        printf 'full\n' > "$DATA/hotspot-ipv6-mode"
-    else
-        printf 'ipv4\n' > "$DATA/hotspot-ipv6-mode"
+    hotspot_dns_chain -4 "$dns4" || return 1
+    if hotspot_ipv6_nat && dns6=$(hotspot_dns_destination -6 fdfe:dcba:9876::2 fdfe:dcba:9877::2); then
+        if hotspot_dns_chain -6 "$dns6"; then
+            mode=full
+        else
+            # Only discard our own, still unhooked chain on DNAT failure.
+            [ "$?" = 2 ] || return 1
+            hotspot_iptables -6 -t nat -F "$HOTSPOT_DNS" &&
+                hotspot_iptables -6 -t nat -X "$HOTSPOT_DNS" || return 1
+        fi
     fi
+    printf '%s\n' "$mode" > "$DATA/hotspot-ipv6-mode" || return 1
     for family in -4 -6; do
-        if [ "$family" = -6 ] && [ "$(cat "$DATA/hotspot-ipv6-mode")" = ipv4 ]; then
+        if [ "$family" = -6 ] && [ "$mode" = ipv4 ]; then
             # No NAT66 support: keep IPv4 sharing usable and reject IPv6 forwarding
             # so clients can fall back to IPv4 without sending it outside the proxy.
             hotspot_iptables -6 -t filter -N "$HOTSPOT_FWD" || return 1
@@ -272,18 +307,10 @@ prepare_hotspot() {
             hotspot_iptables -6 -t filter -I FORWARD 1 -j "$HOTSPOT_FWD" || return 1
             continue
         fi
-        hotspot_iptables "$family" -t filter -N "$HOTSPOT_FWD" &&
-            hotspot_iptables "$family" -t nat -N "$HOTSPOT_DNS" || return 1
-        destination=198.18.0.1
-        [ "$family" != -6 ] || destination=fdfe:dcba:9876::2
+        hotspot_iptables "$family" -t filter -N "$HOTSPOT_FWD" || return 1
         while read -r dev; do
             hotspot_iptables "$family" -t filter -A "$HOTSPOT_FWD" -i "$dev" -o "$IFACE" -j ACCEPT &&
                 hotspot_iptables "$family" -t filter -A "$HOTSPOT_FWD" -i "$IFACE" -o "$dev" -j ACCEPT || return 1
-            for protocol in udp tcp; do
-                # Gateway-addressed DNS must reach TUN too, rather than Android's local resolver.
-                hotspot_iptables "$family" -t nat -A "$HOTSPOT_DNS" -i "$dev" -p "$protocol" --dport 53 \
-                    -j DNAT --to-destination "$destination" || return 1
-            done
         done < "$DATA/hotspot-interfaces"
         # Replies from TUN and policy lookups must be ready before intercepting DNS in PREROUTING.
         "$IP" "$family" rule add pref "$HOTSPOT_RETURN" iif "$IFACE" lookup 97 || return 1

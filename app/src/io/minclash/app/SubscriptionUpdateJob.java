@@ -123,7 +123,7 @@ public final class SubscriptionUpdateJob extends JobService {
     private void download(JobParameters params, Attempt attempt, DownloadRequest request) {
         if (!isActive(params, request) || !preferences().getBoolean(ENABLED, false)) { finish(params, null, request); return; }
         try {
-            Subscription.Download downloaded = Subscription.download(attempt.address(), request);
+            Subscription.Download downloaded = Subscription.download(attempt.address(), request, SubscriptionRequests.Origin.AUTO);
             RoutingStore.WORKER.execute(() -> apply(params, attempt, downloaded, request));
         } catch (DownloadRequest.Cancelled error) {
             finish(params, null, request);
