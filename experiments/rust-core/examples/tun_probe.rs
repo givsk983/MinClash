@@ -47,7 +47,9 @@ fn serve() -> io::Result<()> {
             let mut packet = [0; 64];
             loop {
                 let (n, source) = udp.recv_from(&mut packet)?;
-                if n == 8 {
+                if &packet[..n] == b"source-port" {
+                    udp.send_to(&source.port().to_be_bytes(), source)?;
+                } else if n == 8 {
                     let nonce = packet[..8].try_into().unwrap();
                     udp.send_to(&reply(nonce, source.ip()), source)?;
                 } else {
@@ -143,14 +145,25 @@ fn switch() -> io::Result<()> {
     }
     // An already-open stream exchanges data both before and after the switch.
     let mut existing = Vec::new();
+    let mut datagrams = Vec::new();
     for origin in ORIGINS {
-        let mut stream = tcp_connect(origin.parse().unwrap())?;
+        let addr: SocketAddr = origin.parse().unwrap();
+        let mut stream = tcp_connect(addr)?;
         let nonce = 0u64.to_be_bytes();
         let response = tcp_exchange(&mut stream, nonce)?;
         if response[..8] != nonce || response[8] != b'A' {
             return Err(io::Error::other("existing stream did not start on A"));
         }
         existing.push((origin, stream));
+        let socket = UdpSocket::bind(if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
+        socket.set_read_timeout(Some(ATTEMPT))?;
+        socket.connect(addr)?;
+        socket.send(&nonce)?;
+        let mut packet = [0; 10];
+        if socket.recv(&mut packet)? != 9 || packet[..8] != nonce || packet[8] != b'A' {
+            return Err(io::Error::other("existing UDP did not start on A"));
+        }
+        datagrams.push((origin, socket));
     }
     for (family, gateway) in [("-4", "198.18.2.2"), ("-6", "fd73:2::2")] {
         let status = Command::new("ip")
@@ -159,6 +172,18 @@ fn switch() -> io::Result<()> {
         if !status.success() { return Err(io::Error::other("route replacement failed")); }
     }
     let measured = measure(b'B');
+    for (origin, socket) in datagrams {
+        // Both uplinks are still live. The already-connected client must
+        // receive replies without reopening its socket or losing a packet.
+        let nonce = u64::MAX.to_be_bytes();
+        let start = Instant::now();
+        socket.send(&nonce)?;
+        let mut packet = [0; 10];
+        if socket.recv(&mut packet)? != 9 || packet[..8] != nonce || !matches!(packet[8], b'A' | b'B') {
+            return Err(io::Error::other("existing UDP lost its peer"));
+        }
+        println!("{origin} existing UDP path={} reply_us={}", char::from(packet[8]), start.elapsed().as_micros());
+    }
     for (origin, mut stream) in existing {
         let nonce = u64::MAX.to_be_bytes();
         let response = tcp_exchange(&mut stream, nonce)?;
@@ -184,6 +209,18 @@ fn v6_unavailable() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn udp_unavailable(index: usize) -> io::Result<()> {
+    let origin = ORIGINS[index].parse().unwrap();
+    let start = Instant::now();
+    match exchange(origin, "UDP", [2; 8]) {
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+            println!("{origin} UDP unreachable reported in {} us", start.elapsed().as_micros());
+            Ok(())
+        }
+        result => Err(io::Error::other(format!("expected a connected UDP refusal for {origin}: {result:?}"))),
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -251,12 +288,43 @@ fn check_uid() -> io::Result<()> {
 }
 
 #[cfg(target_os = "android")]
+fn check_same_uid_rebind(origin: SocketAddr, local: &str) -> io::Result<()> {
+    let mut bind = local.parse::<SocketAddr>().unwrap();
+    let mut previous = None;
+    // A fresh relay can randomly get the same ephemeral port. Allow a
+    // second rebind, while requiring stability within each socket lifetime.
+    for _ in 0..3 {
+        let client = UdpSocket::bind(bind)?;
+        bind = client.local_addr()?;
+        client.set_read_timeout(Some(ATTEMPT))?;
+        let query = || -> io::Result<u16> {
+            client.send_to(b"source-port", origin)?;
+            let mut buf = [0; 3];
+            let (size, peer) = client.recv_from(&mut buf)?;
+            if size != 2 || peer != origin {
+                return Err(io::Error::other("invalid UDP source-port response"));
+            }
+            Ok(u16::from_be_bytes([buf[0], buf[1]]))
+        };
+        let port = query()?;
+        if query()? != port {
+            return Err(io::Error::other("healthy UDP socket lost its relay"));
+        }
+        if previous.replace(port).is_some_and(|old| old != port) {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other(format!("same UID reused the stale UDP relay for {origin}")))
+}
+
+#[cfg(target_os = "android")]
 fn check_uid_reuse() -> io::Result<()> {
     let uid = fixture_app_uid()?;
     for origin in ORIGINS {
         let origin: SocketAddr = origin.parse().unwrap();
         let local = if origin.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
         socket_uid(0)?;
+        check_same_uid_rebind(origin, local)?;
         let allowed = UdpSocket::bind(local)?;
         allowed.set_read_timeout(Some(ATTEMPT))?;
         let bound = allowed.local_addr()?;
@@ -268,12 +336,35 @@ fn check_uid_reuse() -> io::Result<()> {
         }
         drop(allowed);
         socket_uid(uid)?;
-        let denied = UdpSocket::bind(bound)?;
+        let denied = UdpSocket::bind(bound)
+            .map_err(|e| io::Error::other(format!("rebind {bound} as UID {uid}: {e}")))?;
         denied.set_read_timeout(Some(ATTEMPT))?;
-        denied.send_to(&[2; 8], origin)?;
+        denied.send_to(&[2; 8], origin)
+            .map_err(|e| io::Error::other(format!("rebound UID {uid} send to {origin}: {e}")))?;
         match denied.recv_from(&mut reply) {
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => (),
             result => return Err(io::Error::other(format!("new UID reused the old UDP flow for {origin}: {result:?}"))),
+        }
+        // Interleave allowed and rejected senders in one reader burst.
+        // Keep both live until all ownership checks have finished.
+        socket_uid(0)?;
+        let other = UdpSocket::bind(local)?;
+        other.set_read_timeout(Some(ATTEMPT))?;
+        for seq in 1..=16 {
+            other.send_to(&[seq; 8], origin)
+                .map_err(|e| io::Error::other(format!("allowed send {seq} to {origin}: {e}")))?;
+            denied.send_to(&[seq + 64; 8], origin)
+                .map_err(|e| io::Error::other(format!("denied send {seq} to {origin}: {e}")))?;
+        }
+        for seq in 1..=16 {
+            let (size, peer) = other.recv_from(&mut reply)?;
+            if size != reply.len() || peer != origin || reply[..8] != [seq; 8] {
+                return Err(io::Error::other("mixed UDP flow lost or reordered an allowed packet"));
+            }
+        }
+        match denied.recv_from(&mut reply) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => (),
+            result => return Err(io::Error::other(format!("mixed UDP flow borrowed another UID: {result:?}"))),
         }
     }
     Ok(())
@@ -331,6 +422,8 @@ fn main() -> io::Result<()> {
         Some("baseline") => measure(b'A'),
         Some("switch") => switch(),
         Some("v6-unavailable") => v6_unavailable(),
+        Some("udp4-unavailable") => udp_unavailable(0),
+        Some("udp6-unavailable") => udp_unavailable(1),
         Some("restored") => measure(b'B'),
         #[cfg(target_os = "android")]
         Some("uid") => check_uid(),

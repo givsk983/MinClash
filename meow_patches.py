@@ -214,7 +214,7 @@ async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: Soc
     if filter || populate {
         let owner = android_owner::lookup(metadata.network, src, dst).await;
         if populate {
-            return android_owner::apply(metadata, owner)
+            return android_owner::apply(metadata, owner.map(|owner| owner.uid))
                 && !(filter && android_webrtc::blocks_package(&metadata.process));
         }
         return !owner.and_then(|owner| android_owner::package_name(owner.uid))
@@ -223,6 +223,7 @@ async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: Soc
     true
 }''')
     apply_udp(tun, replace)
+    apply_udp_feedback(tun, plan, overlay)
     apply_protection(plan, overlay, replace, tunnel)
 
     device = plan.section(tun + "mod.rs", "        // Try up to 5 device names", "        let tun_create_ms = t0.elapsed()")
@@ -289,8 +290,68 @@ async fn connections_json(state: &AppState) -> String {''')
     plan.write()
 
 
+def apply_udp_feedback(tun, plan, overlay):
+    udp = tun + "udp.rs"
+    listener = tun + "mod.rs"
+    replace = plan.replace
+    plan.add(tun + "android_feedback.rs", overlay / "android_feedback.rs")
+    replace(listener, "mod direct_udp;", '''mod direct_udp;
+#[cfg(target_os = "android")]
+mod android_feedback;''')
+    for name in ("sum16", "fold"):
+        replace(tun + "direct_udp.rs", "fn " + name + "(", "pub(super) fn " + name + "(")
+    pumps = "        let (mut pump_in, mut pump_out) = device::spawn_pumps("
+    replace(listener, pumps, '''        #[cfg(target_os = "android")]
+        let feedback = Arc::downgrade(&device);
+''' + pumps)
+    for spaces in (12, 16):
+        pad = " " * spaces
+        anchor = "\n" + pad + "self.tunnel.clone(),\n" + pad + ("udp_io," if spaces == 12 else "udp::UdpIo::Lwip(socket),")
+        replace(listener, anchor, '\n' + pad + '#[cfg(target_os = "android")]\n' + pad + 'feedback.clone(),' + anchor)
+    weak = '    #[cfg(target_os = "android")]\n    feedback: std::sync::Weak<super::TunDevice>,'
+    for anchor in ("pub(super) async fn run_udp(", "struct FlowSpec {"):
+        replace(udp, anchor, anchor + "\n" + weak)
+    replace(udp, "            FlowSpec {\n                rx,", '''            FlowSpec {
+                #[cfg(target_os = "android")]
+                feedback: feedback.clone(),
+                rx,''')
+    replace(udp, "    let FlowSpec {", '''    let FlowSpec {
+        #[cfg(target_os = "android")]
+        feedback,''')
+    for spaces, exit_flow in ((16, "break 'flow"), (28, "break")):
+        pad = " " * (spaces + 4)
+        anchor = pad + exit_flow + ' Err(format!("upstream write {dst_addr}: {e}"));'
+        replace(udp, anchor, indent('''#[cfg(target_os = "android")]
+if uid.is_some() && conn.minclash_raw_udp() {
+    super::android_feedback::report(&feedback, src, dst, &data, &e);
+}''', pad) + "\n" + anchor)
+    # Unit fixtures have no live TUN device.
+    fixtures = plan.read(udp).split("#[cfg(test)]\nmod tests {", 1)[1]
+    if fixtures.count("run_udp(\n") != 5 or fixtures.count("FlowSpec {\n") != 2:
+        raise RuntimeError("Unexpected TUN UDP test fixtures")
+    replace(udp, fixtures, fixtures.replace("run_udp(\n", 'run_udp(\n            #[cfg(target_os = "android")] std::sync::Weak::new(),\n')
+            .replace("FlowSpec {\n", 'FlowSpec {\n            #[cfg(target_os = "android")] feedback: std::sync::Weak::new(),\n'))
+
+
 def apply_udp(tun, replace):
     udp = tun + "udp.rs"
+    # Identify the actual transport, including DIRECT selected through a group.
+    # Never infer datagram atomicity from the outer rule or a proxy name.
+    raw_udp = "    fn minclash_raw_udp(&self) -> bool"
+    for path, anchor, body in (
+        ("meow-common/src/conn.rs", "pub trait ProxyPacketConn: Send + Sync {", "false"),
+        ("meow-proxy/src/direct.rs", "impl ProxyPacketConn for DirectPacketConn {", "true"),
+        ("meow-tunnel/src/udp.rs", "impl ProxyPacketConn for CountedPacketConn {", "self.conn.minclash_raw_udp()"),
+    ):
+        replace("crates/" + path, anchor, anchor + '\n    #[cfg(target_os = "android")]\n'
+                + raw_udp + " { " + body + " }\n")
+    for indent_size, exit_flow in ((16, "break 'flow"), (28, "break")):
+        pad = " " * indent_size
+        anchor = pad + 'Err(e) => {\n' + pad + '    ' + exit_flow + ' Err(format!("upstream write {dst_addr}: {e}"));'
+        replace(udp, anchor, indent('''#[cfg(target_os = "android")]
+Err(e) if super::android_udp::packet_error(conn.minclash_raw_udp(), &e) => {
+    debug!("tun UDP: dropping failed datagram, keeping socket: {e}");
+}''', pad) + "\n" + anchor)
     replace(udp, "    loop {\n        let packet = tokio::select! {\n            packet = incoming.next() => packet,", '''    #[cfg(target_os = "android")]
     let mut burst = super::android_udp::Burst::default();
     loop {
@@ -302,9 +363,6 @@ def apply_udp(tun, replace):
                 {
                     if let Some((packet, owner)) = burst.pop() {
                         checked = Some(owner);
-                        return Some(packet);
-                    }
-                    if let Some(packet) = burst.take_next_flow() {
                         return Some(packet);
                     }
                 }
@@ -324,7 +382,7 @@ def apply_udp(tun, replace):
             continue;
         }
         #[cfg(target_os = "android")]
-        let uid = {
+        let flow_owner = {
             use super::{android_owner, android_webrtc};
             // Apply to every candidate, including packets on established UDP flows.
             let filter = android_webrtc::udp_candidate(dst.port(), &data);
@@ -333,21 +391,25 @@ def apply_udp(tun, replace):
                 let owner = if let Some(owner) = checked {
                     owner
                 } else {
-                    burst.drain_ready(src, dst, || incoming.next().now_or_never().flatten());
-                    let owner = android_owner::lookup(Network::Udp, src, dst).await;
-                    burst.checked(owner);
-                    owner
+                    let endpoints = burst.drain_ready(src, dst, || incoming.next().now_or_never().flatten());
+                    if endpoints.is_empty() {
+                        burst.checked(android_owner::lookup(Network::Udp, src, dst).await)
+                    } else {
+                        burst.checked_batch(android_owner::lookup_udp(endpoints).await)
+                    }
                 };
                 if filter && owner.and_then(|owner| android_owner::package_name(owner.uid))
                     .is_some_and(|package| android_webrtc::blocks_package(&package))
                 {
                     continue;
                 }
-                owner.filter(|_| owns_flow).map(|owner| owner.uid)
+                owner.filter(|_| owns_flow)
             } else {
                 None
             }
         };
+        #[cfg(target_os = "android")]
+        let uid = flow_owner.map(|owner| owner.uid);
         #[cfg(not(target_os = "android"))]
         let uid = None;
         if hijack {''')
@@ -355,14 +417,34 @@ def apply_udp(tun, replace):
         if uid.is_none() && !meow_common::minclash_protection::policy().apps.is_empty() {
             continue;
         }
-        let key = (src, dst, uid);''')
+        let key = (src, dst, uid);
+        #[cfg(target_os = "android")]
+        let inode = flow_owner.and_then(|owner| owner.inode);
+        #[cfg(target_os = "android")]
+        if let Some((old, task)) = flows.map.get_mut(&key).and_then(|entry| entry.android_socket.as_mut()) {
+            if super::android_udp::replaced(old, inode) {
+                // Stop the old relay instead of letting it drain queued writes.
+                task.abort();
+                flow_owners.remove(&task.id());
+                flows.remove(&key);
+                debug!("tun UDP: application socket replaced, routing fresh flow");
+            }
+        }''')
+    replace(udp, "struct FlowEntry {", '''struct FlowEntry {
+    #[cfg(target_os = "android")]
+    android_socket: Option<(Option<u64>, tokio::task::AbortHandle)>,''')
+    for task, binding in (("Some(task_id)", "Some((inode, task))"), ("None", "None"), ("Some(id)", "None")):
+        anchor = "task_id: " + task + ","
+        pad = " " * (16 if task == "Some(task_id)" else 20)
+        replace(udp, anchor, anchor + '\n' + pad + '#[cfg(target_os = "android")]\n'
+                + pad + "android_socket: " + binding + ",")
     replace(udp, "    let (src, dst) = spec.key;", "    let (src, dst, _) = spec.key;")
     replace(udp, "        key: (src, dst),", "        key: (src, dst, uid),")
     replace(udp, "        in_name: in_name.into(),\n        ..Default::default()", '''        in_name: in_name.into(),
         uid,
         ..Default::default()''')
     replace(udp, "    // A named entry's `proxy`/`rule` override stamps before sniffing", '''    #[cfg(target_os = "android")]
-    if !super::android_owner::apply(&mut metadata, uid.map(|uid| super::android_owner::Owner { uid })) {
+    if !super::android_owner::apply(&mut metadata, uid) {
         return Err("MINCLASH_ORIGIN_UNKNOWN".into());
     }
     // A named entry's `proxy`/`rule` override stamps before sniffing''')

@@ -8,47 +8,89 @@ use std::net::SocketAddr;
 
 const LIMIT: usize = 32;
 
+// The app may close and rebind the same port to retry a failed session.
+// Silence, a shared port or missing evidence alone cannot prove a rebind.
+pub(super) fn replaced(previous: &mut Option<u64>, current: Option<u64>) -> bool {
+    let Some(new) = current else { return false };
+    // A shared port can become unambiguous after the flow is established.
+    *previous.get_or_insert(new) != new
+}
+
+// Only a raw datagram write can safely skip one packet. A framed transport
+// may already have written part of a frame and must keep its normal teardown.
+#[cfg(target_os = "android")]
+pub(super) fn packet_error(raw_udp: bool, error: &meow_common::MeowError) -> bool {
+    raw_udp && matches!(error, meow_common::MeowError::Io(e)
+        if matches!(e.raw_os_error(), Some(libc::EMSGSIZE | libc::ENOBUFS | libc::EINTR | libc::EAGAIN)))
+}
+
 #[derive(Default)]
 pub(super) struct Burst {
-    ready: VecDeque<UdpPkt>,
-    next_flow: Option<UdpPkt>,
-    owner: Option<Owner>,
+    ready: VecDeque<(UdpPkt, usize)>,
+    owners: Vec<Option<Owner>>,
 }
 
 impl Burst {
     pub(super) fn pop(&mut self) -> Option<(UdpPkt, Option<Owner>)> {
-        let packet = self.ready.pop_front()?;
-        let owner = self.owner;
+        let (packet, slot) = self.ready.pop_front()?;
+        let owner = self.owners.get(slot).copied().flatten();
         if self.ready.is_empty() {
-            self.owner = None;
+            self.owners.clear();
         }
         Some((packet, owner))
     }
 
-    pub(super) fn take_next_flow(&mut self) -> Option<UdpPkt> {
-        self.next_flow.take()
-    }
-
+    // Slot zero is the current packet. Keep the single-flow fast path free
+    // of endpoint allocations, even when a burst fills the receive queue.
     pub(super) fn drain_ready(
         &mut self,
         src: SocketAddr,
         dst: SocketAddr,
         mut poll: impl FnMut() -> Option<UdpPkt>,
-    ) {
-        debug_assert!(self.ready.is_empty() && self.next_flow.is_none());
+    ) -> Vec<(SocketAddr, SocketAddr)> {
+        debug_assert!(self.ready.is_empty() && self.owners.is_empty());
+        let mut endpoints = Vec::new();
         while self.ready.len() < LIMIT - 1 {
             let Some(packet) = poll() else { break };
-            if packet.1 != src || packet.2 != dst {
-                self.next_flow = Some(packet);
-                break;
-            }
-            self.ready.push_back(packet);
+            let endpoint = (packet.1, packet.2);
+            let slot = if endpoint == (src, dst) {
+                0
+            } else {
+                if endpoints.is_empty() {
+                    endpoints.push((src, dst));
+                }
+                endpoints.iter().position(|&key| key == endpoint).unwrap_or_else(|| {
+                    endpoints.push(endpoint);
+                    endpoints.len() - 1
+                })
+            };
+            self.ready.push_back((packet, slot));
         }
+        endpoints
     }
 
-    pub(super) fn checked(&mut self, owner: Option<Owner>) {
+    pub(super) fn checked(&mut self, owner: Option<Owner>) -> Option<Owner> {
         if !self.ready.is_empty() {
-            self.owner = owner;
+            self.owners.push(owner);
         }
+        owner
+    }
+
+    pub(super) fn checked_batch(&mut self, owners: Vec<Option<Owner>>) -> Option<Owner> {
+        self.owners = owners;
+        self.owners.first().copied().flatten()
+    }
+}
+
+#[cfg(all(test, target_os = "android"))]
+#[test]
+fn only_local_datagram_errors_preserve_the_socket() {
+    let error = |code| meow_common::MeowError::Io(std::io::Error::from_raw_os_error(code));
+    for code in [libc::EMSGSIZE, libc::ENOBUFS, libc::EINTR, libc::EAGAIN] {
+        assert!(packet_error(true, &error(code)));
+        assert!(!packet_error(false, &error(code)));
+    }
+    for code in [libc::ENETUNREACH, libc::EHOSTUNREACH, libc::EACCES, libc::EBADF] {
+        assert!(!packet_error(true, &error(code)));
     }
 }

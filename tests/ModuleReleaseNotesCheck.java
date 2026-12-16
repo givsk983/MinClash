@@ -71,6 +71,10 @@ public final class ModuleReleaseNotesCheck {
         String compatibility = notes.message(new BundledModule.Info("1.3.0", 52, 42, true), status("1.2.9", 40));
         require(compatibility.contains("IPv4 DNS") && compatibility.contains("IPv6 NAT")
             && compatibility.contains("40 → 42"), "1.3.0 includes both hotspot fixes");
+        String udp = notes.message(new BundledModule.Info("1.3.1", 53, 43, true), status("1.3.0", 42));
+        require(udp.contains("直连 UDP") && udp.contains("套接字") && udp.contains("42 → 43")
+            && udp.contains("无路由") && udp.contains("分别核对应用归属") && !udp.contains("热点"),
+            "1.3.1 includes all pending UDP fixes in one revision");
         System.out.println("PASS: module release notes, skipped revisions, legacy equivalence and fallback.");
     }
 

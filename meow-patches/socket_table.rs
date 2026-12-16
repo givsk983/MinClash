@@ -7,13 +7,21 @@ const MAX_TABLE_SIZE: u64 = 16 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Evidence {
     candidate: Option<u32>,
+    inode: Option<u64>,
+    shared: bool,
     port_uid: Option<u32>,
     conflict: bool,
 }
 
 impl Evidence {
     pub(super) fn verified(self) -> Option<Owner> {
-        (!self.conflict).then_some(self.candidate).flatten().map(|uid| Owner { uid })
+        if self.conflict {
+            return None;
+        }
+        Some(Owner {
+            uid: self.candidate?,
+            inode: if self.shared { None } else { self.inode },
+        })
     }
 
     fn consider(&mut self, network: Network, src: SocketAddr, dst: SocketAddr, row: SocketRow) {
@@ -35,10 +43,13 @@ impl Evidence {
             && row.dst.port() == 0;
         if exact || unconnected {
             self.conflict |= row.inode == 0 || self.candidate.replace(row.uid).is_some_and(|uid| uid != row.uid);
+            // SO_REUSEPORT can leave the UID certain but the sender ambiguous.
+            self.shared |= self.inode.replace(row.inode).is_some_and(|old| old != row.inode);
         }
     }
 }
 
+#[derive(Clone, Copy)]
 struct SocketRow {
     src: SocketAddr,
     dst: SocketAddr,
@@ -95,6 +106,36 @@ pub(super) fn scan_table(
     dst: SocketAddr,
     evidence: &mut Evidence,
 ) -> io::Result<()> {
+    visit_table(file, |row| evidence.consider(network, src, dst, row))
+}
+
+// All endpoints were already queued before opening either table. Parse each
+// row once, but keep the full same-port conflict check for each endpoint.
+pub(super) fn udp_owners(
+    v4: impl Read,
+    v6: impl Read,
+    endpoints: &[(SocketAddr, SocketAddr)],
+) -> io::Result<Vec<Option<Owner>>> {
+    let mut evidence: Vec<_> = endpoints.iter().map(|_| Evidence::default()).collect();
+    let mut visit = |row: SocketRow| {
+        for (&(src, dst), owner) in endpoints.iter().zip(&mut evidence) {
+            if src.port() == row.src.port() {
+                owner.consider(Network::Udp, src, dst, row);
+            }
+        }
+    };
+    visit_table(v4, &mut visit)?;
+    visit_table(v6, visit)?;
+    Ok(endpoints.iter().zip(evidence).map(|(&(src, dst), owner)| {
+        if src.ip().is_unspecified() || dst.ip().is_unspecified() || src.port() == 0 || dst.port() == 0 {
+            None
+        } else {
+            owner.verified()
+        }
+    }).collect())
+}
+
+fn visit_table(file: impl Read, mut visit: impl FnMut(SocketRow)) -> io::Result<()> {
     let mut table = BufReader::new(file.take(MAX_TABLE_SIZE + 1));
     let mut line = String::new();
     let mut bytes = table.read_line(&mut line)? as u64;
@@ -117,6 +158,6 @@ pub(super) fn scan_table(
             return Err(io::Error::other("incomplete socket table"));
         }
         let row = SocketRow::parse(&line).ok_or_else(|| io::Error::other("invalid socket table row"))?;
-        evidence.consider(network, src, dst, row);
+        visit(row);
     }
 }

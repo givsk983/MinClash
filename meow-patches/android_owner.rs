@@ -18,6 +18,7 @@ use socket_table::{Evidence, scan_table};
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct Owner {
     pub uid: u32,
+    pub inode: Option<u64>,
 }
 
 pub(super) async fn lookup(network: Network, src: SocketAddr, dst: SocketAddr) -> Option<Owner> {
@@ -27,12 +28,26 @@ pub(super) async fn lookup(network: Network, src: SocketAddr, dst: SocketAddr) -
         .flatten()
 }
 
-pub(super) fn apply(metadata: &mut Metadata, owner: Option<Owner>) -> bool {
+pub(super) async fn lookup_udp(mut endpoints: Vec<(SocketAddr, SocketAddr)>) -> Vec<Option<Owner>> {
+    tokio::task::spawn_blocking(move || {
+        for (src, dst) in &mut endpoints {
+            *src = canonical(*src);
+            *dst = canonical(*dst);
+        }
+        socket_table::udp_owners(File::open("/proc/net/udp")?, File::open("/proc/net/udp6")?, &endpoints)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default()
+}
+
+pub(super) fn apply(metadata: &mut Metadata, uid: Option<u32>) -> bool {
     let apps = &meow_common::minclash_protection::policy().apps;
-    if let Some(owner) = owner {
-        metadata.uid = Some(owner.uid);
-        metadata.minclash_protected = apps.contains_key(&owner.uid);
-        if let Some(package) = package_name(owner.uid) {
+    if let Some(uid) = uid {
+        metadata.uid = Some(uid);
+        metadata.minclash_protected = apps.contains_key(&uid);
+        if let Some(package) = package_name(uid) {
             metadata.process = package.into();
         }
         true

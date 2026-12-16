@@ -484,6 +484,7 @@ EOF
         check_proxy || { cat "$log" peer-proxy.log; exit 1; }
     done
     ./tun_probe uid-reuse "$app_uid" || { cat "$log"; exit 1; }
+    echo 'PASS: same-UID UDP rebind, stable active ports, interleaved allow/deny flows on IPv4 and IPv6'
     if [ "$mode" = warm ]; then
         previous_core=$(cat "$trial_data/core.pid")
         supervisor=$(cat "$trial_data/daemon.pid")
@@ -536,7 +537,14 @@ if [ -n "$control" ]; then
 fi
 ip -6 route add unreachable 2001:db8:ffff::77/128
 ./tun_probe v6-unavailable
+if [ "${revision:-0}" -ge 43 ]; then ./tun_probe udp6-unavailable; fi
 ip -6 route del unreachable 2001:db8:ffff::77/128
+if [ "${revision:-0}" -ge 43 ]; then
+    ip -4 route add unreachable 192.0.2.77/32
+    ./tun_probe udp4-unavailable
+    ip -4 route del unreachable 192.0.2.77/32
+    echo 'PASS: connected direct UDP reports explicit IPv4 and IPv6 route failures'
+fi
 ./tun_probe restored
 if [ -n "$control" ]; then
     ip -4 route add unreachable default metric 1

@@ -13,7 +13,9 @@
 | 策略规则变更唤醒、进程退出、IPv6 接管撤销和恢复、直连与代理、DNS | android_module_trial.py、rust-root-tun-check.sh | ARM64 手机独立网络和挂载命名空间 |
 | 纯 IPv4 Wi-Fi 缺少 IPv6 默认规则、蜂窝待机、同网卡 IPv6 恢复与双向切换 | boot-uplink-check.sh、minclash_uplink_linux_test.go、minclash_default_android_test.go | 模拟 Android 路由与策略规则 |
 | Rust 双栈切换、IPv6 清理失败、IPv4 保持可用、TUN 接口失效 | rust-handoff-check.sh | 真实守护循环与模拟 ip 命令 |
-| UDP 已排队同流包合并、端点切换、查询失败、队列清空后重新归属 | udp_burst.rs、socket_table.rs | Rust 主机单元测试 |
+| UDP 已排队同流及交错包合并、端点切换、双表冲突、查询失败、队列清空后重新归属 | udp_burst.rs、socket_table.rs | Rust 主机单元测试 |
+| UDP 同 UID 重绑、原套接字出口稳定、不同 UID 交错放行与拒绝 | tun_probe.rs、rust-root-tun-check.sh | ARM64 手机独立网络和挂载命名空间 |
+| 切换出口后复用原 UDP 套接字、双栈直连 UDP 明确无路由时快速返回错误 | tun_probe.rs、rust-root-tun-check.sh | ARM64 手机独立网络和挂载命名空间 |
 | 概览摘要与旧接口结果一致、同包名跨用户隔离、共享 UID、计数缺失 | LatencyOverviewCheck.java、LiveConnectionsCheck.java、ModuleStatusCheck.java | JVM |
 | 单次读取订阅目录、本地配置排序、旧配置兼容、私人节点状态 | ProfileIndexCheck.java | JVM 元数据快照 |
 | 上游锚点缺失或重复、补丁冲突、覆盖文件重名 | test_meow_patches.py | Python 临时源码树 |
@@ -34,6 +36,14 @@
 | 保活开关持久化、延后应用、旧模块能力门控与不支持时退让 | tcp-keepalive-check.sh、TcpKeepAliveCheck.java | BusyBox 模型与 JVM 状态检查 |
 
 模拟测试覆盖不同能力和失败情形，不代表对应 Android 版本或厂商已经通过真机验证。
+
+## Rust 模块 1.3.1 本地 UDP 回归（2026-12-16）
+
+同一台 ARM64 手机运行 `android_module_trial.py warm-no-go`，在独立网络和挂载命名空间创建两个双栈出口。以下为单次观测，不能换算成公网延迟或实际游戏表现。
+
+- 明确拒绝 IPv6 目标路由时，早期测试包的已连接 UDP 套接字等到探针约 318 毫秒超时。合并包在 1.08 毫秒收到拒绝错误。另测 IPv4、IPv6 不可达，分别在 1.23、0.75 毫秒返回错误。测试要求收到明确拒绝，不以超时作为通过条件。
+- 默认出口从 A 切换到 B 后，原有 IPv4、IPv6 UDP 套接字首次发送都收到 B 的回复。已有 TCP 连接在仍可用的 A 上保持收发。IPv6 暂时撤销时 IPv4 代理可用，恢复后双栈直连、SOCKS5 及 DNS 均通过。
+- 同一 UID 保持套接字时出口端口稳定，关闭并重绑后建立新会话。两个 UID 交错各发 16 个数据包，放行端有序收到全部回包，拒绝端没有回包。
 
 ## Rust 模块 1.2.9 网络恢复对照（2026-12-13）
 

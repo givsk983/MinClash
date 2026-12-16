@@ -13,6 +13,16 @@ use android_udp::Burst;
 use std::collections::VecDeque;
 use udp::UdpPkt;
 
+#[test]
+fn only_a_confirmed_new_socket_replaces_the_relay() {
+    let mut previous = None;
+    assert!(!android_udp::replaced(&mut previous, None));
+    assert!(!android_udp::replaced(&mut previous, Some(101)));
+    assert!(!android_udp::replaced(&mut previous, Some(101)));
+    assert!(!android_udp::replaced(&mut previous, None));
+    assert!(android_udp::replaced(&mut previous, Some(102)));
+}
+
 fn packet(seq: u8, src: u16, dst: u16) -> UdpPkt {
     (vec![seq], ([10, 0, 0, 1], src).into(), ([192, 0, 2, 1], dst).into())
 }
@@ -22,11 +32,16 @@ fn receive(input: &mut VecDeque<UdpPkt>, burst: &mut Burst, lookups: &mut u32) -
     if let Some((packet, owner)) = burst.pop() {
         return Some((packet.0[0], owner));
     }
-    let packet = burst.take_next_flow().or_else(|| input.pop_front())?;
-    burst.drain_ready(packet.1, packet.2, || input.pop_front());
+    let packet = input.pop_front()?;
+    let endpoints = burst.drain_ready(packet.1, packet.2, || input.pop_front());
     *lookups += 1;
-    let owner = (*lookups != 2).then_some(Owner { uid: *lookups });
-    burst.checked(owner);
+    let owner = if endpoints.is_empty() {
+        burst.checked((*lookups != 2).then_some(Owner { uid: *lookups }))
+    } else {
+        burst.checked_batch(endpoints.iter().enumerate().map(|(slot, _)| {
+            (slot != 1).then_some(Owner { uid: slot as u32 + 1 })
+        }).collect())
+    };
     Some((packet.0[0], owner))
 }
 
@@ -57,10 +72,30 @@ fn interleaved_flows_keep_order_and_do_not_borrow_ownership() {
         packet(0, 1234, 443), packet(1, 1234, 443),
         packet(2, 1234, 53), packet(3, 9000, 53), packet(4, 1234, 443),
     ]);
-    for (seq, uid) in [Some(1), Some(1), None, Some(3), Some(4)].into_iter().enumerate() {
+    for (seq, uid) in [Some(1), Some(1), None, Some(3), Some(1)].into_iter().enumerate() {
         assert_eq!(receive(&mut input, &mut burst, &mut lookups), Some((seq as u8, uid.map(|uid| Owner { uid }))));
     }
-    assert_eq!(lookups, 4);
+    assert_eq!(lookups, 1);
+}
+
+#[test]
+fn interleaved_batches_are_bounded_and_lookup_failure_clears_every_slot() {
+    let mut burst = Burst::default();
+    let mut input: VecDeque<_> = (0..64).map(|i| packet(i, 1000 + u16::from(i), 443)).collect();
+    for start in [0, 32] {
+        let first = input.pop_front().unwrap();
+        let endpoints = burst.drain_ready(first.1, first.2, || input.pop_front());
+        assert_eq!(endpoints.len(), 32);
+        let valid = start == 0;
+        let owners = if valid { vec![Some(Owner { uid: 7 }); 32] } else { Vec::new() };
+        assert_eq!(burst.checked_batch(owners).is_some(), valid);
+        for i in 1..32 {
+            let (packet, owner) = burst.pop().unwrap();
+            assert_eq!(packet.0[0], start + i);
+            assert_eq!(owner.is_some(), valid);
+        }
+        assert!(burst.pop().is_none());
+    }
 }
 
 #[test]

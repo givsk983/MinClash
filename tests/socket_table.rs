@@ -2,7 +2,7 @@
 #[derive(Clone, Copy, PartialEq)]
 enum Network { Tcp, Udp }
 #[derive(Debug, PartialEq)]
-struct Owner { uid: u32 }
+struct Owner { uid: u32, inode: Option<u64> }
 
 #[path = "../meow-patches/socket_table.rs"]
 mod socket_table;
@@ -40,8 +40,45 @@ fn udp_wildcards_respect_address_family() {
     let v6 = row(ANY6, &format!("{ANY6}:0000"), 42, 2);
     assert_eq!(lookup(Network::Udp, true, &[v4]).unwrap(), None);
     for family in [false, true] {
-        assert_eq!(lookup(Network::Udp, family, std::slice::from_ref(&v6)).unwrap(), Some(Owner { uid: 42 }));
+        assert_eq!(lookup(Network::Udp, family, std::slice::from_ref(&v6)).unwrap(), Some(Owner { uid: 42, inode: Some(2) }));
     }
+}
+
+#[test]
+fn udp_socket_replacement_is_distinct_from_shared_uid() {
+    let old = row(ANY4, "00000000:0000", 42, 101);
+    let new = row(ANY4, "00000000:0000", 42, 102);
+    let owner = |tables: &[String]| lookup(Network::Udp, false, tables).unwrap().unwrap();
+    assert_eq!(owner(std::slice::from_ref(&old)).inode, Some(101));
+    assert_eq!(owner(std::slice::from_ref(&new)).inode, Some(102));
+    assert_eq!(owner(&[old, new.clone(), new]), Owner { uid: 42, inode: None });
+}
+
+#[test]
+#[cfg(target_endian="little")]
+fn mixed_batch_verifies_each_endpoint_across_both_tables() {
+    let header = "sl local_address rem_address\n";
+    let v4 = format!("{header}{}{}",
+        row("0100007F", "0200007F:01BB", 42, 101),
+        row(ANY4, "00000000:0000", 71, 202).replace(":1234", ":1235"));
+    let endpoints = [
+        ("127.0.0.1:4660", "127.0.0.2:443"),
+        ("127.0.0.1:4660", "127.0.0.2:80"),
+        ("127.0.0.1:4661", "127.0.0.3:443"),
+        ("[::1]:4661", "[::2]:443"),
+        ("0.0.0.0:4661", "127.0.0.2:443"),
+    ].map(|(src, dst)| (src.parse().unwrap(), dst.parse().unwrap()));
+    let read = |v6: &str| socket_table::udp_owners(v4.as_bytes(), v6.as_bytes(), &endpoints);
+    let single = read(header).unwrap();
+    assert_eq!(single[0], Some(Owner { uid: 42, inode: Some(101) }));
+    assert_eq!(single[1], None);
+    assert_eq!(single[2], Some(Owner { uid: 71, inode: Some(202) }));
+    assert_eq!(single[3..], [None, None]);
+    let clash = format!("{header}{}", row(ANY6, &format!("{ANY6}:0000"), 99, 303));
+    let mixed = read(&clash).unwrap();
+    assert_eq!(mixed[..2], [None, None]);
+    assert_eq!(mixed[2..], single[2..]);
+    assert!(read(&format!("{header}broken\n")).is_err());
 }
 
 #[test]
@@ -56,7 +93,7 @@ fn ambiguous_or_dead_sockets_do_not_establish_ownership() {
 #[cfg(target_endian="little")]
 fn mapped_tcp_requires_exact_peer() {
     let local = "0000000000000000FFFF00000100007F";
-    for (port, expected) in [("01BB", Some(Owner { uid: 42 })), ("0050", None)] {
+    for (port, expected) in [("01BB", Some(Owner { uid: 42, inode: Some(1) })), ("0050", None)] {
         let remote = format!("0000000000000000FFFF00000200007F:{port}");
         assert_eq!(lookup(Network::Tcp, false, &[row(local, &remote, 42, 1)]).unwrap(), expected);
     }
@@ -123,7 +160,9 @@ fn live_loopback_socket_owners() -> std::io::Result<()> {
                 let file = File::open(format!("/proc/net/{table}{suffix}"))?;
                 scan_table(file, network, src, dst, &mut evidence)?;
             }
-            assert_eq!(evidence.verified(), Some(Owner { uid }), "{table} {src}");
+            let owner = evidence.verified().expect("live socket");
+            assert_eq!(owner.uid, uid, "{table} {src}");
+            assert!(owner.inode.is_some(), "{table} {src}");
         }
     }
     Ok(())
