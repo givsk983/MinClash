@@ -224,6 +224,7 @@ async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: Soc
 }''')
     apply_udp(tun, replace)
     apply_udp_feedback(tun, plan, overlay)
+    apply_udp_uplink(tun, replace)
     apply_protection(plan, overlay, replace, tunnel)
 
     device = plan.section(tun + "mod.rs", "        // Try up to 5 device names", "        let tun_create_ms = t0.elapsed()")
@@ -314,10 +315,14 @@ mod android_feedback;''')
     replace(udp, "            FlowSpec {\n                rx,", '''            FlowSpec {
                 #[cfg(target_os = "android")]
                 feedback: feedback.clone(),
+                #[cfg(target_os = "android")]
+                direct: Arc::clone(&uplink.direct),
                 rx,''')
     replace(udp, "    let FlowSpec {", '''    let FlowSpec {
         #[cfg(target_os = "android")]
-        feedback,''')
+        feedback,
+        #[cfg(target_os = "android")]
+        direct,''')
     for spaces, exit_flow in ((16, "break 'flow"), (28, "break")):
         pad = " " * (spaces + 4)
         anchor = pad + exit_flow + ' Err(format!("upstream write {dst_addr}: {e}"));'
@@ -330,7 +335,95 @@ if uid.is_some() && conn.minclash_raw_udp() {
     if fixtures.count("run_udp(\n") != 5 or fixtures.count("FlowSpec {\n") != 2:
         raise RuntimeError("Unexpected TUN UDP test fixtures")
     replace(udp, fixtures, fixtures.replace("run_udp(\n", 'run_udp(\n            #[cfg(target_os = "android")] std::sync::Weak::new(),\n')
-            .replace("FlowSpec {\n", 'FlowSpec {\n            #[cfg(target_os = "android")] feedback: std::sync::Weak::new(),\n'))
+            .replace("FlowSpec {\n", 'FlowSpec {\n            #[cfg(target_os = "android")] feedback: std::sync::Weak::new(),\n            #[cfg(target_os = "android")] direct: Default::default(),\n'))
+
+
+def apply_udp_uplink(tun, replace):
+    udp = tun + "udp.rs"
+    # Android's mips stack receives from lwIP. Only change the UDP ingress
+    # channel, not TCP, replies, the device queue or the batching window.
+    replace("crates/meow-lwip/rust/core.rs",
+            "        let (udp_in_tx, udp_in_rx) = tokio::sync::mpsc::channel(udp_buffer_size);",
+            '''        let ingress = if cfg!(target_os = "android") { udp_buffer_size.max(128) } else { udp_buffer_size };
+        let (udp_in_tx, udp_in_rx) = tokio::sync::mpsc::channel(ingress);''')
+    replace(udp, "struct FlowSpec {", '''struct FlowSpec {
+    #[cfg(target_os = "android")]
+    direct: Arc<std::sync::atomic::AtomicBool>,''')
+    replace(udp, "        let (tx, rx) = mpsc::channel(FLOW_QUEUE);", '''        #[cfg(target_os = "android")]
+        let uplink = super::android_udp::Uplink::default();
+        #[cfg(target_os = "android")]
+        let (tx, rx) = mpsc::channel(FLOW_QUEUE + super::android_udp::EXTRA);
+        #[cfg(not(target_os = "android"))]
+        let (tx, rx) = mpsc::channel(FLOW_QUEUE);''')
+    replace(udp, "    drop(_route);", '''    drop(_route);
+    #[cfg(target_os = "android")]
+    direct.store(conn.minclash_raw_udp(), Ordering::Relaxed);''')
+    replace(udp, "        let data = match flows.get(&key) {", "        let data = match current_entry {")
+    replace(udp, "                match entry.tx.try_send(data) {", '''                #[cfg(target_os = "android")]
+                if !entry.uplink.admit(entry.tx.capacity(), data.len()) && !entry.tx.is_closed() {
+                    continue;
+                }
+                match entry.tx.try_send(data) {''')
+
+    # Try a single non-blocking write on the established socket. Only WouldBlock
+    # or an unsupported transport falls back to the cancellable async write.
+    for path, anchor, body in (
+        ("meow-common/src/conn.rs", "pub trait ProxyPacketConn: Send + Sync {",
+         "        let _ = (buf, addr);\n        None"),
+        ("meow-proxy/src/direct.rs", "impl ProxyPacketConn for DirectPacketConn {",
+         '''        let result = match self.bound {
+            Some(_) => self.socket.try_send(buf),
+            None => self.socket.try_send_to(buf, meow_common::canonical_socket_addr(*addr)),
+        };
+        match result {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+            other => Some(other.map_err(MeowError::Io)),
+        }'''),
+        ("meow-tunnel/src/udp.rs", "impl ProxyPacketConn for CountedPacketConn {",
+         '''        let result = self.conn.minclash_try_write(buf, addr)?;
+        if let Ok(n) = &result {
+            self.stats.record_upload(&self.counters, *n as Int);
+        }
+        Some(result)'''),
+    ):
+        result = "Result" if path.startswith("meow-common") else "meow_common::Result"
+        replace("crates/" + path, anchor, anchor + f'''
+    #[cfg(target_os = "android")]
+    fn minclash_try_write(&self, buf: &[u8], addr: &SocketAddr) -> Option<{result}<usize>> {{
+{body}
+    }}
+''')
+    replace(udp, "                        let write_result = tokio::select! {", '''                        #[cfg(target_os = "android")]
+                        let (data, immediate) = {
+                            // Amortize timer and select setup over a short run of
+                            // successful, immediately writable raw datagrams.
+                            // Never prefetch a second packet during a blocked write.
+                            let mut current = data;
+                            let mut remaining = 7;
+                            loop {
+                                if flush.is_flushed() { break 'flow Ok(()); }
+                                let result = conn.minclash_try_write(&current, &dst_addr);
+                                if !matches!(&result, Some(Ok(n)) if *n == current.len()) {
+                                    if remaining < 7 {
+                                        idle.as_mut().reset(next_deadline(udp_timeout));
+                                    }
+                                    break (current, result);
+                                }
+                                if remaining == 0 || !up_rx.is_empty() || up_rx.is_closed() || rx.is_closed() {
+                                    break (current, result);
+                                }
+                                let Ok(next) = rx.try_recv() else { break (current, result); };
+                                current = next;
+                                remaining -= 1;
+                            }
+                        };
+                        #[cfg(not(target_os = "android"))]
+                        let immediate = None;
+                        let write_result = if let Some(result) = immediate {
+                            result
+                        } else { tokio::select! {''')
+    replace(udp, "                        };\n                        match write_result {",
+            "                        }};\n                        match write_result {")
 
 
 def apply_udp(tun, replace):
@@ -356,18 +449,20 @@ Err(e) if super::android_udp::packet_error(conn.minclash_raw_udp(), &e) => {
     let mut burst = super::android_udp::Burst::default();
     loop {
         #[cfg(target_os = "android")]
-        let mut checked = None;
-        let packet = tokio::select! {
-            packet = async {
-                #[cfg(target_os = "android")]
-                {
-                    if let Some((packet, owner)) = burst.pop() {
-                        checked = Some(owner);
-                        return Some(packet);
-                    }
-                }
-                incoming.next().await
-            } => packet,''')
+        let ready = burst.pop();
+        #[cfg(not(target_os = "android"))]
+        let ready: Option<(UdpPkt, ())> = None;
+        // Already checked datagrams need no additional JoinSet poll. The
+        // bounded burst ends before reading another socket-table snapshot.
+        let (packet, checked) = if let Some((packet, owner)) = ready {
+            (Some(packet), Some(owner))
+        } else {
+            let packet = tokio::select! {
+            packet = incoming.next() => packet,''')
+    replace(udp, "        };\n        let Some((data, src, dst)) = packet else {", '''            };
+            (packet, None)
+        };
+        let Some((data, src, dst)) = packet else {''')
     replace(udp, "type FlowKey = (SocketAddr, SocketAddr);",
             "type FlowKey = (SocketAddr, SocketAddr, Option<u32>);")
     replace(udp, '''        if is_looping_dst(dst.ip(), tun_net) {
@@ -420,24 +515,29 @@ Err(e) if super::android_udp::packet_error(conn.minclash_raw_udp(), &e) => {
         let key = (src, dst, uid);
         #[cfg(target_os = "android")]
         let inode = flow_owner.and_then(|owner| owner.inode);
+        let mut current_entry = flows.map.get_mut(&key);
         #[cfg(target_os = "android")]
-        if let Some((old, task)) = flows.map.get_mut(&key).and_then(|entry| entry.android_socket.as_mut()) {
+        if let Some((old, task)) = current_entry.as_deref_mut().and_then(|entry| entry.android_socket.as_mut()) {
             if super::android_udp::replaced(old, inode) {
                 // Stop the old relay instead of letting it drain queued writes.
                 task.abort();
                 flow_owners.remove(&task.id());
+                current_entry = None;
                 flows.remove(&key);
                 debug!("tun UDP: application socket replaced, routing fresh flow");
             }
         }''')
     replace(udp, "struct FlowEntry {", '''struct FlowEntry {
     #[cfg(target_os = "android")]
+    uplink: super::android_udp::Uplink,
+    #[cfg(target_os = "android")]
     android_socket: Option<(Option<u64>, tokio::task::AbortHandle)>,''')
     for task, binding in (("Some(task_id)", "Some((inode, task))"), ("None", "None"), ("Some(id)", "None")):
         anchor = "task_id: " + task + ","
         pad = " " * (16 if task == "Some(task_id)" else 20)
         replace(udp, anchor, anchor + '\n' + pad + '#[cfg(target_os = "android")]\n'
-                + pad + "android_socket: " + binding + ",")
+                + pad + "android_socket: " + binding + ",\n" + pad + '#[cfg(target_os = "android")]\n'
+                + pad + ("uplink," if task == "Some(task_id)" else "uplink: Default::default(),"))
     replace(udp, "    let (src, dst) = spec.key;", "    let (src, dst, _) = spec.key;")
     replace(udp, "        key: (src, dst),", "        key: (src, dst, uid),")
     replace(udp, "        in_name: in_name.into(),\n        ..Default::default()", '''        in_name: in_name.into(),

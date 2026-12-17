@@ -14,6 +14,32 @@ use std::collections::VecDeque;
 use udp::UdpPkt;
 
 #[test]
+fn upload_headroom_is_bounded_and_only_for_ready_datagrams() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use android_udp::{EXTRA, Uplink};
+
+    let mut waiting = Uplink::default();
+    assert!(waiting.admit(EXTRA + 1, 1200));
+    assert!(!waiting.admit(EXTRA, 1200), "no extra backlog during dial or on a framed relay");
+    waiting.direct.store(true, Relaxed);
+    assert!(!waiting.admit(0, 1200));
+    assert!(!waiting.admit(EXTRA, 1501));
+    let mut active: Vec<_> = (0..16).map(|_| {
+        let mut session = Uplink::default();
+        session.direct.store(true, Relaxed);
+        assert!(session.admit(EXTRA, 1500));
+        assert!(session.admit(1, 1200), "multiple packets share one grant");
+        session
+    }).collect();
+    assert!(!waiting.admit(EXTRA, 1200), "full budget drops rather than blocking unrelated traffic");
+    assert!(active[0].admit(EXTRA + 1, 1200), "drained queue returns its grant");
+    assert!(waiting.admit(EXTRA, 1200));
+    assert!(!active[0].admit(EXTRA, 1200));
+    drop(waiting);
+    assert!(active[0].admit(EXTRA, 1200), "teardown also releases the grant");
+}
+
+#[test]
 fn only_a_confirmed_new_socket_replaces_the_relay() {
     let mut previous = None;
     assert!(!android_udp::replaced(&mut previous, None));

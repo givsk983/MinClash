@@ -174,6 +174,10 @@ proxy-groups:
     type: select
     proxies: [TrialSocks, DIRECT]
 EOF
+    if [ "${MINCLASH_UDP_BENCH:-0}" = 1 ]; then
+        sed -i 's/^log-level: debug/log-level: warning/' app-profile.yaml
+        echo 'find-process-mode: always' >> app-profile.yaml
+    fi
     send_profile() {
         { wc -c < "$2" | awk '{print $1}'; cat "$2"; } | sh "$control" "$1"
     }
@@ -359,6 +363,22 @@ if [ -n "$control" ]; then
         if [ "$i" -ge 100 ]; then cat "$log"; exit 1; fi
         i=$((i+1)); sleep 0.05
     done
+fi
+if [ "${MINCLASH_UDP_BENCH:-0}" = 1 ]; then
+    ip route get 192.0.2.77 | grep -q "dev $iface "
+    ip route get 192.0.2.77 mark 0x1000000 | grep -q 'dev patha '
+    identity=$(cat "$trial_data/core.pid")
+    echo "BENCH revision=$revision"
+    udp_counters() {
+        grep -E 'minclash0:|patha:' /proc/net/dev
+        grep '^Udp:' /proc/net/snmp
+        in_peer grep '^Udp:' /proc/net/snmp
+    }
+    udp_counters
+    ../udp_bench "$peer" "${identity%% *}"
+    udp_counters
+    [ "$(cat "$trial_data/core.pid")" = "$identity" ]
+    exit 0
 fi
 uplink b 2
 nsenter -t "$peer" -n -- ./tun_probe serve >peer.log 2>&1 &

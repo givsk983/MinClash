@@ -75,6 +75,9 @@ public final class ModuleReleaseNotesCheck {
         require(udp.contains("直连 UDP") && udp.contains("套接字") && udp.contains("42 → 43")
             && udp.contains("无路由") && udp.contains("分别核对应用归属") && !udp.contains("热点"),
             "1.3.1 includes all pending UDP fixes in one revision");
+        String uplink = notes.message(new BundledModule.Info("1.3.2", 54, 44, true), status("1.3.1", 43));
+        require(uplink.contains("高速 UDP 上行") && uplink.contains("43 → 44") && !uplink.contains("分别核对应用归属"),
+            "upload changes have an independent module revision");
         System.out.println("PASS: module release notes, skipped revisions, legacy equivalence and fallback.");
     }
 

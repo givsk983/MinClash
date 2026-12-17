@@ -8,6 +8,51 @@ use std::net::SocketAddr;
 
 const LIMIT: usize = 32;
 
+// Only a dialled raw socket may borrow extra upload slots. Keep the original
+// queue limit for routing, framed transports and large reassembled datagrams.
+// A process-wide permit bounds extra queued payload across busy sessions.
+pub(super) const EXTRA: usize = 64;
+const MAX_BURSTS: usize = 16;
+static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[derive(Default)]
+pub(super) struct Uplink {
+    pub direct: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    borrowed: bool,
+}
+
+impl Uplink {
+    pub(super) fn admit(&mut self, free: usize, bytes: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if free > EXTRA {
+            self.release();
+            return true;
+        }
+        if free == 0 || bytes > 1500 || !self.direct.load(Relaxed) {
+            return false;
+        }
+        if !self.borrowed {
+            if ACTIVE.fetch_add(1, Relaxed) >= MAX_BURSTS {
+                ACTIVE.fetch_sub(1, Relaxed);
+                return false;
+            }
+            self.borrowed = true;
+        }
+        true
+    }
+
+    fn release(&mut self) {
+        if self.borrowed {
+            ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            self.borrowed = false;
+        }
+    }
+}
+
+impl Drop for Uplink {
+    fn drop(&mut self) { self.release(); }
+}
+
 // The app may close and rebind the same port to retry a failed session.
 // Silence, a shared port or missing evidence alone cannot prove a rebind.
 pub(super) fn replaced(previous: &mut Option<u64>, current: Option<u64>) -> bool {

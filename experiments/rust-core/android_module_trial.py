@@ -20,6 +20,10 @@ def run(options):
         "check.sh": root / "tests/rust-root-tun-check.sh",
         "protection-check.sh": root / "tests/rust-root-tun-protection.sh",
     }
+    if options.udp_bench:
+        if options.modes != ["warm-no-go"] or options.skroot or options.soak_seconds:
+            raise ValueError("UDP benchmark requires a single isolated warm-no-go trial")
+        files["udp_bench"] = options.udp_bench
     if options.skroot:
         if options.modes != ["no-go"]:
             raise ValueError("SKRoot standalone testing requires no-go")
@@ -107,6 +111,7 @@ def run(options):
                 f'cmp {trial}/data/.trial-isolation /data/adb/minclash/.trial-isolation; '
                 'module/rust-trial.sh -t -d . -f ../app-default.yaml; '
                 f'MINCLASH_TRIAL_CONTROL={trial}/module/control.sh MINCLASH_TRIAL_DATA={trial}/data '
+                f'MINCLASH_UDP_BENCH={int(bool(options.udp_bench))} '
                 f'MINCLASH_SOAK={options.soak_seconds} exec sh ../check.sh {mode}'
             )
             if options.skroot:
@@ -134,6 +139,7 @@ if __name__ == "__main__":
     parser.add_argument("--skroot", action="store_true", help="Exercise the App installer with Android system tools only")
     parser.add_argument("--module", required=True, type=Path)
     parser.add_argument("--probe", required=True, type=Path)
+    parser.add_argument("--udp-bench", type=Path, help="Run isolated UDP benchmark instead of recovery checks")
     parser.add_argument("--dns-probe", required=True, type=Path)
     parser.add_argument("--profile", required=True, type=Path, help="App-rendered smoke profile for configuration validation")
     parser.add_argument("modes", nargs="+", choices=["warm", "early", "protection", "no-go", "protection-no-go", "early-no-go", "warm-no-go"])
