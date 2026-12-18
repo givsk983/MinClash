@@ -39,6 +39,16 @@ final class BackupArchive {
             this(state, subscriptions, preferences, createdAt, appVersion, Collections.emptyList());
         }
 
+        Data withoutRustConflicts() {
+            List<RoutingStore.State> inactive = new ArrayList<>();
+            for (RoutingStore.State profile : inactiveProfiles) inactive.add(clean(profile));
+            return new Data(clean(state), subscriptions, preferences, createdAt, appVersion, inactive);
+        }
+
+        private static RoutingStore.State clean(RoutingStore.State profile) {
+            return profile.withBypassedApps(Set.of()).withDnsSettings(profile.dnsSettings().withoutSystem());
+        }
+
         Data {
             inactiveProfiles = Collections.unmodifiableList(new ArrayList<>(inactiveProfiles));
         }

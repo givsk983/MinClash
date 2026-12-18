@@ -27,6 +27,13 @@ public final class NotificationRestoreReceiver extends BroadcastReceiver {
             && context.getSharedPreferences("standalone", Context.MODE_PRIVATE).getBoolean("boot", false)) {
             try {
                 // Only launch after explicit opt-in. Never start a manager-owned module here.
+                boolean ready = RoutingMutations.run(context, () -> {
+                    Module.Status status = Module.status();
+                    if (!status.appManaged || !status.boot || !status.enabled || status.active()) return false;
+                    RoutingMutations.recoverPending(context);
+                    return !new RoutingStore(context).reconcileDns(Module.status());
+                });
+                if (!ready) return;
                 Module.runRoot(Module.MODULE_DIR + """
                     [ "$MODDIR" = /data/adb/minclash/standalone ] || exit 0
                     [ -f "$MODDIR/.boot-on" ] && [ -s /data/adb/minclash/config.yaml ] || exit 0

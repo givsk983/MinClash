@@ -191,7 +191,6 @@ final class RoutingStore {
             recoverPending();
             if (!tunSettings().equals(expected)) throw new IOException("TUN 设置已变化，请重新打开设置。");
             State active = load();
-            checkExperimentalAccess(active);
             return apply(null, active, true, null, new TunChange(settings, reconnectAllowed, nextStart));
         });
     }
@@ -357,8 +356,8 @@ final class RoutingStore {
             State changed = state.withPrivateNodes(nodes);
             if (latest.active()) return apply(changed);
 
-            byte[] merged = render(changed);
             Module.Status status = Module.status();
+            byte[] merged = render(changed, TunSettings.DEFAULT, status);
             if (status.enabled && status.validate) Module.run(Module.Command.VALIDATE, merged);
             return saveInactive(saved, latest, changed);
         });
@@ -392,8 +391,8 @@ final class RoutingStore {
             State changed = latest.state().withSource(source, latest.state().subscription());
             if (latest.active()) return apply(changed);
 
-            byte[] merged = render(changed);
             Module.Status status = Module.status();
+            byte[] merged = render(changed, TunSettings.DEFAULT, status);
             if (status.enabled && status.validate) Module.run(Module.Command.VALIDATE, merged);
             return saveInactive(saved, latest, changed);
         });
@@ -406,8 +405,8 @@ final class RoutingStore {
             SavedProfile latest = requireSameProfile(saved, expected);
             State changed = mergeAppEdits(expected, latest.state(), edits);
             if (latest.active()) return apply(changed, recreateTun);
+            render(changed, TunSettings.DEFAULT, Module.status());
             checkExperimentalAccess(changed);
-            render(changed);
             return saveInactive(saved, latest, changed);
         });
     }
@@ -516,6 +515,10 @@ final class RoutingStore {
             byte[] installed = Module.readProfile();
             byte[] repaired = Profile.repairDns(installed);
             if (installed == repaired) return false;
+            State saved = read();
+            if (saved != null && !saved.proxyDnsTarget().isEmpty()) {
+                throw new Profile.ProxyDnsConflict("当前配置与已保存的 DNS 出口不一致。请在「DNS 查询出口」核对并重新应用。");
+            }
             apply(repaired, null, false, null, null);
             return true;
         });
@@ -777,13 +780,11 @@ final class RoutingStore {
         return RoutingMutations.run(context, () -> {
             BackupStore.requireResolved(context);
             recoverPending();
-            checkExperimentalAccess(state);
             return apply(null, state, recreateTun, null, null);
         });
     }
 
     void applyBackup(State state, List<State> inactive) throws Exception {
-        checkExperimentalAccess(state);
         apply(null, state, false, inactive, null);
     }
 
@@ -792,7 +793,44 @@ final class RoutingStore {
     }
 
     static byte[] render(State state, TunSettings tun) throws IOException {
-        return Profile.renderState(state, tun);
+        // Portable archive checks must still accept settings from another module.
+        return Profile.renderState(state, tun, Profile.DnsBackend.MIHOMO);
+    }
+
+    static byte[] render(State state, TunSettings tun, Module.Status installed) throws IOException {
+        return Profile.renderState(state, tun, installed.dnsBackend());
+    }
+
+    // Repair only an exact App-generated profile. Never overwrite edits made outside the App.
+    static boolean needsDnsMigration(State saved, TunSettings tun, Module.Status status, byte[] installed) throws IOException {
+        if (saved == null || saved.proxyDnsTarget().isEmpty()) return false;
+        if (Arrays.equals(installed, render(saved, tun, status))) return false;
+        for (Profile.DnsBackend other : Profile.DnsBackend.values()) {
+            if (other == status.dnsBackend()) continue;
+            try {
+                if (Arrays.equals(installed, Profile.renderState(saved, tun, other))) return true;
+            } catch (IOException incompatible) {
+                // A profile valid on this module need not render on every other backend.
+            }
+        }
+        throw new Profile.ProxyDnsConflict("已安装的配置与保存的 DNS 出口不一致。请在「DNS 查询出口」核对并重新应用，避免查询意外直连。");
+    }
+
+    boolean reconcileDns(Module.Status status) throws Exception {
+        if (!status.enabled || !status.profile) return false;
+        JSONObject object = readObject();
+        if (object == null) return false;
+        State saved = activeState(object);
+        if (status.runtime.rustStandalone()) RustCompatibility.checkOverrides(saved);
+        if (saved.proxyDnsTarget().isEmpty() || !needsDnsMigration(saved, tunSettings(object), status, Module.readProfile())) return false;
+        if (status.phase() != Module.Phase.STOPPED) return true;
+        apply(saved);
+        return false;
+    }
+
+    static void checkHotspot(Module.Status status) throws Exception {
+        status.checkHotspot(false);
+        if (status.protection) status.checkHotspot(protectionPolicy(status).enabled());
     }
 
     void checkExperimentalAccess(State state) throws Exception {
@@ -828,6 +866,9 @@ final class RoutingStore {
         Module.Status before = Module.status();
         if (restoringBackup && before.phase() != Module.Phase.STOPPED) throw new IOException("请先停止 TUN。");
         TunSettings newTun = tunChange == null ? null : tunChange.settings();
+        if (newTun != null && !TunSettings.stacksFor(before).contains(newTun.stack())) {
+            throw new IOException("当前模块仅支持 mips 协议栈，请重新打开 TUN 高级设置。");
+        }
         if (newTun != null && before.active() && !before.running()) {
             throw new IOException("请等待 TUN 就绪，或停止后再保存设置。");
         }
@@ -848,7 +889,8 @@ final class RoutingStore {
             throw new IOException("首次切换到其他协议栈时，请选择「保存并重连」，以便立即验证。");
         }
         TunSettings effectiveTun = newTun == null ? oldTun : newTun;
-        byte[] merged = state == null ? generated : render(state, effectiveTun);
+        byte[] merged = state == null ? generated : render(state, effectiveTun, before);
+        if (state != null) checkExperimentalAccess(state);
         State saved = object == null ? null : activeState(object);
         State current = saved;
         if (state != null && current == null && previous != null) {
@@ -1036,7 +1078,7 @@ final class RoutingStore {
             && saved.privateNodes().equals(changed.privateNodes()) && saved.privateNodesEnabled() == changed.privateNodesEnabled()
             && Objects.equals(saved.subscription(), changed.subscription()) && Objects.equals(saved.localId(), changed.localId())
             && Arrays.equals(saved.source(), changed.source())
-            && Arrays.equals(installed, render(saved, tun));
+            && Arrays.equals(installed, render(saved, tun, status));
     }
 
     interface LiveChange {

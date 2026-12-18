@@ -16,6 +16,15 @@ public final class SettingsSearchCheck {
         require(notification("不存在") == null, "no results");
         require(new SettingsSearch("Tun  mtu").match("tun-settings", "连接", "TUN 高级设置",
             "调整协议栈和 MTU", "").isEmpty(), "case-insensitive multiple words");
+        String fixed = "协议栈固定为 mips，可调整 MTU";
+        require(new SettingsSearch("mips").match("tun-settings", "连接", "TUN 高级设置", fixed, "").isEmpty(),
+            "mips is searchable on Rust");
+        for (String stack : new String[] {"mixed", "system", "gVisor"}) {
+            require(new SettingsSearch(stack).match("tun-settings", "连接", "TUN 高级设置", fixed, "") == null,
+                "do not advertise unavailable stacks through hints");
+            require(new SettingsSearch(stack).match("tun-settings", "连接", "TUN 高级设置",
+                "MTU 与协议栈 · mips / mixed / system / gvisor", "").isEmpty(), "compatible module keeps stack search");
+        }
         require(new SettingsSearch("fake_ip").match("dns-settings", "DNS 与规则集", "DNS 高级设置",
             "解析器", "").contains("Fake-IP"), "DNS aliases");
         require(new SettingsSearch("dns查询").match("proxy-dns", "DNS 与规则集", "DNS 查询出口",

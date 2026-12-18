@@ -14,7 +14,8 @@ import java.util.TreeSet;
 record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int generation, boolean adding,
                            Comparison comparison, RoutingStore.State rules, Map<String, String> protectionAliases,
                            List<String> missingTargets, List<String> proxyDnsTargets, String summary) {
-    private record Comparison(Set<String> groups, Set<String> added, Set<String> removed, List<String> lost) {}
+    private record Comparison(Set<String> groups, Set<String> added, Set<String> removed, List<String> lost,
+                              Profile.DnsBackend backend, String notice) {}
 
     static SubscriptionPreview compare(SubscriptionCatalog.Entry entry, byte[] source, int generation, boolean adding,
                                        RoutingStore.State current, List<Controller.Group> selections) throws IOException {
@@ -23,8 +24,16 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
 
     static SubscriptionPreview compare(SubscriptionCatalog.Entry entry, byte[] source, int generation, boolean adding,
                                        RoutingStore.State baseline, RoutingStore.State rules, List<Controller.Group> selections) throws IOException {
+        return compare(entry, source, generation, adding, baseline, rules, selections, Profile.DnsBackend.MIHOMO);
+    }
+
+    static SubscriptionPreview compare(SubscriptionCatalog.Entry entry, byte[] source, int generation, boolean adding,
+                                       RoutingStore.State baseline, RoutingStore.State rules, List<Controller.Group> selections,
+                                       Profile.DnsBackend backend) throws IOException {
         RoutingStore.State next = forCandidate(entry, source, rules);
-        Profile.PreviewLayout candidate = Profile.previewLayout(next.sourceWithPrivateNodes());
+        byte[] effective = next.sourceWithPrivateNodes();
+        String notice = backend == Profile.DnsBackend.RUST ? Profile.rustNotice(effective) : "";
+        Profile.PreviewLayout candidate = Profile.previewLayout(effective);
         Set<String> before = baseline == null ? Collections.emptySet() : Profile.previewLayout(baseline.sourceWithPrivateNodes()).nodes();
         Set<String> added = new TreeSet<>(candidate.nodes());
         added.removeAll(before);
@@ -46,9 +55,12 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         }
         Comparison comparison = new Comparison(Collections.unmodifiableSet(candidate.groups().keySet()),
             Collections.unmodifiableSet(added), Collections.unmodifiableSet(removed),
-            selections == null ? null : Collections.unmodifiableList(lost));
+            selections == null ? null : Collections.unmodifiableList(lost), backend, notice);
         return describe(entry, source, generation, adding, comparison, next, Map.of(), null);
     }
+
+    boolean rustOnly() { return comparison.backend() == Profile.DnsBackend.RUST; }
+    String compatibilityNotice() { return comparison.notice(); }
 
     boolean conflicts() { return !missingTargets.isEmpty(); }
 
@@ -75,7 +87,8 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         byte[] adjusted = Profile.withProtectionAlias(source, alias, target, rules.sourceWithPrivateNodes());
         Set<String> groups = new TreeSet<>(comparison.groups());
         groups.add(alias);
-        Comparison updated = new Comparison(groups, comparison.added(), comparison.removed(), comparison.lost());
+        Comparison updated = new Comparison(groups, comparison.added(), comparison.removed(), comparison.lost(),
+            comparison.backend(), comparison.notice());
         Map<String, String> aliases = new TreeMap<>(protectionAliases);
         aliases.put(alias, target);
         return describe(entry, adjusted, generation, adding, updated, rules.withSource(adjusted, entry.address()),
@@ -130,7 +143,7 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         StringBuilder summary = new StringBuilder(entry.address().isEmpty()
             ? "比较 YAML 中声明的节点。动态提供者的成员以加载后的实际列表为准。"
             : "比较订阅 YAML 中声明的节点。动态提供者的成员以加载后的实际列表为准。");
-        if (!rules.bypassedApps().isEmpty()) {
+        if (!rules.bypassedApps().isEmpty() && comparison.backend() != Profile.DnsBackend.RUST) {
             summary.append("\n绕过 TUN 的应用设置将保留；启用期间 DNS 返回真实 IP。");
         }
         append(summary, "新增节点", comparison.added());
@@ -140,7 +153,7 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
         if (comparison.lost() == null) summary.append("\n\n当前节点选择暂不可读取。");
         else append(summary, "预计无法沿用的节点选择", comparison.lost());
         List<String> dnsTargets = rules.dnsSettings().hasResolverOverrides() ? List.of()
-            : cachedDnsTargets != null ? cachedDnsTargets : Profile.availableProxyDnsTargets(source);
+            : cachedDnsTargets != null ? cachedDnsTargets : Profile.availableProxyDnsTargets(source, comparison.backend());
         return new SubscriptionPreview(entry, source, generation, adding, comparison, rules, protectionAliases,
             Collections.unmodifiableList(new ArrayList<>(missing)), dnsTargets, summary.toString());
     }

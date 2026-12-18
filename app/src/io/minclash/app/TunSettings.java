@@ -11,6 +11,11 @@ record TunSettings(String stack, int mtu) {
     static final List<String> STACKS = List.of("mips", "mixed", "system", "gvisor");
     static final TunSettings DEFAULT = new TunSettings("mips", 1500);
 
+    // Saved settings can come from a different module. Restrict new choices without breaking old backups.
+    static List<String> stacksFor(Module.Status installed) {
+        return installed.runtime.rustStandalone() ? List.of(DEFAULT.stack()) : STACKS;
+    }
+
     TunSettings {
         if (!STACKS.contains(stack)) throw new IllegalArgumentException("不支持的 TUN 协议栈。");
         if (mtu < MIN_MTU || mtu > MAX_MTU) {

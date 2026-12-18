@@ -12,34 +12,48 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import java.util.List;
 import java.util.function.Consumer;
 
 final class TunSettingsDialog {
     interface Save { void run(TunSettings settings, boolean nextStart, Consumer<Exception> complete); }
 
     static AlertDialog show(Context context, TunSettings configured, TunSettings active, boolean running,
-                            Save save) {
+                            List<String> stacks, Save save) {
         AppUi ui = new AppUi(context);
         LinearLayout form = ui.column();
         form.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(12));
         String current = active != null ? "当前生效 · " + active.summary()
             : running ? "暂时无法读取生效值" : "TUN 已停止";
-        TextView summaryView = ui.label(current + "\n已保存 · " + configured.summary(), 12, AppUi.MUTED, false);
+        boolean fixed = stacks.size() == 1;
+        String saved = fixed ? "MTU " + configured.mtu() : configured.summary();
+        TextView summaryView = ui.label(current + "\n已保存 · " + saved, 12, AppUi.MUTED, false);
         ui.tnum(summaryView);
         ui.add(form, summaryView, 0);
 
-        Spinner stack = new Spinner(context);
-        int stackId = View.generateViewId();
-        stack.setId(stackId);
-        TextView stackLabel = ui.label("协议栈", 14, AppUi.TEXT, true);
-        stackLabel.setLabelFor(stackId);
-        ui.add(form, stackLabel, 14);
-        stack.setAdapter(ui.spinner(new String[] {"mips（默认）", "mixed（试用）", "system（试用）", "gvisor（试用）"}));
-        ui.styleSpinner(stack);
-        stack.setSelection(TunSettings.STACKS.indexOf(configured.stack()));
-        ui.add(form, stack, 6);
-        ui.add(form, ui.label("TUN 运行时可试用其他协议栈。重连后会检查路由和内核报告的配置，启动失败时尝试恢复原配置。",
-            12, AppUi.MUTED, false), 6);
+        Spinner stack = fixed ? null : new Spinner(context);
+        if (stack == null) {
+            if (!stacks.contains(configured.stack())) {
+                ui.add(form, ui.label("当前模块不支持之前保存的协议栈。点击保存后将改用 " + stacks.get(0) + "。",
+                    13, AppUi.AMBER, false), 10);
+            }
+        } else {
+            stack.setId(View.generateViewId());
+            TextView stackLabel = ui.label("协议栈", 14, AppUi.TEXT, true);
+            stackLabel.setLabelFor(stack.getId());
+            ui.add(form, stackLabel, 14);
+            String[] labels = new String[stacks.size()];
+            for (int i = 0; i < labels.length; i++) {
+                String name = stacks.get(i);
+                labels[i] = name + (name.equals(TunSettings.DEFAULT.stack()) ? "（默认）" : "（试用）");
+            }
+            stack.setAdapter(ui.spinner(labels));
+            ui.styleSpinner(stack);
+            stack.setSelection(stacks.indexOf(configured.stack()));
+            ui.add(form, stack, 6);
+            ui.add(form, ui.label("TUN 运行时可试用其他协议栈。重连后会检查路由和内核报告的配置，启动失败时尝试恢复原配置。",
+                12, AppUi.MUTED, false), 6);
+        }
 
         EditText mtu = ui.input("MTU");
         mtu.setId(View.generateViewId());
@@ -86,7 +100,8 @@ final class TunSettingsDialog {
         ScrollView scroll = new ScrollView(context);
         scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(context)
-            .setCustomTitle(BottomSheetHelper.sheetHeader(context, "TUN 高级设置", "调整协议栈和 MTU"))
+            .setCustomTitle(BottomSheetHelper.sheetHeader(context, "TUN 高级设置",
+                fixed ? "协议栈固定为 " + stacks.get(0) + "，可调整 MTU" : "调整协议栈和 MTU"))
             .setView(scroll)
             .setNeutralButton("恢复默认", null).setNegativeButton("取消", null)
             .setPositiveButton(running ? "保存并重连" : "保存", null).create();
@@ -96,11 +111,11 @@ final class TunSettingsDialog {
         Button reset = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
         nextStart.setOnCheckedChangeListener((view, checked) -> {
             apply.setText(checked ? "保存" : "保存并重连");
-            timing.setText(checked ? "当前会话继续使用生效值。首次试用其他协议栈需要立即重连。"
+            timing.setText(checked ? (fixed ? "当前连接保持不变，下次启动时应用新的 MTU。" : "当前会话继续使用生效值。首次试用其他协议栈需要立即重连。")
                 : "立即应用会重连 TUN，当前连接可能中断。");
         });
         reset.setOnClickListener(view -> {
-            stack.setSelection(0);
+            if (stack != null) stack.setSelection(stacks.indexOf(TunSettings.DEFAULT.stack()));
             mtu.setText(Integer.toString(TunSettings.DEFAULT.mtu()));
             mtu.setError(null);
             feedback.setVisibility(View.GONE);
@@ -109,7 +124,7 @@ final class TunSettingsDialog {
             TunSettings selected;
             try {
                 int value = Integer.parseInt(mtu.getText().toString());
-                selected = new TunSettings(TunSettings.STACKS.get(stack.getSelectedItemPosition()), value);
+                selected = new TunSettings(stacks.get(stack == null ? 0 : stack.getSelectedItemPosition()), value);
             } catch (IllegalArgumentException error) {
                 mtu.setError("请输入 " + TunSettings.MIN_MTU + " 到 " + TunSettings.MAX_MTU + " 之间的整数。");
                 return;
@@ -123,7 +138,7 @@ final class TunSettingsDialog {
             reset.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
             dialog.setCancelable(false);
-            stack.setEnabled(false);
+            if (stack != null) stack.setEnabled(false);
             mtu.setEnabled(false);
             nextStart.setEnabled(false);
             presets.setVisibility(View.GONE);
@@ -136,7 +151,7 @@ final class TunSettingsDialog {
                 reset.setEnabled(true);
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
                 dialog.setCancelable(true);
-                stack.setEnabled(true);
+                if (stack != null) stack.setEnabled(true);
                 mtu.setEnabled(true);
                 nextStart.setEnabled(true);
                 presets.setVisibility(View.VISIBLE);

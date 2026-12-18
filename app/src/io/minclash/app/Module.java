@@ -53,7 +53,8 @@ final class Module {
     record RuntimeStatus(boolean reported, boolean core, boolean tun4, boolean tun6, boolean tun6Required, boolean controller,
                          boolean notificationRecovery, boolean notificationEnabled, String hotspotReason,
                          long hotspotSent, long hotspotReceived, boolean trafficSummary, boolean protectionDegraded,
-                         String coreSession, boolean notificationHeartbeat, boolean appTraffic, boolean compactOverview) {}
+                         String coreSession, boolean notificationHeartbeat, boolean appTraffic, boolean compactOverview,
+                         boolean rustStandalone, boolean dualCore) {}
 
     record WebRtcStatus(boolean available, boolean rules, boolean configured, boolean active,
                         boolean pending, boolean legacy, int ruleCount) {
@@ -106,7 +107,7 @@ final class Module {
             this.runtime = runtime;
             this.keepAlive = keepAlive;
             this.webRtc = webRtc;
-            this.protection = protection;
+            this.protection = protection && !appManaged;
             this.protectionArmed = protectionArmed;
         }
 
@@ -130,8 +131,32 @@ final class Module {
         boolean active() { return phase().active; }
         boolean running() { return phase() == Phase.RUNNING; }
 
+        boolean supportsBypass() { return installed() && !runtime.rustStandalone(); }
+        boolean supportsProtection() { return installed() && protection && functionalRevision() >= 9; }
+
+        Profile.DnsBackend dnsBackend() {
+            if (runtime.rustStandalone()) return Profile.DnsBackend.RUST;
+            return runtime.dualCore() ? Profile.DnsBackend.DUAL : Profile.DnsBackend.MIHOMO;
+        }
+
+        boolean protectionBlockingHotspot() {
+            return protectionArmed || runtime.protectionDegraded();
+        }
+
+        void checkHotspot(boolean configured) throws IOException {
+            if (configured || protectionBlockingHotspot()) {
+                throw new IOException("应用防泄漏或严格 DNS 与热点共享代理互斥。请先在保护设置中手动关闭保护，当前设置未更改。");
+            }
+        }
+
+        void checkProtection() throws IOException {
+            if (!supportsProtection()) throw new IOException("当前安装方式或模块不支持应用防泄漏和严格 DNS。");
+            if (hotspotEnabled) throw new IOException("请先在「连接与启动」关闭热点共享代理，再启用应用防泄漏或严格 DNS。");
+        }
+
         String hotspotSummary() {
             if (!hotspot) return "安装新版内置模块并重启后可用。";
+            if (!hotspotEnabled && protectionBlockingHotspot()) return "保护生效或待恢复，开启热点共享代理前需先手动关闭保护。";
             if (!hotspotEnabled) return "热点设备沿用当前模式、规则和节点。首次启用部分系统需重启手机。";
             if (hotspotState.equals("reboot")) return "系统网络共享加速仍在运行，请重启手机后使用共享。";
             if (!running()) return "已开启，等待 TUN 和系统网络就绪。";
@@ -280,6 +305,7 @@ final class Module {
         boolean hotspotEnabled = false;
         String hotspotState = "off";
         boolean health = false, core = false, tun4 = false, tun6 = false, tun6Required = false, controller = false;
+        boolean rustStandalone = false, dualCore = false;
         boolean trafficSummary = false, appTraffic = false, compactOverview = false, protectionDegraded = false;
         boolean notificationRecovery = false, notificationEnabled = false, notificationHeartbeat = false;
         String coreSession = "";
@@ -308,6 +334,8 @@ final class Module {
             if (line.equals("protection_degraded=1")) protectionDegraded = true;
             if (line.equals("traffic_summary=1")) trafficSummary = true;
             if (line.equals("app_traffic=1")) appTraffic = true;
+            if (line.equals("rust_standalone=1")) rustStandalone = true;
+            if (line.equals("dual_core=1")) dualCore = true;
             if (line.equals("compact_overview=1")) compactOverview = true;
             if (line.equals("hotspot=1")) hotspot = true;
             if (line.equals("hotspot_enabled=1")) hotspotEnabled = true;
@@ -355,7 +383,7 @@ final class Module {
             hotspot, hotspotEnabled, hotspotState, new RuntimeStatus(health, core, tun4, tun6, tun6Required, controller,
                 notificationRecovery, notificationEnabled, hotspotReason, hotspotSent, hotspotReceived, trafficSummary, protectionDegraded,
                 core ? coreSession : "", notificationRecovery && notificationHeartbeat, trafficSummary && appTraffic,
-                core && compactOverview),
+                core && compactOverview, rustStandalone, dualCore),
             TcpKeepAlive.parse(output), new WebRtcStatus(webRtcAvailable || webRtcRules, webRtcRules,
                 (webRtcAvailable || webRtcRules) && webRtcConfigured,
                 (webRtcAvailable || webRtcRules) && core && webRtcActive, core && webRtcPending,
@@ -371,6 +399,8 @@ final class Module {
         String script = "$MODDIR/control.sh";
         String metadata = command == Command.STATUS || command == Command.STATUS_NOTIFICATION
             ? "grep -E '^(version|revision)=' $MODDIR/module.prop 2>/dev/null; "
+                + "if [ -f $MODDIR/rust-standalone ]; then echo rust_standalone=1; "
+                + "elif [ -f $MODDIR/rust-trial.sh ] && [ -x $MODDIR/bin/mihomo ]; then echo dual_core=1; fi; "
                 + "if [ -f /data/adb/modules_update/minclash/module.prop ]; then "
                 + "sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "
                 + "/data/adb/modules_update/minclash/module.prop; fi; "
@@ -405,7 +435,24 @@ final class Module {
     }
 
     static final class ProfileFailure extends IOException {
-        ProfileFailure(String message) { super(message); }
+        final boolean starting;
+        final String code;
+
+        ProfileFailure(String message) { this(false, new ProfileDiagnostics.Reason("PROFILE", message)); }
+
+        ProfileFailure(boolean starting, ProfileDiagnostics.Reason reason) {
+            super(reason.message());
+            this.starting = starting;
+            this.code = reason.code();
+        }
+
+        String title() { return starting ? "TUN 启动前检查失败" : "配置校验失败"; }
+
+        String description(String app, String module, int sdk) {
+            return getMessage() + "\n\nMinClash " + ProfileDiagnostics.version(app)
+                + " · 当前模块 " + ProfileDiagnostics.version(module) + " · Android API " + sdk
+                + "\n反馈码  " + code;
+        }
     }
 
     static final class ProfileUnchanged extends IOException {
@@ -418,6 +465,9 @@ final class Module {
     }
 
     private static byte[] runRootBytes(String action, Command command, byte[] payload, int timeoutSeconds) throws Exception {
+        if (command == Command.START || (payload != null && profileCheck(command))) {
+            action = ProfileDiagnostics.capture(action);
+        }
         action = "if [ \"$(id -u)\" != 0 ]; then echo MINCLASH_NO_ROOT; exit 71; fi; " + action;
         Process process;
         try {
@@ -440,34 +490,51 @@ final class Module {
                 throw new IOException("读取 Root 命令结果失败。", error.getCause());
             }
             if (process.exitValue() == 0) return raw;
-            String result = new String(raw, StandardCharsets.UTF_8).trim();
-            if (result.contains("MINCLASH_NO_MODULE")) {
-                throw new IOException("请到设置页安装内置模块。SKRoot 可选择独立安装。");
-            }
-            if (result.contains("MINCLASH_NO_ROOT") || result.isEmpty()) {
-                throw new IOException("请在 Root 管理器中为 MinClash 授予 su 权限。");
-            }
-            if (command == Command.IMPORT || command == Command.VALIDATE || command == Command.REPLACE_PROFILE) {
-                switch (result.substring(result.lastIndexOf('\n') + 1)) {
-                    case "MINCLASH_PROFILE_GEODATA" ->
-                        throw new ProfileFailure("配置依赖的地理规则数据下载失败。请在可访问数据源的网络下重试。");
-                    case "MINCLASH_PROFILE_TIMEOUT" ->
-                        throw new ProfileFailure("配置校验超时。请查看日志，确认配置依赖的数据源是否可达。");
-                    case "MINCLASH_PROFILE_REJECTED" ->
-                        throw new ProfileFailure("Mihomo 无法使用这份配置。请查看本次校验的内核日志。");
-                    case "MINCLASH_PROFILE_NO_TIMEOUT" ->
-                        throw new ProfileFailure("当前系统和 Root 管理器均缺少 timeout 命令，无法安全校验配置。");
-                    case "MINCLASH_PROFILE_REPLACE_STALE", "MINCLASH_PROFILE_REPLACE_STATE" ->
-                        throw new ProfileUnchanged();
-                    case "Mihomo rejected the profile or validation timed out. Check logs." ->
-                        throw new ProfileFailure("配置校验失败或超时。请查看日志；可在设置中更新模块以使用新版校验。");
-                }
-            }
-            throw new IOException(result.length() > 1600 ? result.substring(result.length() - 1600) : result);
+            throw commandFailure(command, new String(raw, StandardCharsets.UTF_8));
         } finally {
             exchange.cancel(true);
             if (process.isAlive()) process.destroyForcibly();
         }
+    }
+
+    private static boolean profileCheck(Command command) {
+        return command == Command.IMPORT || command == Command.VALIDATE || command == Command.REPLACE_PROFILE;
+    }
+
+    static IOException commandFailure(Command command, String output) {
+        boolean diagnostic = profileCheck(command) || command == Command.START;
+        if (diagnostic) output = output.replace("\r\n", "\n");
+        int split = diagnostic ? output.indexOf(ProfileDiagnostics.SEPARATOR) : -1;
+        String result = (split < 0 ? output : output.substring(0, split)).trim();
+        String log = split < 0 ? "" : output.substring(split + ProfileDiagnostics.SEPARATOR.length());
+        if (result.contains("MINCLASH_NO_MODULE")) {
+            return new IOException("请到设置页安装内置模块。SKRoot 可选择独立安装。");
+        }
+        if (result.contains("MINCLASH_NO_ROOT") || result.isEmpty()) {
+            return new IOException("请在 Root 管理器中为 MinClash 授予 su 权限。");
+        }
+        String status = result.substring(result.lastIndexOf('\n') + 1);
+        if (command == Command.START && status.equals(ProfileDiagnostics.RUST_START)) {
+            return new ProfileFailure(true, ProfileDiagnostics.diagnose(log, true));
+        }
+        if (profileCheck(command)) {
+            switch (status) {
+                case "MINCLASH_PROFILE_GEODATA":
+                    return new ProfileFailure("配置依赖的地理规则数据下载失败。请在可访问数据源的网络下重试。");
+                case "MINCLASH_PROFILE_TIMEOUT":
+                    return new ProfileFailure("配置校验超时。请检查配置依赖的数据源是否可达。");
+                case "MINCLASH_PROFILE_REJECTED":
+                    return new ProfileFailure(false, ProfileDiagnostics.diagnose(log, false));
+                case "MINCLASH_PROFILE_NO_TIMEOUT":
+                    return new ProfileFailure("当前系统和 Root 管理器均缺少 timeout 命令，无法安全校验配置。");
+                case "MINCLASH_PROFILE_REPLACE_STALE", "MINCLASH_PROFILE_REPLACE_STATE":
+                    return new ProfileUnchanged();
+                case "Mihomo rejected the profile or validation timed out. Check logs.":
+                    return log.isEmpty() ? new ProfileFailure("配置校验失败或超时。请查看内核日志。")
+                        : new ProfileFailure(false, ProfileDiagnostics.diagnose(log, false));
+            }
+        }
+        return new IOException(result.length() > 1600 ? result.substring(result.length() - 1600) : result);
     }
 
     private static byte[] exchange(Process process, Command command, byte[] payload) throws IOException {

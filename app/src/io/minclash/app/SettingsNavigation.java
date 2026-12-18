@@ -35,6 +35,7 @@ final class SettingsNavigation {
     private final TextView empty;
     private final Map<LinearLayout, TextView> headings = new LinkedHashMap<>();
     private final Set<String> hidden = new HashSet<>();
+    private String experimentalKeywords = "";
     private SettingsSearch filter = new SettingsSearch("");
     private final LinearLayout headerRow;
     private final FrameLayout back;
@@ -194,7 +195,15 @@ final class SettingsNavigation {
         return body;
     }
 
+    void experimentalFeatures(boolean bypass, boolean protection) {
+        String next = SettingsSearch.experimentalKeywords(bypass, protection);
+        if (next.equals(experimentalKeywords)) return;
+        experimentalKeywords = next;
+        filterRows();
+    }
+
     void visible(String id, boolean visible) {
+        if (!visible && selected.equals(id)) show("");
         if (visible ? hidden.remove(id) : hidden.add(id)) filterRows();
     }
 
@@ -205,7 +214,7 @@ final class SettingsNavigation {
             Page page = entry.getValue();
             LinearLayout group = page.group();
             String hint = hidden.contains(id) ? null : filter.match(id, headings.get(group).getText().toString(),
-                page.title(), page.summary().getText().toString(), page.description());
+                page.title(), page.summary().getText().toString(), page.description() + (id.equals("experimental") ? experimentalKeywords : ""));
             boolean shown = hint != null;
             page.row().setVisibility(shown ? View.VISIBLE : View.GONE);
             page.hint().setVisibility(shown && !hint.isEmpty() ? View.VISIBLE : View.GONE);
@@ -248,7 +257,7 @@ final class SettingsNavigation {
 
     void show(String id) {
         finishTyping();
-        if (!id.isEmpty() && (!pages.containsKey(id) || pages.get(id).body() == null)) id = "";
+        if (!id.isEmpty() && (hidden.contains(id) || !pages.containsKey(id) || pages.get(id).body() == null)) id = "";
         positions.put(selected, scroll.getScrollY());
         selected = id;
         Runnable build = pageBuilders.remove(selected);

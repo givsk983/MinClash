@@ -157,7 +157,10 @@ final class Profile {
         return change;
     }
 
-    static byte[] renderState(RoutingStore.State state, TunSettings tun) throws IOException {
+    enum DnsBackend { MIHOMO, DUAL, RUST }
+
+    static byte[] renderState(RoutingStore.State state, TunSettings tun, DnsBackend backend) throws IOException {
+        if (backend == DnsBackend.RUST) RustCompatibility.checkOverrides(state);
         if ((!state.privateNodes().isEmpty() || state.privateNodesEnabled())
             && (state.subscription() == null || state.subscription().isEmpty())) {
             throw new IOException("私人节点需保存到一份订阅。");
@@ -180,7 +183,8 @@ final class Profile {
                 throw new ProxyDnsConflict("请先将「DNS 查询出口」改为跟随原配置，再保存自定义 DNS 上游或按域名解析设置。");
             }
             applyAdvancedDns(root, yaml, state.dnsSettings(), !state.bypassedApps().isEmpty());
-            if (!state.proxyDnsTarget().isEmpty()) applyProxyDns(root, yaml, state.proxyDnsTarget());
+            if (backend == DnsBackend.RUST) RustCompatibility.inspect(root);
+            if (!state.proxyDnsTarget().isEmpty()) applyProxyDns(root, yaml, state.proxyDnsTarget(), backend);
             // normalizeRoot already installed the defaults in a freshly rendered profile.
             if (!tun.equals(TunSettings.DEFAULT)) applyTunSettings(root, yaml, tun);
             StringWriter output = new StringWriter();
@@ -328,10 +332,10 @@ final class Profile {
         return true;
     }
 
-    static List<String> availableProxyDnsTargets(byte[] content) throws IOException {
+    static List<String> availableProxyDnsTargets(byte[] content, DnsBackend backend) throws IOException {
         if (content.length > MAX_BYTES) throw new TooLarge();
         MappingNode root = routingRoot(content);
-        return canUseProxyDns(field(root, "dns")) ? proxyDnsTargets(root) : List.of();
+        return canUseProxyDns(field(root, "dns")) ? proxyDnsTargets(root, backend) : List.of();
     }
 
     // Apply to the effective configuration. The subscription remains the source of truth.
@@ -339,7 +343,7 @@ final class Profile {
         if (content.length > MAX_BYTES) throw new TooLarge();
         MappingNode root = routingRoot(content);
         Yaml yaml = new Yaml();
-        applyProxyDns(root, yaml, target);
+        applyProxyDns(root, yaml, target, DnsBackend.MIHOMO);
         StringWriter output = new StringWriter();
         yaml.serialize(root, output);
         byte[] updated = output.toString().getBytes(StandardCharsets.UTF_8);
@@ -347,18 +351,25 @@ final class Profile {
         return updated;
     }
 
-    private static void applyProxyDns(MappingNode root, Yaml yaml, String target) throws IOException {
+    private static void applyProxyDns(MappingNode root, Yaml yaml, String target, DnsBackend backend) throws IOException {
         Node configured = field(root, "dns");
         if (!canUseProxyDns(configured)) throw new ProxyDnsConflict("当前配置已指定 DNS 上游或解析规则，不能开启 DNS 经代理。");
-        if (!safeProxyDnsName(target) || !proxyDnsTargets(root).contains(target)) {
+        if (!safeProxyDnsName(target) || !proxyDnsTargets(root, backend).contains(target)) {
             throw new ProxyDnsConflict("DNS 代理出口已不可用，请重新选择有效的代理节点或组。");
         }
         MappingNode dns = configured instanceof MappingNode mapping
             ? new MappingNode(Tag.MAP, new ArrayList<>(mapping.getValue()), mapping.getFlowStyle())
             : (MappingNode) yaml.represent(new LinkedHashMap<>());
-        // Mihomo decodes the fragment before looking up the adapter name.
-        String fragment = URLEncoder.encode(target, StandardCharsets.UTF_8.name()).replace("+", "%20");
-        List<String> resolver = List.of(CLOUDFLARE_DOH + "#" + fragment);
+        // Encode one value, never the whole URL. Rust treats '+' literally and '#' as TLS SNI.
+        String encoded = URLEncoder.encode(target, StandardCharsets.UTF_8.name()).replace("+", "%20");
+        String suffix = switch (backend) {
+            case RUST -> "?proxy=" + encoded;
+            case MIHOMO -> "#" + encoded;
+            // Mihomo reads both fragment fields. Rust rejects the parameter, so the dual
+            // supervisor falls back to Go instead of accepting the proxy name as SNI.
+            case DUAL -> "#" + encoded + "&h3=false";
+        };
+        List<String> resolver = List.of(CLOUDFLARE_DOH + suffix);
         setField(dns, yaml, "enable", yaml.represent(true));
         setField(dns, yaml, "prefer-h3", yaml.represent(false));
         setField(dns, yaml, "nameserver", yaml.represent(resolver));
@@ -582,24 +593,26 @@ final class Profile {
 
     static List<String> proxyDnsTargets(byte[] content) throws IOException {
         if (content.length > MAX_BYTES) throw new TooLarge();
-        return proxyDnsTargets(routingRoot(content));
+        return proxyDnsTargets(routingRoot(content), DnsBackend.MIHOMO);
     }
 
-    private static List<String> proxyDnsTargets(MappingNode root) {
+    private static List<String> proxyDnsTargets(MappingNode root, DnsBackend backend) {
         Map<String, MappingNode> groups = namedEntries(field(root, "proxy-groups"));
         Map<String, MappingNode> nodes = namedEntries(field(root, "proxies"));
         Set<String> providers = providerNames(field(root, "proxy-providers"));
         Set<String> remoteNodes = new LinkedHashSet<>();
         Set<String> rejects = new HashSet<>(List.of("REJECT", "REJECT-DROP"));
+        Set<String> skipped = new HashSet<>();
         nodes.forEach((name, node) -> {
-            if (isProxyNode(node)) remoteNodes.add(name);
+            if (backend == DnsBackend.RUST && !RustCompatibility.unsupported(node).isEmpty()) skipped.add(name);
+            else if (isProxyNode(node)) remoteNodes.add(name);
             if ("reject".equalsIgnoreCase(text(field(node, "type")))) rejects.add(name);
         });
-        boolean hasDirectNode = nodes.keySet().stream().anyMatch(name -> !remoteNodes.contains(name) && !rejects.contains(name));
+        boolean hasDirectNode = nodes.keySet().stream().anyMatch(name -> !remoteNodes.contains(name) && !rejects.contains(name) && !skipped.contains(name));
         List<String> targets = new ArrayList<>();
         groups.forEach((name, group) -> {
             if (safeProxyDnsName(name) && routesToProxy(group, groups, remoteNodes, providers)
-                && keepsProxyDnsOffDirect(group, groups, remoteNodes, rejects, providers, hasDirectNode)) {
+                && keepsProxyDnsOffDirect(group, groups, remoteNodes, rejects, providers, skipped, hasDirectNode)) {
                 targets.add(name);
             }
         });
@@ -611,7 +624,7 @@ final class Profile {
     // COMPATIBLE fallback. Offer only groups without a known path to direct DNS.
     private static boolean keepsProxyDnsOffDirect(MappingNode group, Map<String, MappingNode> groups,
                                                   Set<String> nodes, Set<String> rejects, Set<String> providers,
-                                                  boolean hasDirectNode) {
+                                                  Set<String> skipped, boolean hasDirectNode) {
         ArrayDeque<MappingNode> pending = new ArrayDeque<>();
         Set<MappingNode> visited = new HashSet<>();
         pending.add(group);
@@ -634,7 +647,9 @@ final class Profile {
             if (field(current, "proxies") instanceof SequenceNode members) {
                 for (Node member : members.getValue()) {
                     String name = text(member);
-                    if (nodes.contains(name) || rejects.contains(name)) continue;
+                    // Lenient Rust loading drops these members. They cannot make an empty
+                    // group eligible, and must not disqualify a valid mixed group either.
+                    if (nodes.contains(name) || rejects.contains(name) || skipped.contains(name)) continue;
                     MappingNode nested = groups.get(name);
                     if (nested == null) return false;
                     pending.add(nested);
@@ -645,7 +660,8 @@ final class Profile {
     }
 
     private static boolean safeProxyDnsName(String name) {
-        return safeAliasName(name) && !name.trim().isEmpty() && !name.equalsIgnoreCase("RULES") && !name.contains("=");
+        return safeAliasName(name) && name.chars().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c))
+            && name.chars().noneMatch(Character::isISOControl) && !name.equalsIgnoreCase("RULES") && !name.contains("=");
     }
 
     static List<String> protectionAliasTargets(byte[] content, String alias) throws IOException {
@@ -891,6 +907,27 @@ final class Profile {
     record PreviewGroup(Set<String> members, boolean allNodes, boolean providerNodes) {}
     record PreviewLayout(Set<String> nodes, Map<String, PreviewGroup> groups, boolean hasProviders) {}
 
+    static String rustNotice(byte[] content) throws IOException {
+        MappingNode root = routingRoot(content);
+        String warning = RustCompatibility.inspect(root);
+        if (field(root, "dns") instanceof MappingNode dns) {
+            boolean system = DNS_UPSTREAMS.stream().anyMatch(name -> usesSystem(field(dns, name)));
+            for (String key : DNS_POLICIES) {
+                if (field(dns, key) instanceof MappingNode policy) {
+                    system |= policy.getValue().stream().anyMatch(entry -> usesSystem(entry.getValueNode()));
+                }
+            }
+            if (system) warning += (warning.isEmpty() ? "" : "\n")
+                + "原配置含 system 上游。Rust 单内核会把它当作主机名，无法调用系统 DNS。请检查原配置或手动覆盖相关上游。";
+        }
+        return warning;
+    }
+
+    private static boolean usesSystem(Node node) {
+        return node instanceof SequenceNode list ? list.getValue().stream().anyMatch(item -> "system".equals(text(item).trim()))
+            : "system".equals(text(node).trim());
+    }
+
     static PreviewLayout previewLayout(byte[] content) throws IOException {
         MappingNode root = routingRoot(content);
         Set<String> nodes = namedEntries(field(root, "proxies")).keySet();
@@ -1093,7 +1130,7 @@ final class Profile {
         return ((ScalarNode) tuple.getKeyNode()).getValue();
     }
 
-    private static Node field(MappingNode mapping, String name) {
+    static Node field(MappingNode mapping, String name) {
         for (NodeTuple tuple : mapping.getValue()) {
             if (tuple.getKeyNode() instanceof ScalarNode key && key.getValue().equals(name)) return tuple.getValueNode();
         }

@@ -4,6 +4,8 @@
 
 | 场景 | 检查入口 | 方式 |
 | --- | --- | --- |
+| 已装模块能力、旧 DNS 迁移、预览及备份、绕过清理、互斥和协议提示脱敏 | RustCompatibilityCheck.java | JVM，参数为测试输出目录 |
+| App 渲染的 DNS 上游、代理名解码、SNI、独立节点解析与双内核片段 | check_dns_upstream.py、dns_upstream_compat.rs | 传入上一步的 dns-cases.tsv 和已发布的 1.3.2 源码压缩包，离线编译原解析文件 |
 | 原生热点 DNS、双栈规则、部分失败清理与冲突 | hotspot-forwarding-check.sh | 模拟内核命令 |
 | 完整双栈、缺少 NAT66 的 IPv4 兼容模式、防绕行 | hotspot-sharing-check.sh | 状态化路由与防火墙模型 |
 | 热点接口变化、规则丢失、无 IPv4 上游、能力缺失 | hotspot-sharing-check.sh | 状态化模型 |

@@ -29,12 +29,12 @@ final class DnsSettingsDialog {
         form.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(12));
     }
 
-    AlertDialog show(RoutingStore.State state, boolean strictDns, boolean running,
+    AlertDialog show(RoutingStore.State state, boolean strictDns, boolean running, boolean rust,
                      BiConsumer<DnsSettings, Consumer<Exception>> save) {
         DnsSettings configured = state.dnsSettings();
         note("设置随当前配置保存。留空或选择「跟随当前配置」可恢复 YAML 中的值。", 0);
         if (strictDns) note("域名查询保护已开启。普通 DNS 覆盖会在关闭保护后生效。", 6);
-        if (!state.bypassedApps().isEmpty()) note("已有应用绕过 TUN，当前 DNS 返回真实 IP。", 6);
+        if (!rust && !state.bypassedApps().isEmpty()) note("已有应用绕过 TUN，当前 DNS 返回真实 IP。", 6);
         if (!state.proxyDnsTarget().isEmpty()) note("使用自定义 DNS 上游或按域名解析前，请先将「DNS 查询出口」改为跟随原配置。", 6);
 
         Spinner mode = choice("DNS 模式", configured.mode().ordinal(), DnsSettings.Mode.FOLLOW.label,
@@ -46,7 +46,8 @@ final class DnsSettingsDialog {
         note("从支持的流量中识别域名，用于匹配域名分流规则。", 4);
         EditText upstreams = input("常规 DNS 上游", "https://223.5.5.5/dns-query", configured.upstreams());
         EditText nodeUpstreams = input("节点域名 DNS 上游", "tls://1.1.1.1", configured.nodeUpstreams());
-        note("每行一个地址，支持 IP、DoH、DoT、DoQ 或 system。", 4);
+        note(rust ? "每行一个地址，支持 IP、DoH、DoT、DoQ。常规、节点和按域名解析均不支持 system。"
+            : "每行一个地址，支持 IP、DoH、DoT、DoQ 或 system。", 4);
         EditText policies = input("按域名选择 DNS", "+.example.com = 192.168.1.1", DnsSettings.entryText(configured.policies()));
         EditText exceptions = input("Fake-IP 例外", "+.example.com", configured.exceptions());
         note("每行一个域名，+. 匹配域名及子域名。填写后使用这份过滤列表。", 4);
@@ -83,6 +84,7 @@ final class DnsSettingsDialog {
                 selected = DnsSettings.parse(DnsSettings.Mode.values()[mode.getSelectedItemPosition()],
                     DnsSettings.Choice.values()[ipv6.getSelectedItemPosition()], DnsSettings.Choice.values()[sniffing.getSelectedItemPosition()],
                     text(upstreams), text(nodeUpstreams), text(exceptions), text(policies), text(hosts));
+                if (rust) selected.checkRustResolvers();
             } catch (IOException invalid) {
                 feedback.setText(invalid.getMessage());
                 feedback.setVisibility(View.VISIBLE);

@@ -16,6 +16,18 @@ public final class TunSettingsCheck {
             """.getBytes(StandardCharsets.UTF_8));
         RoutingStore.State state = new RoutingStore.State(source, Map.of(), "subscription", List.of(), Set.of("com.example.game"));
         TunSettings custom = new TunSettings("mixed", 1400);
+        for (String phase : List.of("state=stopped\n", "state=running\ncore_running=1\n", "state=stopped\napp_managed=1\n")) {
+            String installed = phase + "version=1.3.2\nrevision=44\nprofile=1\nenabled=1\n";
+            var rust = Module.parseStatus(installed + "rust_standalone=1\n");
+            var compatible = Module.parseStatus(installed + "pending=1.3.2\npending_revision=44\n");
+            require(TunSettings.stacksFor(rust).equals(List.of("mips")), "Rust-only choices must not depend on TUN state");
+            require(TunSettings.stacksFor(compatible).equals(List.of("mips", "mixed", "system", "gvisor")),
+                "a pending upgrade and matching version numbers do not restrict the installed compatible module");
+            var saved = TunSettings.fromJson(new JSONObject("{\"stack\":\"mixed\",\"mtu\":1400}"));
+            require(saved.equals(custom), "opening settings must not rewrite legacy choices");
+            var repaired = new TunSettings(TunSettings.stacksFor(rust).get(0), saved.mtu());
+            require(repaired.equals(new TunSettings("mips", 1400)), "explicit save repairs stack without losing MTU");
+        }
         Map<?, ?> defaults = tun(RoutingStore.render(state));
         byte[] configured = RoutingStore.render(state, custom);
         Map<?, ?> values = tun(configured);

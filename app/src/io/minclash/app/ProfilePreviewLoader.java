@@ -73,6 +73,7 @@ final class ProfilePreviewLoader {
                 Exception cause = error.getCause() instanceof Exception known ? known : error;
                 if (!adding && !(cause instanceof DownloadRequest.Cancelled)) {
                     String reason = cause instanceof DownloadRequest.Expired ? SubscriptionUpdateStatus.downloadFailure(cause)
+                        : cause instanceof RustCompatibility.Conflict conflict ? conflict.getMessage()
                         : "无法生成配置预览，请检查订阅与当前配置";
                     SubscriptionUpdateStatus.complete(prefs, entry.address(), attempt, reason);
                 }
@@ -135,7 +136,7 @@ final class ProfilePreviewLoader {
             catch (Exception unavailable) { selections = null; }
         }
         SubscriptionPreview changes = SubscriptionPreview.compare(entry, source, RoutingStore.generation(context), adding,
-            active, rules, selections);
+            active, rules, selections, current.dnsBackend());
         RoutingStore.State copyFrom = target == null && active != null && (!active.applications().isEmpty() || !active.rules().isEmpty())
             ? active : null;
         return new BackgroundWork.ProfilePreview(changes, copyFrom, routing.missingProtectionTargets(current, changes.rules().sourceWithPrivateNodes()),

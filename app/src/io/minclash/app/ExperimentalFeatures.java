@@ -28,14 +28,21 @@ final class ExperimentalFeatures {
     }
 
     static Module.Status reconcile(Context context, Module.Status status) throws Exception {
-        return enabled(context) ? status : disable(context, status);
+        // A missing App preference (for example after reinstall) must never disarm
+        // a module policy. Only an explicit switch-off may remove protection.
+        if (enabled(context) || !status.supportsBypass()) return status;
+        return disable(context, status, false);
     }
 
     // Run with the same worker as configuration changes so a queued save cannot re-enable a feature.
     static Module.Status disable(Context context, Module.Status before) throws Exception {
+        return disable(context, before, true);
+    }
+
+    private static Module.Status disable(Context context, Module.Status before, boolean explicit) throws Exception {
         RoutingStore routing = new RoutingStore(context);
         RoutingStore.State withoutBypass = routing.withoutBypass(before);
-        boolean protection = needsProtectionOff(before);
+        boolean protection = explicit && needsProtectionOff(before);
         if (withoutBypass == null && !protection) {
             routing.clearInactiveBypass();
             saveOff(context);

@@ -40,6 +40,10 @@ final class SettingsSearch {
         return value.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "").replace('　', ' ');
     }
 
+    static String experimentalKeywords(boolean bypass, boolean protection) {
+        return (bypass ? "|绕过 TUN|游戏直连" : "") + (protection ? "|应用防泄漏保护|域名查询保护|严格 DNS" : "");
+    }
+
     private static String keywords(String id) {
         return switch (id) {
             case "module" -> "安装内置模块|模块更新内容|导出模块安装包|SKRoot 独立安装与移除";
@@ -49,14 +53,14 @@ final class SettingsSearch {
             case "appearance" -> "深色模式|浅色模式|跟随系统|主题颜色|桌面图标";
             case "protection" -> "严格 DNS|域名查询保护|保护出口";
             case "connection" -> "开机自动启动|个人热点共享代理";
-            case "tun-settings" -> "协议栈 mips / mixed / system / gVisor|MTU";
+            case "tun-settings" -> "协议栈|MTU";
             case "webrtc" -> "限制 WebRTC 连接|应用规则|直播上传|P2P";
             case "keepalive" -> "TCP 长连接|保活强度（保守、均衡、激进）";
             case "background-guide" -> "省电限制|小米自启动管理|锁屏消息延迟|冻结与后台清理|诊断报告";
             case "proxy-dns" -> "代理 DNS|跟随原配置";
             case "dns-settings" -> "Fake-IP 例外|Redir-Host|IPv6 解析 AAAA|域名嗅探|常规 DNS 上游|节点域名 DNS 上游|DoH / DoT / DoQ|过滤列表";
             case "providers" -> "更新规则集|更新节点提供者|Provider";
-            case "experimental" -> "绕过 TUN|游戏直连|应用防泄漏保护|域名查询保护|实验功能";
+            case "experimental" -> "实验功能";
             case "backup" -> "导出备份|从备份恢复|密码加密|应用分流|节点收藏|自定义分类";
             default -> "";
         };

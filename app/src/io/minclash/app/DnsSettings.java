@@ -41,6 +41,28 @@ record DnsSettings(Mode mode, Choice ipv6, Choice sniffing, List<String> upstrea
 
     boolean hasResolverOverrides() { return !upstreams.isEmpty() || !nodeUpstreams.isEmpty() || !policies.isEmpty(); }
 
+    boolean hasSystem() {
+        return upstreams.contains("system") || nodeUpstreams.contains("system")
+            || policies.stream().anyMatch(entry -> entry.target.equals("system"));
+    }
+
+    DnsSettings withoutSystem() {
+        if (!hasSystem()) return this;
+        return new DnsSettings(mode, ipv6, sniffing, upstreams.stream().filter(s -> !s.equals("system")).collect(java.util.stream.Collectors.toList()),
+            nodeUpstreams.stream().filter(s -> !s.equals("system")).collect(java.util.stream.Collectors.toList()), exceptions,
+            policies.stream().filter(e -> !e.target.equals("system")).collect(java.util.stream.Collectors.toList()), hosts);
+    }
+
+    void checkRustResolvers() throws IOException {
+        if (upstreams.contains("system")) throw systemError("常规 DNS 上游");
+        if (nodeUpstreams.contains("system")) throw systemError("节点域名 DNS 上游");
+        if (policies.stream().anyMatch(entry -> entry.target.equals("system"))) throw systemError("按域名选择 DNS");
+    }
+
+    private static IOException systemError(String label) {
+        return new RustCompatibility.Conflict("「" + label + "」含 system。Rust 单内核会把它当作主机名，请在 DNS 高级设置中删除该项或填写实际地址。");
+    }
+
     static DnsSettings parse(Mode mode, Choice ipv6, Choice sniffing, String upstreams, String nodeUpstreams,
                              String exceptions, String policies, String hosts) throws IOException {
         return new DnsSettings(mode, ipv6, sniffing,
@@ -63,7 +85,7 @@ record DnsSettings(Mode mode, Choice ipv6, Choice sniffing, List<String> upstrea
                 String server = resolver(line);
                 if (!result.contains(server)) result.add(server);
             } catch (IOException invalid) {
-                throw new IOException(label + "请填写 IP、system、DoH 或加密 DNS 地址，每行一个。", invalid);
+                throw new IOException(label + "地址无效。请按提示每行填写一个地址。", invalid);
             }
         }
         return result;

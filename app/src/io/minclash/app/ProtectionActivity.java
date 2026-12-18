@@ -200,7 +200,7 @@ public final class ProtectionActivity extends ThemedActivity {
             ui.add(content, card, 14);
             return;
         }
-        if (model.status.functionalRevision() < 9 || !model.status.protection) {
+        if (!model.status.supportsProtection()) {
             LinearLayout card = ui.card(20);
             note(card, model.status.appManaged
                 ? "SKRoot 独立模式缺少开机早期防护服务，无法启用防泄漏。需要此功能时，请改用支持开机脚本的模块管理器。"
@@ -256,6 +256,7 @@ public final class ProtectionActivity extends ThemedActivity {
         heroTextParams.setMarginStart(ui.dp(12));
         heroRow.addView(heroText, heroTextParams);
         hero.addView(heroRow);
+        if (model.status.hotspotEnabled) note(hero, "热点共享代理已开启。请先在「连接与启动」关闭共享，再启用应用防泄漏或严格 DNS。", 8);
         if (privateDnsConflict) action(hero, "打开系统私人 DNS 设置", false, false, this::openPrivateDnsSettings, 12);
         ui.add(content, hero, 14);
 
@@ -344,7 +345,7 @@ public final class ProtectionActivity extends ThemedActivity {
         ui.add(advCard, advHeader, 0);
 
         if (model.advanced) {
-            note(advCard, "可选设置，会影响手机上其他应用的域名查询；不支持与绕过 TUN 同时使用。", 8);
+            note(advCard, "可选设置，会影响手机上其他应用的域名查询。" + (model.status.supportsBypass() ? "不能与绕过 TUN 同时使用。" : ""), 8);
             toggle(advCard, "保护域名查询（严格 DNS）", model.draft.strictDns, on -> {
                 model.draft.strictDns = on;
                 if (!on) model.draft.bootstrap = false;
@@ -499,7 +500,7 @@ public final class ProtectionActivity extends ThemedActivity {
 
     private void showHelp() {
         AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle("使用说明与联网排查")
-            .setMessage("选择应用 → 选择代理 → 开启保护。添加、移除或更换出口都先暂存，最后统一保存。已选应用可以单独设置不同代理。\n\n代理不可用或 TUN 停止时，受保护应用会暂停联网。需要恢复普通联网时，点击「关闭全部保护」。页面状态核对规则，不代表代理已连通。\n\n绕过 TUN 的应用不能同时受保护；请先在应用分流中取消绕过并保存。启用保护前也需关闭热点共享代理。\n\n应用卸载重装后，请移除再重新添加。共用 UID 的应用必须使用同一代理；无法识别来源的连接也可能暂停。\n\n保护仅针对选定应用直接发起的连接，不保证覆盖分身、工作资料或系统代发请求。它不会隐藏定位、SIM 卡地区、设备或账号身份。手机开机、模块禁用或规则被其他 Root 工具改变时，保护可能尚未生效。\n\n设置仅保存在本机，不随订阅或备份迁移。高级域名查询保护不覆盖其他应用自行发起的加密 DNS。")
+            .setMessage("选择应用 → 选择代理 → 开启保护。添加、移除或更换出口都先暂存，最后统一保存。已选应用可以单独设置不同代理。\n\n代理不可用或 TUN 停止时，受保护应用会暂停联网。需要恢复普通联网时，点击「关闭全部保护」。页面状态核对规则，不代表代理已连通。\n\n" + (model.status != null && model.status.supportsBypass() ? "绕过 TUN 的应用不能同时受保护，请先在应用分流中取消绕过并保存。" : "") + "启用保护前需关闭热点共享代理。\n\n应用卸载重装后，请移除再重新添加。共用 UID 的应用必须使用同一代理；无法识别来源的连接也可能暂停。\n\n保护仅针对选定应用直接发起的连接，不保证覆盖分身、工作资料或系统代发请求。它不会隐藏定位、SIM 卡地区、设备或账号身份。手机开机、模块禁用或规则被其他 Root 工具改变时，保护可能尚未生效。\n\n设置仅保存在本机，不随订阅或备份迁移。高级域名查询保护不覆盖其他应用自行发起的加密 DNS。")
             .setNeutralButton("后台连接恢复指南", (d, w) -> startActivity(new Intent(this, MainActivity.class).putExtra("background_connection_guide", true)))
             .setPositiveButton("知道了", null).show());
         BottomSheetHelper.styleAlert(dialog);
@@ -514,7 +515,10 @@ public final class ProtectionActivity extends ThemedActivity {
     }
 
     private void confirmApply(boolean off) {
-        if (!off) try { model.draft.validate(model.targets.configured()); }
+        if (!off) try {
+            if (model.draft.enabled()) model.status.checkProtection();
+            model.draft.validate(model.targets.configured());
+        }
         catch (Exception error) { message(error.getMessage()); return; }
         AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle(off ? "关闭全部保护？" : "应用防泄漏保护？")
             .setMessage(off ? "关闭后，应用恢复按原有分流设置联网，部分连接可能直接使用本机网络。"
@@ -565,6 +569,7 @@ public final class ProtectionActivity extends ThemedActivity {
         }
         if (!off) RoutingMutations.recoverPending(context);
         Module.Status before = Module.status();
+        if (!off && attempted.enabled()) before.checkProtection();
         List<Controller.Group> selections = List.of();
         if (before.running()) {
             try { selections = Controller.groups().values(); }
@@ -609,7 +614,7 @@ public final class ProtectionActivity extends ThemedActivity {
                 List<ProtectionInventory.App> installed = m.installed;
                 String inventoryError = "";
                 RoutingStore.ProtectionTargets targets = new RoutingStore.ProtectionTargets(List.of(), List.of());
-                if (status.functionalRevision() >= 9 && status.protection) {
+                if (status.supportsProtection()) {
                     remote = new JSONObject(Module.run(Module.Command.PROTECTION_GET, null));
                     policy = ProtectionPolicy.parse(remote.getJSONObject("policy"));
                     try {

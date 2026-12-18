@@ -116,8 +116,6 @@ final class ProfilesTabView {
         protectionButton.setOnClickListener(view -> callbacks.onOpenProtection());
         ui.add(experimental, protectionButton, 12);
         ui.add(experimental, ui.label("选定应用强制代理，断线时保持阻断，优先于普通分流。", 12, AppUi.MUTED, false), 6);
-        ui.add(experimental, ui.label("绕过 TUN 独立于模式，改变绕过设置会短暂重连；不能与该应用的防泄漏保护或域名查询保护同时使用。",
-            12, AppUi.MUTED, false), 8);
         ui.add(routing, experimental, 0);
         ui.add(page, routing, 14);
 
