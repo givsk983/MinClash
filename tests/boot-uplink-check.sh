@@ -98,6 +98,29 @@ if printf '%s\n' "$mobile" | grep -q '^-6 wlan0 '; then echo 'Standby Wi-Fi sele
 default4=1016
 wifi6=0
 [ "$(uplink_snapshot)" = "$ipv4_wifi" ] || { echo 'Cellular IPv6 survived return to Wi-Fi'; exit 1; }
+(
+    # Replay the supervisor's route-change branch without touching real sockets.
+    branch=$(awk '/^                    if .*handoff_pending/ {copy=1}
+        copy {print} copy && /^                    fi$/ {exit}' "$CONTROL")
+    [ -n "$branch" ]
+    backend=rust last_uplink= handoff_pending=0 child=123 calls=0
+    SOCKET_REQUEST=mock_handoff
+    mock_handoff() {
+        [ "$1" = --wifi-handoff ] && [ "$2" = "$child" ] || exit 1
+        calls=$((calls + 1))
+    }
+    uplink=$mobile; eval "$branch"
+    [ "$calls" = 0 ]
+    uplink=$ipv4_wifi; eval "$branch"
+    [ "$calls" = 1 ] # Immediate, no cooldown
+    eval "$branch"; eval "$branch"
+    [ "$calls" = 2 ] # One bounded follow-up for pending dials
+    uplink=$mobile; eval "$branch"
+    uplink='-6 wlan0 fe80::3 wifi_v6'; eval "$branch"
+    [ "$calls" = 3 ]
+    uplink=$mobile; eval "$branch"
+    [ "$calls" = 3 ] # Cancel follow-up on return to cellular
+)
 empty_default=1
 uplink_snapshot | grep -q '^-4 wlan0 ' || { echo 'Earlier empty default rule blocked live fallback rule'; exit 1; }
 empty_default=0

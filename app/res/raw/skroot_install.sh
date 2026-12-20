@@ -5,7 +5,8 @@ export PATH=/system/bin:/system/xbin
 fail() { echo "$*" >&2; exit 1; }
 data=/data/adb/minclash
 target=$data/standalone
-[ ! -e /data/adb/modules/minclash ] && [ ! -e /data/adb/modules_update/minclash ] ||
+[ ! -e /data/adb/modules/minclash ] && [ ! -L /data/adb/modules/minclash ] &&
+    [ ! -e /data/adb/modules_update/minclash ] && [ ! -L /data/adb/modules_update/minclash ] ||
     fail '检测到管理器模块或待生效更新，不能同时使用独立模式。'
 [ ! -L "$data" ] && [ ! -L "$target" ] || fail '独立目录异常。'
 mkdir -p "$data"

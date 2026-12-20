@@ -15,6 +15,7 @@
 #ifdef __linux__
 #include <linux/rtnetlink.h>
 #include <sys/syscall.h>
+#include "wifi-handoff.h"
 #endif
 
 #define REQUEST_TIMEOUT_MS 10000
@@ -176,6 +177,8 @@ int main(int argc, char **argv) {
 #ifdef __linux__
     if (argc == 4 && strcmp(argv[1], "--wait-network") == 0)
         return wait_network(argv[2], argv[3]);
+    if (argc == 3 && strcmp(argv[1], "--wifi-handoff") == 0)
+        return wifi_handoff(argv[2]);
 #endif
     if (argc >= 2 && strcmp(argv[1], "--keepalive-check") == 0) {
         if (argc > 3) return EXIT_FAILURE;

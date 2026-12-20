@@ -398,6 +398,7 @@ run_supervisor() {
     local uplink= delay=0 healthy_since= network_wait_pid= network_woke=0
     local child startup_deadline startup_failed age was_ready mode_restored failure last_failure mode
     local current_uplink route_failed rebuild_now policy_stamp policy_applied
+    local last_uplink handoff_pending
     local backend=${2:-go} startup_fallback=0
     case "$backend" in
         rust-auto) backend=rust; startup_fallback=1 ;;
@@ -440,6 +441,8 @@ run_supervisor() {
                     "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
             fi
             child=$!
+            last_uplink=
+            handoff_pending=0
             startup_failed=0
             if save_pid core "$child"; then
                 startup_deadline=$(($(runtime_now) + 45))
@@ -455,6 +458,22 @@ run_supervisor() {
                     if [ "$was_ready" = 0 ]; then arm_network_wait 1000 "$child"
                     else arm_network_wait 3000 "$child"; fi
                     uplink=$(uplink_snapshot)
+                    if [ "$backend" = rust ] && [ "$uplink" != "$last_uplink" -o "$handoff_pending" = 1 ]; then
+                        # Recheck once on the next normal pass for dials already
+                        # in flight. Never delay the first sweep or restart TUN.
+                        handoff_pending=0
+                        case "
+$uplink" in
+                            *"
+-4 wlan"*|*"
+-6 wlan"*)
+                                [ "$uplink" = "$last_uplink" ] || handoff_pending=1
+                                "$SOCKET_REQUEST" --wifi-handoff "$child" 8>&- ||
+                                    log 'Wi-Fi handoff unavailable; retaining system socket behavior.'
+                                ;;
+                        esac
+                        last_uplink=$uplink
+                    fi
                     failure=
                     route_failed=0
                     if [ "$backend" = rust ] && ! rust_trial_allowed; then break; fi

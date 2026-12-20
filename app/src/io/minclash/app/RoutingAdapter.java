@@ -140,7 +140,7 @@ final class RoutingAdapter extends BaseAdapter {
         holder.name().setText(name);
         holder.packageName().setText(!app.installed() ? "未在应用列表中找到 · " + app.packageName()
             : denied ? "图标读取无权限 · " + app.packageName() : app.packageName());
-        holder.policy().setText(app.bypassed() ? "绕过 TUN" : app.target().isEmpty() ? "跟随规则" : app.target().equals("DIRECT") ? "直连" : app.target());
+        holder.policy().setText(app.bypassed() ? "绕过 TUN" : app.target().isEmpty() ? "跟随规则" : app.target().equals("DIRECT") ? "直连" : SubscriptionMix.targetLabel(app.target()));
         int policyColor = app.bypassed() ? AMBER : app.assigned() ? MINT : MUTED;
         int policyBg = app.bypassed() ? AMBER_SOFT : app.assigned() ? ACCENT_SOFT : SURFACE_ELEVATED;
         holder.policy().setTextColor(policyColor);

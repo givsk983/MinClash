@@ -25,7 +25,7 @@ enum LauncherIcon {
     }
 
     private ComponentName component(Context context) {
-        return new ComponentName(context.getPackageName(), context.getPackageName() + "." + alias);
+        return new ComponentName(context.getPackageName(), "io.minclash.app." + alias);
     }
 
     static LauncherIcon current(Context context) {

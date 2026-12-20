@@ -45,6 +45,12 @@ def read_module_archive(path, expected_sha256=None):
 
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
+            if "split-production" in archive.namelist():
+                from split_package import verify_outer
+                verified = verify_outer(data, digest, True)
+                return production_archive(data, verified["payload/runtime.zip"])
+            if "split-only-test" in archive.namelist() or "payload/runtime.zip" in archive.namelist():
+                raise RuntimeError("Split test packages require --split-test.")
             if "rust-only-test" in archive.namelist():
                 raise RuntimeError(f"Rust-only test modules cannot be embedded in an APK: {path}")
             rust_only = "rust-standalone" in archive.namelist()
@@ -123,10 +129,10 @@ def reset_compilation_directory(name):
     return directory
 
 
-def store_verified_apk(apk, aapt2, output=None):
+def store_verified_apk(apk, aapt2, output=None, package_name="io.minclash.app"):
     output = output or DIST
     badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk)], encoding="utf-8")
-    package = re.search(r"^package: name='io\.minclash\.app' versionCode='[0-9]+' "
+    package = re.search(rf"^package: name='{re.escape(package_name)}' versionCode='[0-9]+' "
                         r"versionName='([0-9]+\.[0-9]+\.[0-9]+)'(?: |$)", badging, re.MULTILINE)
     if not package:
         raise RuntimeError("Cannot determine the MinClash version from the signed APK.")
@@ -169,7 +175,7 @@ def build_lock(directory=None):
         yield
 
 
-def build_apk(yaml_jar, apache_license, module_archive, keystore, release, output=None):
+def build_apk(yaml_jar, apache_license, module_archive, keystore, release, output=None, lab=False):
     sdk_path = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk_path and os.name == "nt":
         sdk_path = Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk"
@@ -190,8 +196,20 @@ def build_apk(yaml_jar, apache_license, module_archive, keystore, release, outpu
     resources = BUILD / "res.zip"
     execute(sdk_tool("aapt2"), "compile", "--dir", ROOT / "app/res", "-o", resources)
     base = BUILD / "unsigned.apk"
-    execute(sdk_tool("aapt2"), "link", "-I", android_jar, "--manifest",
-            ROOT / "app/AndroidManifest.xml", "--java", generated, "-o", base, resources)
+    package_name = "io.minclash.lab" if lab else "io.minclash.app"
+    if lab and release:
+        raise ValueError("Lab builds cannot be released")
+    manifest = ROOT / "app/AndroidManifest.xml"
+    rename = []
+    if lab:
+        # Keep Java class names (including alias targets) independent of the install ID.
+        xml = manifest.read_text(encoding="utf-8").replace('android:targetActivity=".', 'android:targetActivity="io.minclash.app.')
+        xml = xml.replace('android:label="MinClash"', 'android:label="MinClash Lab"')
+        manifest = generated / "AndroidManifest.xml"
+        manifest.write_text(xml, encoding="utf-8")
+        rename = ["--rename-manifest-package", package_name]
+    execute(sdk_tool("aapt2"), "link", "-I", android_jar, *rename, "--manifest",
+            manifest, "--java", generated, "-o", base, resources)
     sources = sorted((ROOT / "app/src").rglob("*.java")) + sorted(generated.rglob("R.java"))
     execute(jdk_tool("javac"), "-encoding", "UTF-8", "--release", "17", "-classpath",
             os.pathsep.join(map(str, (android_jar, yaml_jar))), "-d", classes, *sources)
@@ -233,7 +251,7 @@ def build_apk(yaml_jar, apache_license, module_archive, keystore, release, outpu
     print(verified, end="")
     if release and f"Signer #1 certificate SHA-256 digest: {RELEASE_CERT_SHA256}" not in verified.splitlines():
         raise RuntimeError("The signing certificate differs from the published MinClash APK.")
-    store_verified_apk(apk, sdk_tool("aapt2"), output)
+    store_verified_apk(apk, sdk_tool("aapt2"), output, package_name)
 
 
 def ndk_clang():
@@ -373,16 +391,61 @@ def build_module(core, license_path, rust_trial=None, *, rust_default=None, stan
     return module_archive
 
 
+def production_archive(outer, inner):
+    from split_package import digest, FORMAL, COMPONENT
+    props = dict(line.split("=", 1) for line in COMPONENT.decode().splitlines())
+    metadata = (FORMAL.decode() + "rustOnly=true\nruntimeSha256=" + digest(inner)
+                + f"\nruntimeVersion={props['version']}\nruntimeRevision={props['revision']}\n")
+    return ModuleArchive(outer, digest(outer), metadata)
+
+
+def session_dex():
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+               or Path(os.environ.get("LOCALAPPDATA", ".")) / "Android/Sdk")
+    android = sdk / "platforms/android-36/android.jar"
+    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+        classes = Path(tmp)
+        execute(jdk_tool("javac"), "-encoding", "UTF-8", "--release", "17", "-classpath", android,
+                "-d", classes, ROOT / "experiments/lightweight/SessionCheck.java",
+                ROOT / "app/src/io/minclash/app/ControlResponse.java")
+        execute(jdk_tool("java"), "-cp", sdk / "build-tools/36.0.0/lib/d8.jar",
+                "com.android.tools.r8.D8", "--min-api", "28", "--lib", android, "--output", classes,
+                *sorted(classes.rglob("*.class")))
+        return (classes / "classes.dex").read_bytes()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--release", action="store_true", help="Require the published APK signing certificate.")
     parser.add_argument("--module-zip", type=Path, help="Build only the APK using an existing MinClash module ZIP.")
     parser.add_argument("--module-sha256", help="Expected SHA-256 of the ZIP supplied with --module-zip.")
     rust_tests = parser.add_mutually_exclusive_group()
+    rust_tests.add_argument("--split-test", type=Path, help="Build isolated split fixtures from published Rust 1.3.2.")
     rust_tests.add_argument("--rust-trial-module", type=Path, help="Build a local dual-core Root module using the ARM64 build_rust_core.py output directory.")
     rust_tests.add_argument("--rust-only-module", type=Path, help="Build a Rust-only module for isolated tests using the ARM64 build_rust_core.py output directory.")
     rust_tests.add_argument("--rust-only-apk", type=Path, help="Build an APK with an installable Rust-only module from ARM64 build_rust_core.py output.")
     options = parser.parse_args()
+    if options.split_test:
+        if options.release or options.module_zip or options.module_sha256:
+            parser.error("--split-test cannot be combined with release or existing APK inputs.")
+        from split_package import build_split, digest, MODULE, RUNTIME
+        with build_lock():
+            outer, inner = build_split(options.split_test.read_bytes(), session_dex())
+            output = BUILD / "split-test"
+            output.mkdir(exist_ok=True)
+            (output / "minclash-module.zip").write_bytes(outer)
+            (output / "runtime.zip").write_bytes(inner)
+            runtime = dict(line.split("=", 1) for line in RUNTIME.decode("ascii").splitlines())
+            metadata = (MODULE.decode("ascii") + "rustOnly=true\nruntimeSha256=" + digest(inner)
+                        + f"\nruntimeVersion={runtime['version']}\nruntimeRevision={runtime['revision']}\n")
+            archive = ModuleArchive(outer, digest(outer), metadata)
+            build_apk(DOWNLOADS / YAML_JAR, DOWNLOADS / "apache-2.0-LICENSE", archive,
+                      output / "debug.keystore", False, output, lab=True)
+            with zipfile.ZipFile(output / "MinClash.apk") as apk:
+                if apk.read("assets/minclash-module.zip") != outer:
+                    raise RuntimeError("Embedded split archive differs from export.")
+            print("Split test only:", output, digest(outer), digest(inner))
+        return
     if options.rust_only_apk and options.module_zip:
         parser.error("--rust-only-apk cannot be combined with --module-zip.")
     if (options.module_zip is None) != (options.module_sha256 is None):
@@ -431,9 +494,13 @@ def assemble(options):
         module_path = build_module(None, None, rust_default=options.rust_only_apk, standalone=True)
         module_archive = read_module_archive(module_path)
     elif module_archive is None:
-        core, mihomo_license, core_source = build_mihomo(download, ndk_clang())
-        module_path = build_module(core, mihomo_license, rust_default=build_default_rust())
-        module_archive = read_module_archive(module_path)
+        from split_package import build_production
+        runtime = build_module(None, None, rust_default=build_default_rust(), standalone=True)
+        outer, inner = build_production(runtime.read_bytes(), session_dex())
+        module_archive = production_archive(outer, inner)
+        module_path = runtime.with_name(runtime.stem + "-split.zip")
+        module_path.write_bytes(outer)
+        (output / (runtime.stem + "-runtime.zip")).write_bytes(inner)
     build_apk(yaml_jar, apache_license, module_archive, keystore, options.release, output)
     if module_path is not None:
         (output / module_path.name).write_bytes(module_archive.data)

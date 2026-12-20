@@ -137,7 +137,7 @@ final class ProxyQuickControls extends Dialog {
         automatic = control("恢复自动");
         automatic.setOnClickListener(view -> {
             Controller.Group group = currentGroup();
-            if (group != null && group.automatic()) load(() -> Controller.select(group.name(), null));
+            if (group != null && group.automatic()) load(() -> SelectorMemory.select(getContext(),group.name(), null));
         });
         LinearLayout.LayoutParams autoParams = new LinearLayout.LayoutParams(dp(92), dp(42));
         autoParams.setMarginStart(dp(8));
@@ -205,7 +205,7 @@ final class ProxyQuickControls extends Dialog {
             }
             Controller.Group group = currentGroup();
             if (group == null) return;
-            if (group.automatic() || !option.equals(group.current())) load(() -> Controller.select(group.name(), option));
+            if (group.automatic() || !option.equals(group.current())) load(() -> SelectorMemory.select(getContext(),group.name(), option));
         });
         int height = Math.min(260, getContext().getResources().getConfiguration().screenHeightDp / 3);
         // Let the list shrink before the save action when the keyboard is visible.
@@ -392,7 +392,7 @@ final class ProxyQuickControls extends Dialog {
     private void chooseGroup() {
         if (busy || snapshot == null) return;
         List<Controller.Group> groups = snapshot.groups();
-        String[] names = groups.stream().map(Controller.Group::name).toArray(String[]::new);
+        String[] names = groups.stream().map(g -> SubscriptionMix.label(g.name())).toArray(String[]::new);
         groupPicker = new AlertDialog.Builder(getContext()).setTitle("选择代理组")
             .setSingleChoiceItems(names, groups.indexOf(currentGroup()), (dialog, index) -> {
                 selectedGroup = groups.get(index).name();
@@ -426,7 +426,7 @@ final class ProxyQuickControls extends Dialog {
             return;
         }
         Controller.Group group = currentGroup();
-        groupButton.setText(group == null ? "暂无可选代理组" : group.name() + "  ▾");
+        groupButton.setText(group == null ? "暂无可选代理组" : SubscriptionMix.label(group.name()) + "  ▾");
         groupButton.setEnabled(!busy && group != null);
         automatic.setVisibility(group != null && group.automatic() ? View.VISIBLE : View.GONE);
         automatic.setEnabled(!busy);

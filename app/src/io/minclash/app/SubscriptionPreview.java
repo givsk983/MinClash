@@ -130,14 +130,14 @@ record SubscriptionPreview(SubscriptionCatalog.Entry entry, byte[] source, int g
             String target = rule.target();
             if (!target.equals("DIRECT") && !target.equals("REJECT") && !comparison.groups().contains(target)) {
                 missing.add(target);
-                conflicts.add("自定义 " + rule.value() + " → " + target);
+                conflicts.add("自定义 " + rule.value() + " → " + SubscriptionMix.label(target));
             }
         }
         for (Map.Entry<String, String> rule : rules.applications().entrySet()) {
             String target = rule.getValue();
             if (!target.equals("DIRECT") && !comparison.groups().contains(target)) {
                 missing.add(target);
-                conflicts.add(rule.getKey() + " → " + target);
+                conflicts.add(rule.getKey() + " → " + SubscriptionMix.label(target));
             }
         }
         StringBuilder summary = new StringBuilder(entry.address().isEmpty()

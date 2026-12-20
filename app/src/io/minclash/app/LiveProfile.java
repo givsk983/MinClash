@@ -53,12 +53,16 @@ final class LiveProfile {
     }
 
     // Probe before consuming the packet. A failed write must go through recovery, never through a second implementation.
-    static final String NATIVE_DISPATCH = Module.MODULE_DIR + """
-        native="$MODDIR/bin/live-profile"
+    static final String NATIVE_DISPATCH = Module.RUNTIME_DIR + """
+        native="$RUNDIR/bin/live-profile"
         if [ -x "$native" ] && [ "$("$native" --protocol </dev/null 2>/dev/null)" = 1 ]; then
             export ASH_STANDALONE=1
             export PATH=/system/bin:/system/xbin
-            . "$MODDIR/root-env.sh" || { echo MINCLASH_LIVE_UNCHANGED; exit 1; }
+            . "$RUNDIR/root-env.sh" || { echo MINCLASH_LIVE_UNCHANGED; exit 1; }
+            if [ -f "$MODDIR/split-only-test" ] || [ -f "$MODDIR/split-production" ]; then
+                "$native" "$MODDIR" /data/adb/minclash "$BB" 4>&-
+                exit $?
+            fi
             exec "$native" "$MODDIR" /data/adb/minclash "$BB"
         fi
         """;
@@ -76,14 +80,14 @@ final class LiveProfile {
         }
     }
 
-    private static final String ROOT_LOCK = Module.MODULE_DIR + """
+    private static final String ROOT_LOCK = Module.RUNTIME_DIR + """
         export ASH_STANDALONE=1
         export PATH=/system/bin:/system/xbin
         failure=MINCLASH_LIVE_UNCHANGED
         abort() { echo "$failure"; exit 1; }
         DATA=/data/adb/minclash
         PROFILE=$DATA/config.yaml
-        . "$MODDIR/root-env.sh" || abort
+        . "$RUNDIR/root-env.sh" || abort
         umask 077
         exec 9>"$DATA/action.lock"
         # Android mksh marks exec-opened descriptors close-on-exec. Redirect on the
@@ -174,7 +178,7 @@ final class LiveProfile {
         fi
         failure=MINCLASH_LIVE_UNCERTAIN
         response=$(printf 'PUT /configs HTTP/1.0\\r\\nHost: localhost\\r\\nContent-Type: application/json\\r\\nContent-Length: %s\\r\\nConnection: close\\r\\n\\r\\n%s' "${#payload}" "$payload" |
-            "$MODDIR/bin/socket-request" "$DATA/control.sock") || abort
+            "$RUNDIR/bin/socket-request" "$DATA/control.sock") || abort
         status=$(printf '%s' "$response" | "$BB" head -n 1 | "$BB" tr -d '\\r')
         case "$status" in 'HTTP/1.0 204'|'HTTP/1.1 204'|'HTTP/1.0 204 '*|'HTTP/1.1 204 '*) ;; *) abort ;; esac
         if [ -n "$token" ] && [ "$core" != "$("$BB" cat "$DATA/core.pid" 2>/dev/null)" ]; then abort; fi
@@ -203,10 +207,10 @@ final class LiveProfile {
         if (!token.matches("[0-9a-f]{32}")) throw new IllegalArgumentException("Invalid profile transaction");
     }
 
-    private static final String GUARD = Module.MODULE_DIR + """
+    private static final String GUARD = Module.RUNTIME_DIR + """
         export PATH=/system/bin:/system/xbin
         DATA=/data/adb/minclash
-        . "$MODDIR/root-env.sh" || exit 1
+        . "$RUNDIR/root-env.sh" || exit 1
         umask 077
         exec 5>"$DATA/routing-apply.lock"
         if [ -x /system/bin/flock ]; then

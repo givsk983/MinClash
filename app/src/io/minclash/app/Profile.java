@@ -165,7 +165,7 @@ final class Profile {
             && (state.subscription() == null || state.subscription().isEmpty())) {
             throw new IOException("私人节点需保存到一份订阅。");
         }
-        byte[] source = state.source();
+        byte[] source = SubscriptionMix.combine(state);
         if (source.length > MAX_BYTES) throw new TooLarge();
         TunBypass.validate(state.bypassedApps(), state.applications());
         String yamlText = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source)).toString();
@@ -882,7 +882,7 @@ final class Profile {
         return node == null || Tag.NULL.equals(node.getTag()) || (node instanceof SequenceNode sequence && sequence.getValue().isEmpty());
     }
 
-    private static void setField(MappingNode map, Yaml yaml, String key, Node value) {
+    static void setField(MappingNode map, Yaml yaml, String key, Node value) {
         List<NodeTuple> fields = map.getValue();
         for (int i = 0; i < fields.size(); i++) {
             NodeTuple field = fields.get(i);
@@ -1030,6 +1030,14 @@ final class Profile {
             dns.getValue().add(new NodeTuple(yaml.represent("enhanced-mode"), yaml.represent("redir-host")));
         }
         Set<String> targets = new HashSet<>(routingTargets(root));
+        List<String> lost = new ArrayList<>();
+        applications.forEach((app,target) -> {
+            if (!targets.contains(target) && !SubscriptionMix.scope(target).isEmpty())
+                lost.add(app + " → " + SubscriptionMix.label(target));
+        });
+        for (var rule : personal) if (!targets.contains(rule.target()) && !SubscriptionMix.scope(rule.target()).isEmpty())
+            lost.add(rule.value() + " → " + SubscriptionMix.label(rule.target()));
+        if (!lost.isEmpty()) throw new MissingRoutingTarget("以下分流出口将失效，请先重新选择。\n" + String.join("\n",lost));
         List<Node> rules = new ArrayList<>();
         for (Map.Entry<String, String> entry : new TreeMap<>(applications).entrySet()) {
             if (!entry.getKey().matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")) {
@@ -1104,7 +1112,7 @@ final class Profile {
         return options;
     }
 
-    private static MappingNode routingRoot(byte[] content) throws IOException {
+    static MappingNode routingRoot(byte[] content) throws IOException {
         try {
             Node parsed = new Yaml(routingOptions()).compose(new StringReader(new String(content, StandardCharsets.UTF_8)));
             if (!(parsed instanceof MappingNode root)) throw new IOException("无法读取当前配置。");

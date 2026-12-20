@@ -7,6 +7,82 @@ public final class ModuleStatusCheck {
         Module.Status active = Module.parseStatus("version=0.0.1\nstate=running\nprofile=1\nboot=1\nenabled=1\ncontrol=1\n");
         require(active.installed() && active.state.equals("running") && active.profile && active.boot
             && active.enabled && active.control && active.version.equals("0.0.1"), "active module");
+        String split = "layout=split-v1\nbootstrapApi=1\nrevision=45\n";
+        Module.Status broken = Module.parseStatus(split + "state=stopped\n");
+        require(broken.installed() && broken.split.repair() && broken.functionalRevision() == 0
+            && !broken.updateAvailable(46), "missing runtime never suggests reflashing bootstrap");
+        require(!broken.supportsBypass() && !broken.hotspotSummary().contains("重启"),
+            "missing runtime cannot imply Go support or a reboot");
+        String prepared = "state=stopped\nupdate_phase=prepared\ncandidate_revision=44\ntransaction_id="
+            + "a".repeat(64) + "\n";
+        Module.Status initial = Module.parseStatus(split + prepared);
+        require(initial.split.firstUse() && !initial.split.repair() && !initial.split.writable()
+            && initial.functionalRevision() == 0 && initial.split.summary().contains("首次启动"),
+            "first install without a confirmed runtime");
+        String sameRevision = split + prepared + "runtime_revision=44\nselected_id=" + "b".repeat(64)
+            + "\ncandidate_id=" + "c".repeat(64) + "\n";
+        Module.Status stagedRuntime = Module.parseStatus(sameRevision);
+        String details = stagedRuntime.split.details("1.3.3-test");
+        require(stagedRuntime.split.writable() && !stagedRuntime.updateAvailable(45)
+            && details.contains("b".repeat(12)) && details.contains("c".repeat(12))
+            && !details.contains("c".repeat(13)), "same revision uses separate short identities");
+        require(Module.parseStatus(sameRevision.replace("c".repeat(64), "b".repeat(64))).split.repair()
+            && Module.parseStatus(sameRevision + "failed_id=../unknown\n").split.repair(),
+            "conflicting or malformed identities need repair");
+        require(Module.parseStatus(prepared).split.repair()
+            && Module.parseStatus(split + prepared + "transaction_id=bad\n").split.repair(),
+            "incomplete metadata and duplicate fields fail closed");
+        Module.Status restoring = Module.parseStatus(split + "state=stopped\nruntime_revision=44\n"
+            + "update_phase=verifying\nlast_error=invalid\n");
+        require(!restoring.split.writable() && restoring.split.summary().contains("恢复"),
+            "rollback in progress prevents profile writes");
+        Module.Status recovered = Module.parseStatus(split + "state=stopped\nruntime_revision=44\n"
+            + "update_phase=rollback\nlast_error=interrupted\n");
+        require(recovered.split.writable() && recovered.split.details("1.3.3-test").contains("切换中断"),
+            "rollback diagnostics survive reopening");
+        var lab = new BundledModule.Info("1.3.3-test", 55, 45, true, true, "1.3.2", 44, "c".repeat(64));
+        String labReady = split + "split_lab=1\nenabled=1\nstate=stopped\nupdate_phase=confirmed\nruntime_revision=44\n"
+            + "transaction_id=" + "d".repeat(64) + "\nselected_id=" + "b".repeat(64) + "\n";
+        require(SplitActions.options(Module.parseStatus(labReady), lab, false).equals(java.util.List.of(SplitActions.Action.UPDATE)),
+            "same revision manual lab update");
+        var prod = new BundledModule.Info("1.3.3",55,45,true,true,"1.3.3",45,"c".repeat(64));
+        String ready45 = labReady.replace("split_lab=1","split_live=1\nbootstrap_id="+"e".repeat(64))
+            .replace("runtime_revision=44","runtime_revision=45");
+        require(!Module.parseStatus(labReady).mixed && SplitActions.options(Module.parseStatus(labReady),prod,false).isEmpty(),
+            "test bootstrap cannot satisfy production");
+        require(!Module.parseStatus(ready45).mixed && SplitActions.options(Module.parseStatus(ready45),prod,false)
+            .contains(SplitActions.Action.UPDATE),"missing capability requires real runtime");
+        Module.Status beforeHandoff = Module.parseStatus(ready45+"runtime_capabilities=rust,multi-subscription\n");
+        require(beforeHandoff.mixed && SplitActions.options(beforeHandoff,prod,false).contains(SplitActions.Action.UPDATE),
+            "missing Wi-Fi handoff is an independent runtime upgrade");
+        Module.Status supported = Module.parseStatus(ready45+"runtime_capabilities=rust,multi-subscription,wifi-handoff\n");
+        require(supported.mixed && SplitActions.options(supported,prod,false).isEmpty(),"same revision digest alone is not an upgrade");
+        // The repair dispatcher omits the normal runtime flags and revision.
+        String repairBase = split + "split_lab=1\nstate=stopped\nupdate_phase=repair\ntransaction_id="
+            + "d".repeat(64) + "\nfailed_id=" + lab.runtimeId() + "\n";
+        var firstFailure = Module.parseStatus(repairBase);
+        require(firstFailure.split.details(lab.version()).contains("需要修复")
+            && firstFailure.split.details(lab.version()).contains("c".repeat(12))
+            && SplitActions.options(firstFailure, lab, false).equals(java.util.List.of(SplitActions.Action.RETRY)),
+            "a failed first install only retries the matching embedded runtime");
+        var repairable = Module.parseStatus(repairBase + "selected_id=" + "b".repeat(64) + "\n");
+        require(SplitActions.options(repairable, lab, true).equals(
+            java.util.List.of(SplitActions.Action.QUERY, SplitActions.Action.RESTORE)),
+            "repair with known selection preserves receipt lookup and requires explicit restore");
+        require(SplitActions.options(Module.parseStatus(repairBase.replace(lab.runtimeId(), "e".repeat(64))),
+            lab, false).isEmpty(), "do not retry a different failed runtime");
+        require(SplitActions.options(Module.parseStatus(repairBase + "pending=next\n"), lab, false).isEmpty(),
+            "pending manager installation gates repair too");
+        require(SplitActions.options(Module.parseStatus(labReady.replace("split_lab=1", "")), lab, true).isEmpty(),
+            "no actions without opt-in");
+        require(SplitActions.options(Module.parseStatus(labReady + "pending=next\n"), lab, true)
+            .equals(java.util.List.of(SplitActions.Action.QUERY)), "pending install blocks changes");
+        require(SplitActions.options(Module.parseStatus(sameRevision + "enabled=1\nsplit_lab=1\n"), lab, false)
+            .equals(java.util.List.of(SplitActions.Action.CANCEL)), "stopped TUN cannot be started by apply");
+        String revisions = "update_phase=verifying\nruntime_revision=44\nrunning_revision=43\n";
+        require(Module.parseStatus(split + revisions + "state=running\ncore_running=1\n").functionalRevision() == 43
+            && Module.parseStatus(split + revisions + "state=stopped\n").functionalRevision() == 44,
+            "capabilities come from the actual session or the stopped selection");
         Module.Status fresh = Module.parseStatus("state=missing\n");
         require(!active.runtime.compactOverview()
             && !Module.parseStatus("state=running\nrevision=38\ncore_running=1\n").runtime.compactOverview()
@@ -73,6 +149,11 @@ public final class ModuleStatusCheck {
         require(ready.running() && ready.active() && ready.runtime.notificationRecovery() && ready.runtime.notificationEnabled(),
             "shared ready phase and notification recovery capability");
         String session = "00000000-0000-0000-0000-000000000001:123:456";
+        String delayFacts = facts + "revision=43\ncore_session=" + session + "\n";
+        require(!Module.parseStatus(delayFacts).verifiedDelayErrors()
+            && !Module.parseStatus(facts + "revision=43\nrust_standalone=1\n").verifiedDelayErrors()
+            && Module.parseStatus(delayFacts + "rust_standalone=1\n").verifiedDelayErrors(),
+            "compatible builds sharing a revision cannot supply negative evidence");
         Module.Status identified = Module.parseStatus(facts + "notification_recovery=1\nnotification_heartbeat=1\ncore_session=" + session + "\n");
         require(identified.runtime.coreSession().equals(session) && identified.runtime.notificationHeartbeat(),
             "verified runtime snapshots include the session and independent heartbeat capability");

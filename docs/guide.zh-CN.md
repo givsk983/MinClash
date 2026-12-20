@@ -2,9 +2,23 @@
 
 [返回项目首页](../README.md)
 
+## 4.6.0 分层模块和多订阅
+
+**运行组件有什么用？** App 管理订阅、节点和规则，开机引导负责加载和校验运行组件。运行组件包含 Rust 代理内核、TUN 路由脚本和辅助程序，实际处理连接、DNS 和分流。比如这次切回 Wi-Fi 后清理蜂窝连接的逻辑，就随运行组件更新。旧 TCP 连接可能需要应用重连。
+
+正式 App 仍使用 io.minclash.app。仅更新 APK 会保留已有模块。需要混用时，在「设置 → 内核与模块」检查正式运行组件，要求修订至少 45 且具备多订阅能力。引导版本和实际运行修订单独显示。摘要可区分同修订构建，摘要变化本身不会触发升级。
+
+1. 管理器安装选择「准备安装」或「准备迁移」，暂存成功后重启一次。支持已校验的 Rust 整包 1.2.9 和 1.3.0 至 1.3.2。其他版本、目录异常、已有待生效更新或恢复副本不匹配时，先保留原安装。取消暂存请用原管理器。迁移保留原配置和防泄漏策略。
+2. 后续兼容更新在「管理运行组件」准备，可立即切换或等下次启动。切换会短暂中断连接。查看任务记录、当前运行修订和验证结果。等待网络时先保持现状，验证失败会尝试恢复上一可用版本。旧运行组件不支持混用时，需先调整相关规则并关闭混用再手动回退。引导本身的安装或维护仍要通过管理器并重启。
+3. 「配置 → 管理订阅」中先启用一份主订阅，其他订阅可点「单独更新」保存配置，不切换主订阅。点击主订阅 →「参与混用」，勾选需要的来源并应用。每个主订阅各自保存名单，默认关闭。辅助订阅更新由用户单独发起，原自动更新任务继续更新主订阅。
+4. 打开「代理组与节点」选择要查看的订阅。只切换查看不会重载。应用和域名与 IP 分流均可搜索来源或组名。规则模式优先匹配应用，然后匹配个人域名与 IP 规则，最后使用主订阅规则。私人出口、DNS、全局选项沿用主订阅设置。辅助订阅不接管默认规则。
+5. 关闭混用前，在应用、域名与 IP 分流以及保护设置中更换受影响的出口。未处理的引用会阻止应用或删除，原设置继续有效。下载失败可单独重试。辅助订阅支持 HTTP 和内联提供者，引用本地文件或无法映射的提供者选项会提示错误。合成后配置上限 2 MiB，备份上限 16 MiB。备份含敏感订阅，请使用密码保护。
+
+Lab 保持独立包名 io.minclash.lab，专用测试包只用于隔离系统。不要把测试引导当成正式运行组件，也不要在两个 App 中同时改配置。[历史测试范围](lightweight-module.zh-CN.md)
+
 MinClash 是 Android Root TUN 工具，适用于 ARM64、Android 9 及以上，且内核支持 `/dev/tun` 或 `/dev/net/tun` 的 Root 手机。APK 内置适用于 KernelSU、APatch 和 Magisk 的模块。
 
-4.5.9 发布包沿用 Rust 单内核模块 1.3.2，使用 meow-rs，协议栈固定为 mips，无法回退到 Go Mihomo。需要应用绕过 TUN 或非默认协议栈时，请保留现有兼容模块。仅升级 App 不会替换已安装的模块。
+4.6.0 内置 Rust 单内核模块 1.3.3，使用 meow-rs，协议栈固定为 mips，无法回退到 Go Mihomo。需要应用绕过 TUN 或非默认协议栈时，请保留现有兼容模块。仅升级 App 不会替换已安装的模块。
 
 部分直播应用会用点对点分享，让观看者的设备把直播片段上传给其他观众。要限制这类上行流量，可在「设置 → 连接 → WebRTC 管理 → 应用规则」只勾选要限制的直播应用，再开启限制并重连 TUN。让微信等需要视频通话的应用保持未勾选。只有能归属到所选应用、经过 TUN 的 UDP STUN 握手和常用 STUN／TURN 端口会被拦截。自有协议及其他端口的加密中继仍可能继续传输。功能默认关闭，旧版全局开关不迁移，规则保存在本机模块数据中。
 
@@ -14,7 +28,7 @@ MinClash 是 Android Root TUN 工具，适用于 ARM64、Android 9 及以上，�
 
 从 App 4.5.3 和模块 1.2.5 开始，SKRoot Lite、Pro、Skroot-Next 及其他兼容分支可以使用同一个独立入口。需要管理器向 MinClash 提供已授权的 `su -c`、二进制标准输入、后台进程和 Root 目录执行权限。App 不收集 Root 密钥。只支持专用 SDK、无法调用 `su` 的环境不适用。
 
-1. 在「设置 → 内置模块」检测状态。已由管理器安装或正在等待重启的模块继续使用原流程。如果管理器提供兼容的模块安装服务，优先使用普通安装。
+1. 在「设置 → 内核与模块」检测状态。已由管理器安装或正在等待重启的模块继续使用原流程。如果管理器提供兼容的模块安装服务，优先使用普通安装。
 2. 只有 `su` 时，选择「SKRoot 独立安装」。App 校验内置 ZIP 和传输摘要，在 `/data/adb/minclash/standalone` 安装独立程序。系统需提供 Toybox、awk、flock、timeout、unzip 等命令。安装后可直接导入配置并启动。
 3. 自启默认关闭，可在「连接与启动」开启，依赖系统在解锁后投递开机广播及后台 Root 授权。此模式不提供开机早期防护、应用防泄漏或严格 DNS。需要此功能时使用有开机脚本的管理器模块。
 4. 更新、切换管理器或卸载 App 前，先停止 TUN 并关闭热点共享代理。更新时直接在原页面更新。切换或卸载时，先点「移除 SKRoot 独立安装」，配置和订阅保留。
@@ -26,7 +40,7 @@ MinClash 是 Android Root TUN 工具，适用于 ARM64、Android 9 及以上，�
 设置首页顶部可以按名称和子选项搜索。用空格分隔多个关键词，例如「通知 代理组」。点结果打开对应页面，返回时保留搜索词。点搜索框右侧的清除按钮可恢复完整列表。
 
 1. 安装 `dist/MinClash.apk`，在 KernelSU / Magisk 中为 MinClash 授予 Root 权限。
-2. 在 App「设置 → 内置模块」点击「安装内置模块」，安装成功后重启手机。无需另外下载模块 ZIP。如果管理器不支持直接安装，可点击「导出模块安装包」，再到管理器中从本地安装。
+2. 在 App「设置 → 内核与模块」点击「安装内置模块」，安装成功后重启手机。无需另外下载模块 ZIP。如果管理器不支持直接安装，可点击「导出模块安装包」，再到管理器中从本地安装。
 3. 在「配置 → 管理订阅」添加 HTTPS 格式的 Clash / Mihomo 订阅链接并启用，或导入本地 YAML，再回到「概览」点击「启动 TUN」。也可以先导入 `direct-smoke.yaml` 验证直连转发。
    首次使用且尚未添加订阅、未导入本地配置时，「概览」会显示「添加订阅」引导，点击即可填写链接；配置页无订阅时也可直接添加。
    「概览」通过当前内核测试主代理节点访问 Google 和 Cloudflare 的 HTTPS 204 检测地址的延迟，百度使用 DIRECT 出口作为直连参考。直连模式或主代理选择直连、拒绝连接时，两项代理延迟显示为「—」。停留在概览页时，完成后约 60 秒再测，两个代理探测均失败时约 30 秒再测。点「重测」可手动刷新。点「连接延迟」标题打开封锁测试，查看当前分流下服务公开入口的 HTTPS 响应。
@@ -137,7 +151,7 @@ Rust 单内核把 `system` 当作 DNS 主机名。请在「DNS 高级设置」�
 
 ## 构建
 
-准备 Python 3.11 或以上、JDK 17 或以上、Go 1.26.11、Rust 1.98.1 或更新版本、CMake、Ninja、libclang、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 27.0.12077973。为 Cargo 使用的 Rust 工具链安装 `aarch64-linux-android` 目标，通过 `ANDROID_HOME` 指定 SDK 目录，然后运行 `python build.py`。可用 `MINCLASH_GO`、`MINCLASH_CARGO` 和 `MINCLASH_RUSTC` 指定对应的工具路径，用 `ANDROID_NDK_HOME` 指定另行安装的 NDK。脚本校验固定的内核源码和下载依赖，应用仓库中的补丁并构建两个内核。模块 ZIP 及校验值嵌入 `dist/MinClash.apk`，构建同时按 APK 内的实际版本输出同内容的 `dist/MinClash-<版本>.apk`。模块 ZIP 和 Go Mihomo 完整修改源码包也输出到 `dist`。提供安装包时一并提供对应源码包。详细构建参数见 [内核修改说明](../mihomo-patches/README.md)。发布签名构建使用 `python build.py --release`，脚本会校验签名指纹并输出 APK 的 SHA-256。请私下备份现有的 `build/debug.keystore`，也可用 `MINCLASH_KEYSTORE` 指向备份位置。
+准备 Python 3.11 或以上、JDK 17 或以上、Rust 1.98.1 或更新版本、CMake、Ninja、libclang、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 27.0.12077973。为 Cargo 使用的 Rust 工具链安装 `aarch64-linux-android` 目标，通过 `ANDROID_HOME` 指定 SDK 目录，然后运行 `python build.py`。可用 `MINCLASH_GO`、`MINCLASH_CARGO` 和 `MINCLASH_RUSTC` 指定对应的工具路径，用 `ANDROID_NDK_HOME` 指定另行安装的 NDK。脚本校验固定的内核源码和下载依赖，应用仓库中的补丁并构建 Rust 内核和分层模块。模块 ZIP 及校验值嵌入 `dist/MinClash.apk`，构建同时按 APK 内的实际版本输出同内容的 `dist/MinClash-<版本>.apk`。管理器只安装 `dist/*-rust-split.zip`，`*-rust-runtime.zip` 供运行组件更新使用。发布签名构建使用 `python build.py --release`，脚本会校验签名指纹并输出 APK 的 SHA-256。请私下备份现有的 `build/debug.keystore`，也可用 `MINCLASH_KEYSTORE` 指向备份位置。
 
 仅构建 App 时，运行 `python build.py --module-zip 路径 --module-sha256 已核对的SHA256`。脚本校验模块包摘要，从包内读取版本和功能修订号，将原 ZIP 嵌入 APK。此模式无需 Go、Rust 或 NDK。
 
@@ -145,13 +159,13 @@ Rust Mihomo 候选内核可运行 `python build_rust_core.py` 构建。需要 Ru
 
 候选内核可创建独占、非持久的 Android Root TUN，处理双栈 TCP／UDP 与 DNS。独立运行时使用 `tun.enable: true` 和 `tun.auto-route: false`。模块在网卡就绪后安装接管规则，放行带 `0x1000000` 标记的内核出站套接字继续按系统策略选路。
 
-常规构建将两个内核打进 Root 模块。App 启动和模块开机启动优先选 Rust。配置无法通过 Rust 校验时，使用 Go Mihomo。如果 Rust 在首次就绪前退出或超时，模块清理本次 TUN 路由后尝试用 Go 恢复当前会话。Rust 已就绪后的故障继续由 Rust 恢复。Rust 支持三档出站 TCP 保活和 WebRTC 应用规则。停止 TUN 后也可执行 `control.sh start-go` 临时选择 Go。需要保持 Go 为默认做对照时，可用 `python build.py --rust-trial-module build/rust-mihomo/aarch64-linux-android` 构建本地试运行包。该包写入 `build/`，以 `-rust-trial.zip` 结尾，其 `control.sh start-rust` 启动并重试 Rust 会话。
+常规构建只包含 Rust。旧双内核对照测试使用 `--rust-trial-module`，另需 Go。隔离测试使用 `python build.py --split-test 已发布的1.3.2整包路径`，产物放在 build/split-test，不能用于正常安装。
 
-Rust 会严格校验配置内的 `rules` 和 `sub-rules`，包括显式设置了 `strict: false` 的订阅。遇到 Rust 无法解析的规则（例如 Mihomo 的 DSCP 范围）时，常规启动会选用 Go，运行中的 Rust 会拒绝该次热重载并保留当前配置。
+Rust 会严格校验配置内的 `rules` 和 `sub-rules`，包括显式设置了 `strict: false` 的订阅。遇到 Rust 无法解析的规则（例如 Mihomo 的 DSCP 范围）时，正式模块会拒绝不兼容配置，运行中的 Rust 会拒绝该次热重载并保留当前配置。
 
 默认使用 Rust 的模块缺少 Go 二进制时，可独立校验、导入或替换兼容配置。Root 模块优先用 Rust 辅助程序保存防泄漏策略、核验 Android UID、维护防火墙并在开机时恢复防护，已有的策略及防火墙记录可以继续使用。双内核包沿用 Go 的配置校验。从模块 1.2.3（修订号 34）起，Rust 可直接沿用热点转发规则，开启共享不会切换内核。热点共享与应用防泄漏仍互斥。
 
-需要可安装的 Rust 单内核包时，先构建 ARM64 版 meow，再运行 `python build.py --rust-only-apk build/rust-mihomo/aarch64-linux-android`。APK 和内嵌的同一份 `-rust.zip` 输出到 `dist/rust-only/`。该模块不包含 Go Mihomo，配置校验和转发由 meow 执行。配置不兼容或首次启动失败时无法回退到 Go。仅更新 App 不会替换已安装的双内核模块。常规构建仍提供双内核包。
+需要可安装的 Rust 单内核包时，先构建 ARM64 版 meow，再运行 `python build.py --rust-only-apk build/rust-mihomo/aarch64-linux-android`。APK 和内嵌的同一份 `-rust.zip` 输出到 `dist/rust-only/`。该模块不包含 Go Mihomo，配置校验和转发由 meow 执行。配置不兼容或首次启动失败时无法回退到 Go。仅更新 App 不会替换已安装的双内核模块。该参数保留传统整包对照路径。
 
 运行 `python build.py --rust-only-module build/rust-mihomo/aarch64-linux-android` 可在 `build/` 生成 `-rust-only.zip`。这个包用于真机隔离测试，安装脚本会拦截直接安装。`no-go` 模式覆盖策略查询、配置命令、开机启动和切换出口后的双栈流量。`protection-no-go` 还会检查防泄漏规则恢复、代理失效时的双栈阻断和严格 DNS。对双内核包运行这两种模式时，测试会在隔离副本中临时移开 Go 二进制。
 
@@ -161,7 +175,7 @@ Rust 会读取同一份 Root 保护策略并复用模块防火墙。受保护应
 
 使用 `python experiments/rust-core/android_module_trial.py --help` 查看真机隔离测试参数。传入双内核 ZIP、ARM64 的 `tun_probe` 和 `rust_root_tun_dns` 以及 App 渲染的 smoke 配置。脚本使用临时模块副本、独立挂载和网络命名空间。`protection` 关闭 SOCKS5 并切换代理组到 DIRECT，检查保护 UID 的双栈 TCP／UDP 和直连对端计数，同时用明文 DNS、固定地址 DoH 和 Android 系统解析探针检查严格 DNS。`warm` 和 `early` 以不同的启动顺序检查切网、热重载和 Go 回退。`warm` 还会在热更新保存 UID 规则后终止隔离内核进程，验证自动恢复后仍执行新规则并能通过 SOCKS5 转发。
 
-App 源码版本为 `4.5.9`，构建 `versionCode=98`。发布包沿用 Root 模块 1.3.2（构建 54、功能修订 44）。已有该模块的用户只需更新 App。WebRTC 应用规则需要模块提供对应能力。App 依据模块功能修订号及必要能力判断更新。若旧版模块已暂存、还没重启，可在「设置 → 内置模块」点击「更新待生效模块」，确认待生效版本更新后再重启。「设置 → 内置模块」和安装确认框均可离线查看更新内容。发布新模块时，在 `app/res/raw/module_release_notes.json` 记录对应功能修订的更新内容。
+App 4.6.0（versionCode 99），正式引导及运行组件 1.3.3（构建 55、功能修订 45）。更新说明在 `app/res/raw/module_release_notes.json` 按功能修订维护。
 
 模块 0.0.9 新增「设置 → 后台连接保活」，默认关闭，旧模块继续使用现有代理能力。用户可开启并选择保守（空闲 180 秒、重试间隔 30 秒）、均衡（120／20 秒）或激进（60／15 秒），连续 3 次无响应后由系统判定连接失效，帮助 Telegram 等应用重连。开启前检查所选参数；不支持就退回原行为，并在设置页提示。正常 TCP 数据会延后探测，正常空闲连接仍保留，订阅重载保留当前会话的策略。
 

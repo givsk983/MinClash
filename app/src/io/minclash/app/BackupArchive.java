@@ -58,7 +58,7 @@ final class BackupArchive {
     }
 
     static boolean portableKey(String key) {
-        return key.equals("node_sort_delay") || key.equals("node_hide_failed")
+        return key.equals(SelectorMemory.KEY) || key.equals("node_sort_delay") || key.equals("node_hide_failed")
             || key.equals("auto_subscription_update") || key.equals("routing_categories")
             || key.equals(SubscriptionPreferences.STYLE) || key.equals(SubscriptionPreferences.SHOW_PERCENT)
             || key.matches("node_favorites_[0-9a-f]{64}");
@@ -175,6 +175,9 @@ final class BackupArchive {
                     inactive.add(saved);
                 }
             }
+            List<RoutingStore.State> all = new ArrayList<>(inactive);
+            all.add(state);
+            for (var owner : all) RoutingStore.refreshParts(owner, all);
             Map<String, Object> settings = preferences(object.getJSONObject("preferences"));
             return new Data(state, Collections.unmodifiableList(subscriptions), Collections.unmodifiableMap(settings),
                 object.getLong("createdAt"), string(object.get("appVersion"), 64), inactive);
@@ -209,7 +212,7 @@ final class BackupArchive {
         if (nodesEnabled != null && !(nodesEnabled instanceof Boolean)) throw new IOException();
         RoutingStore.State state = new RoutingStore.State(normalized, rules, address, personal, bypassed, localId, localName,
             proxyDnsTarget, privateNodes, Boolean.TRUE.equals(nodesEnabled),
-            DnsSettings.decode(version >= 4 && object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null));
+            DnsSettings.decode(version >= 4 && object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null), SubscriptionMix.read(object));
         RoutingStore.render(state);
         return state;
     }
@@ -241,6 +244,7 @@ final class BackupArchive {
         if (!state.privateNodes().isEmpty()) profile.put("privateNodes", state.privateNodes());
         if (state.privateNodesEnabled()) profile.put("privateNodesEnabled", true);
         if (!state.dnsSettings().equals(DnsSettings.DEFAULT)) profile.put("dnsSettings", state.dnsSettings().json());
+        SubscriptionMix.write(profile, state.mix());
         return profile;
     }
 
@@ -255,7 +259,9 @@ final class BackupArchive {
             String key = keys.next();
             if (!portableKey(key)) throw new IOException();
             Object value = settings.get(key);
-            if (key.startsWith("node_favorites_")) {
+            if (key.equals(SelectorMemory.KEY)) {
+                SelectorMemory.parse(string(value, MAX_BYTES));
+            } else if (key.startsWith("node_favorites_")) {
                 if (!(value instanceof JSONArray array) || array.length() > 20000) throw new IOException();
                 Set<String> names = new LinkedHashSet<>();
                 for (int i = 0; i < array.length(); i++) names.add(string(array.get(i), 4096));

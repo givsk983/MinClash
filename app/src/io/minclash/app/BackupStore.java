@@ -112,6 +112,7 @@ final class BackupStore {
         for (SubscriptionCatalog.Entry entry : data.subscriptions()) {
             entries.put(new JSONObject().put("name", entry.name()).put("address", entry.address()));
         }
+        if (replacement.containsKey(SelectorMemory.KEY)) replacement.put(SelectorMemory.PENDING,true);
         replacement.put("subscriptions", entries.toString());
         replacement.put("subscription", data.state().subscription());
         writeJournal(snapshot);
@@ -221,7 +222,7 @@ final class BackupStore {
     }
 
     private static boolean managed(String key) {
-        return BackupArchive.portableKey(key) || key.equals("subscriptions") || key.equals("subscription");
+        return key.equals(SelectorMemory.PENDING) || BackupArchive.portableKey(key) || key.equals("subscriptions") || key.equals("subscription");
     }
 
     Map<String, Object> managedSettings() {

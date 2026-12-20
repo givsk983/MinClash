@@ -59,6 +59,14 @@ final class ModuleReleaseNotes {
 
     String message(BundledModule.Info bundled, Module.Status status) {
         if (!bundled.valid()) return "内置模块版本信息暂不可用。";
+        if (bundled.split()) {
+            Release runtime = releases.get(bundled.runtimeRevision());
+            String changes = runtime == null ? "此修订的更新内容暂不可用。" : runtime.changes();
+            return (bundled.splitTest() ? "仅限隔离测试系统，请勿刷入日用手机。\n\n" : "管理器首次迁移需重启，兼容运行组件可单独切换。\n\n") + "轻量模块 " + bundled.version() + " · 修订 " + bundled.revision()
+                + "\n验证运行组件部署、状态读取和故障恢复。"
+                + "\n\n运行组件 " + bundled.runtimeVersion() + " · 修订 " + bundled.runtimeRevision()
+                + " · " + bundled.runtimeId().substring(0, 12) + "\n" + changes;
+        }
         int target = bundled.revision();
         boolean pending = status != null && status.pendingFunctionalRevision() > 0;
         int current = status == null ? 0 : pending ? status.pendingFunctionalRevision() : status.functionalRevision();

@@ -40,7 +40,7 @@ final class SubscriptionCatalog {
         return new View(load(legacy, index.activeAddress()), index.locals(), index.privateNodes());
     }
 
-    private Snapshot load(String legacy, String active) throws Exception {
+    Snapshot load(String legacy, String active) throws Exception {
         String saved = preferences.getString(ENTRIES, null);
         List<Entry> entries = new ArrayList<>();
         if (saved == null && !legacy.isEmpty()) entries.add(defaultEntry(legacy));

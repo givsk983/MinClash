@@ -18,8 +18,39 @@ final class Module {
     // Disabled manager modules must not fall through to a second installation.
     static final String MODULE_DIR = """
         MODDIR=/data/adb/modules/minclash
-        if [ ! -e "$MODDIR" ] && [ -f /data/adb/minclash/standalone/.app-managed ]; then
+        if [ ! -e "$MODDIR" ] && [ ! -L "$MODDIR" ] &&
+           [ ! -e /data/adb/modules_update/minclash ] && [ ! -L /data/adb/modules_update/minclash ] &&
+           [ -f /data/adb/minclash/standalone/.app-managed ]; then
             MODDIR=/data/adb/minclash/standalone
+        fi
+        ACTIVE_PROP=$MODDIR/module.prop
+        if [ -f "$MODDIR/rust-standalone" ] && [ ! -e "$MODDIR/split-only-test" ] &&
+           grep -qx layout=split-v1 "$ACTIVE_PROP" 2>/dev/null; then
+            rt=/data/adb/minclash/runtime
+            prior=$(cat "$rt/latest-install") || exit 1
+            case "$prior" in *[!0-9a-f]*) exit 1 ;; esac
+            [ "${#prior}" = 64 ] || exit 1
+            saved=$(sed -n 's/^good=//p' "$rt/prepare-$prior") || exit 1
+            case "$saved" in *[!0-9a-f]*) exit 1 ;; esac
+            [ "${#saved}" = 64 ] || exit 1
+            ACTIVE_PROP=$rt/versions/$saved/module.prop
+            [ -f "$ACTIVE_PROP" ] && [ ! -L "$ACTIVE_PROP" ] || exit 1
+        fi
+        """;
+
+    // Resolve once per helper invocation. Manager markers and lifecycle commands stay on MODDIR.
+    static final String RUNTIME_DIR = MODULE_DIR + """
+        RUNDIR=$MODDIR
+        if [ -f "$ACTIVE_PROP" ] && grep -q '^layout=' "$ACTIVE_PROP"; then
+            [ "$(grep '^layout=' "$ACTIVE_PROP")" = layout=split-v1 ] || exit 1
+            if [ -f "$MODDIR/split-only-test" ] || [ -f "$MODDIR/split-production" ]; then
+                exec 4</data/adb/minclash/runtime/update.lock || exit 1
+                flock -s -n 0 <&4 || exit 1
+            fi
+            RUNDIR=$(/system/bin/sh "$MODDIR/control.sh" runtime-dir) || exit 1
+            key=${RUNDIR#/data/adb/minclash/runtime/versions/}
+            [ "$key" != "$RUNDIR" ] && [ "${#key}" = 64 ] || exit 1
+            case "$key" in *[!0-9a-f]*) exit 1 ;; esac
         fi
         """;
 
@@ -76,6 +107,9 @@ final class Module {
         final String pendingVersion;
         final int revision;
         final int pendingRevision;
+        final SplitStatus split;
+        final boolean migrationLab;
+        final boolean mixed;
         final boolean hotspot;
         final boolean hotspotEnabled;
         final String hotspotState;
@@ -88,7 +122,7 @@ final class Module {
         Status(String state, boolean appManaged, boolean profile, boolean boot, boolean enabled, boolean control, boolean validate, boolean replaceProfile,
                String version, String pendingVersion, int revision, int pendingRevision,
                boolean hotspot, boolean hotspotEnabled, String hotspotState,
-               RuntimeStatus runtime, TcpKeepAlive.Status keepAlive, WebRtcStatus webRtc, boolean protection, boolean protectionArmed) {
+               RuntimeStatus runtime, TcpKeepAlive.Status keepAlive, WebRtcStatus webRtc, boolean protection, boolean protectionArmed, SplitStatus split, boolean migrationLab, boolean mixed) {
             this.state = state;
             this.appManaged = appManaged;
             this.profile = profile;
@@ -101,6 +135,10 @@ final class Module {
             this.pendingVersion = pendingVersion;
             this.revision = revision;
             this.pendingRevision = pendingRevision;
+            this.split = split;
+            this.migrationLab = migrationLab;
+            this.mixed = mixed && (split == null ? appManaged : split.production() && split.api() == 1
+                && !split.selectedId().isEmpty() && !split.bootstrapId().isEmpty() && split.writable() && (!split.core() || split.running()==split.selected()));
             this.hotspot = hotspot;
             this.hotspotEnabled = hotspotEnabled;
             this.hotspotState = hotspotState;
@@ -131,11 +169,11 @@ final class Module {
         boolean active() { return phase().active; }
         boolean running() { return phase() == Phase.RUNNING; }
 
-        boolean supportsBypass() { return installed() && !runtime.rustStandalone(); }
+        boolean supportsBypass() { return installed() && split == null && !runtime.rustStandalone(); }
         boolean supportsProtection() { return installed() && protection && functionalRevision() >= 9; }
 
         Profile.DnsBackend dnsBackend() {
-            if (runtime.rustStandalone()) return Profile.DnsBackend.RUST;
+            if (split != null || runtime.rustStandalone()) return Profile.DnsBackend.RUST;
             return runtime.dualCore() ? Profile.DnsBackend.DUAL : Profile.DnsBackend.MIHOMO;
         }
 
@@ -155,6 +193,7 @@ final class Module {
         }
 
         String hotspotSummary() {
+            if (!hotspot && split != null) return split.writable() ? "当前运行组件未提供热点共享。" : split.summary();
             if (!hotspot) return "安装新版内置模块并重启后可用。";
             if (!hotspotEnabled && protectionBlockingHotspot()) return "保护生效或待恢复，开启热点共享代理前需先手动关闭保护。";
             if (!hotspotEnabled) return "热点设备沿用当前模式、规则和节点。首次启用部分系统需重启手机。";
@@ -180,15 +219,17 @@ final class Module {
             };
         }
 
+        boolean verifiedDelayErrors() {
+            return running() && runtime.rustStandalone() && functionalRevision() >= 43 && !runtime.coreSession().isEmpty();
+        }
+
         int functionalRevision() {
-            if (revision > 0) return revision;
-            // These published releases differ only in version metadata, not module functionality.
-            if (control && (version.equals("0.0.1") || version.equals("0.0.2"))) return 1;
-            return 0;
+            if (split != null) return split.functionalRevision();
+            return ModuleUpdatePlan.Component.legacyRevision(version, revision, control);
         }
 
         boolean updateAvailable(int bundledRevision) {
-            if (!installed() || bundledRevision <= 0) return false;
+            if (split != null || !installed() || bundledRevision <= 0) return false;
             int current = functionalRevision();
             return current > 0 ? current < bundledRevision : !control;
         }
@@ -197,13 +238,12 @@ final class Module {
 
         int pendingFunctionalRevision() {
             if (!hasPendingModule()) return 0;
-            if (pendingRevision > 0) return pendingRevision;
-            return pendingVersion.equals("0.0.1") || pendingVersion.equals("0.0.2") ? 1 : 0;
+            return ModuleUpdatePlan.Component.legacyRevision(pendingVersion, pendingRevision, true);
         }
 
         boolean pendingUpdateAvailable(int bundledRevision) {
             int pending = pendingFunctionalRevision();
-            return pending > 0 && pending < bundledRevision && functionalRevision() <= bundledRevision;
+            return split == null && pending > 0 && pending < bundledRevision && functionalRevision() <= bundledRevision;
         }
     }
 
@@ -387,7 +427,8 @@ final class Module {
             TcpKeepAlive.parse(output), new WebRtcStatus(webRtcAvailable || webRtcRules, webRtcRules,
                 (webRtcAvailable || webRtcRules) && webRtcConfigured,
                 (webRtcAvailable || webRtcRules) && core && webRtcActive, core && webRtcPending,
-                webRtcRules && webRtcLegacy, webRtcRules ? webRtcCount : 0), protection, protectionArmed && !protectionDegraded);
+                webRtcRules && webRtcLegacy, webRtcRules ? webRtcCount : 0), protection, protectionArmed && !protectionDegraded, SplitStatus.parse(output, core),
+            java.util.Arrays.asList(output.split("\\r?\\n")).contains("migration_lab=1"), SplitStatus.supportsMix(output));
     }
 
     private static long nonnegativeLong(String value) {
@@ -398,13 +439,16 @@ final class Module {
     static String run(Command command, byte[] payload) throws Exception {
         String script = "$MODDIR/control.sh";
         String metadata = command == Command.STATUS || command == Command.STATUS_NOTIFICATION
-            ? "grep -E '^(version|revision)=' $MODDIR/module.prop 2>/dev/null; "
+            ? BundledModule.LAB_CHECK + " && echo migration_lab=1; "
+                + "grep -E '^(version|revision|layout|bootstrapApi)=' $ACTIVE_PROP 2>/dev/null; "
+                + "if [ -f $MODDIR/.app-managed ] && [ -f $MODDIR/runtime.prop ]; then "
+                + "sed -n 's/^capabilities=/runtime_capabilities=/p' $MODDIR/runtime.prop; fi; "
                 + "if [ -f $MODDIR/rust-standalone ]; then echo rust_standalone=1; "
                 + "elif [ -f $MODDIR/rust-trial.sh ] && [ -x $MODDIR/bin/mihomo ]; then echo dual_core=1; fi; "
                 + "if [ -f /data/adb/modules_update/minclash/module.prop ]; then "
                 + "sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "
                 + "/data/adb/modules_update/minclash/module.prop; fi; "
-                + "if [ ! -f " + script + " ]; then echo state=missing; exit 0; fi; "
+                + "if [ ! -f " + script + " ]; then if grep -q '^layout=' $MODDIR/module.prop 2>/dev/null; then echo state=stopped; echo update_phase=repair; else echo state=missing; fi; exit 0; fi; "
             : "if [ ! -f " + script + " ]; then echo MINCLASH_NO_MODULE; exit 72; fi; ";
         String action = MODULE_DIR + metadata
             + "exec /system/bin/sh " + script + " " + command.argument;

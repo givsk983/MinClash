@@ -60,7 +60,17 @@ final class RoutingStore {
 
     record State(byte[] source, Map<String, String> applications, String subscription, List<PersonalRules.Rule> rules,
                  Set<String> bypassedApps, String localId, String localName, String proxyDnsTarget, String privateNodes,
+                 boolean privateNodesEnabled, DnsSettings dnsSettings, List<SubscriptionMix.Part> mix) {
+        State(byte[] source, Map<String, String> applications, String subscription, List<PersonalRules.Rule> rules,
+                 Set<String> bypassedApps, String localId, String localName, String proxyDnsTarget, String privateNodes,
                  boolean privateNodesEnabled, DnsSettings dnsSettings) {
+            this(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget,
+                 privateNodes, privateNodesEnabled, dnsSettings, List.of());
+        }
+        State withMix(List<SubscriptionMix.Part> parts) {
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget,
+                privateNodes, privateNodesEnabled, dnsSettings, parts);
+        }
         State(byte[] source, Map<String, String> applications, String subscription, List<PersonalRules.Rule> rules,
               Set<String> bypassedApps, String localId, String localName, String proxyDnsTarget, String privateNodes,
               boolean privateNodesEnabled) {
@@ -89,6 +99,7 @@ final class RoutingStore {
 
         State {
             source = source.clone();
+            mix = List.copyOf(mix);
             applications = Collections.unmodifiableMap(new TreeMap<>(applications));
             rules = Collections.unmodifiableList(new ArrayList<>(rules));
             bypassedApps = Collections.unmodifiableSet(new TreeSet<>(bypassedApps));
@@ -101,39 +112,39 @@ final class RoutingStore {
             boolean sameSubscription = !local && Objects.equals(this.subscription, subscription);
             return new State(source, applications, subscription, rules, bypassedApps,
                 local ? localId : null, local ? localName : null, proxyDnsTarget,
-                sameSubscription ? privateNodes : "", sameSubscription && privateNodesEnabled, dnsSettings);
+                sameSubscription ? privateNodes : "", sameSubscription && privateNodesEnabled, dnsSettings, sameSubscription ? mix : List.of());
         }
         State withApplications(Map<String, String> applications) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix);
         }
         State withRules(List<PersonalRules.Rule> rules) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix);
         }
         State withBypassedApps(Set<String> packages) {
-            return new State(source, applications, subscription, rules, packages, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings);
+            return new State(source, applications, subscription, rules, packages, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix);
         }
         State withProxyDns(String target) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, target, privateNodes, privateNodesEnabled, dnsSettings);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, target, privateNodes, privateNodesEnabled, dnsSettings, mix);
         }
         State withPrivateNodes(String nodes) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, nodes, privateNodesEnabled, dnsSettings);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, nodes, privateNodesEnabled, dnsSettings, mix);
         }
         State withPrivateNodesEnabled(boolean enabled) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, enabled, dnsSettings);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, enabled, dnsSettings, mix);
         }
         State withDnsSettings(DnsSettings settings) {
             return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget,
-                privateNodes, privateNodesEnabled, settings);
+                privateNodes, privateNodesEnabled, settings, mix);
         }
         byte[] sourceWithPrivateNodes() throws IOException {
             if ((!privateNodes.isEmpty() || privateNodesEnabled) && (subscription == null || subscription.isEmpty())) {
                 throw new IOException("私人节点需保存到一份订阅。");
             }
-            return Profile.withPrivateNodes(source, privateNodes, privateNodesEnabled);
+            return Profile.withPrivateNodes(SubscriptionMix.combine(this), privateNodes, privateNodesEnabled);
         }
         List<String> selectableRoutingTargets() throws IOException {
             // The raw source still includes any similarly named group supplied by the subscription itself.
-            return Profile.routingTargets(privateNodesEnabled ? sourceWithPrivateNodes() : source);
+            return Profile.routingTargets(privateNodesEnabled ? sourceWithPrivateNodes() : SubscriptionMix.combine(this));
         }
 
         ProtectionTargets protectionTargets() throws IOException {
@@ -477,6 +488,13 @@ final class RoutingStore {
             if (saved == null) return null;
             State active = activeState(saved);
             if (identity(active).equals(identity)) throw new IOException(activeMessage);
+            if (identity.startsWith("subscription:")) {
+                String key = SubscriptionMix.id(identity.substring("subscription:".length()));
+                List<State> all = new ArrayList<>(inactiveProfiles(saved));
+                all.add(active);
+                for (State owner : all) for (var part : owner.mix()) if (part.id().equals(key))
+                    throw new IOException(part.name()+" 正参与混用，请先在主订阅调整分流并取消勾选。");
+            }
             JSONArray inactive = saved.optJSONArray(INACTIVE_PROFILES);
             JSONArray remaining = withoutProfile(inactive, identity);
             if (inactive == null || remaining.length() == inactive.length()) return null;
@@ -533,9 +551,14 @@ final class RoutingStore {
         return context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE).getString("subscription", "");
     }
 
-    private State read() throws Exception {
+    // Local snapshot only. Unlike load(), never falls back to a Root request.
+    State read() throws Exception {
         JSONObject object = readObject();
-        return object == null ? null : activeState(object);
+        State current = object == null ? null : activeState(object);
+        if (current != null && !current.mix().isEmpty())
+            SubscriptionMix.catalog(new SubscriptionCatalog(context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE), this).load("",current.subscription()));
+        else SubscriptionMix.publish(List.of());
+        return current;
     }
 
     private State activeState(JSONObject object) throws Exception {
@@ -649,7 +672,7 @@ final class RoutingStore {
             object.optString("subscription", null), PersonalRules.parse(version == 1 ? null : object.getJSONArray("personalRules")),
             bypassed, object.optString("localId", null), object.optString("localName", null), proxyDns == null ? "" : (String) proxyDns,
             nodes == null ? "" : (String) nodes, Boolean.TRUE.equals(nodesEnabled),
-            DnsSettings.decode(object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null));
+            DnsSettings.decode(object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null), SubscriptionMix.read(object));
     }
 
     private JSONObject readObject() throws Exception {
@@ -676,6 +699,7 @@ final class RoutingStore {
         object.put("version", 3);
         object.put("bypassedApps", new JSONArray(state.bypassedApps()));
         object.put("personalRules", PersonalRules.json(state.rules()));
+        SubscriptionMix.write(object, state.mix());
         object.put("source", new String(state.source(), StandardCharsets.UTF_8));
         object.put("applications", new JSONObject(state.applications()));
         object.put("subscription", state.subscription());
@@ -798,6 +822,9 @@ final class RoutingStore {
     }
 
     static byte[] render(State state, TunSettings tun, Module.Status installed) throws IOException {
+        if (!state.mix().isEmpty() && (installed.dnsBackend()!=Profile.DnsBackend.RUST
+                || installed.functionalRevision()<45 || !installed.mixed))
+            throw new IOException("混用需要正式 Rust 运行组件修订 45 或更高，请在「内核与模块」检查运行组件。");
         return Profile.renderState(state, tun, installed.dnsBackend());
     }
 
@@ -862,6 +889,50 @@ final class RoutingStore {
 
     private ApplyMethod apply(byte[] generated, State state, boolean recreateTun, List<State> backupProfiles,
                               TunChange tunChange) throws Exception {
+        return apply(generated,state,recreateTun,backupProfiles,tunChange,null);
+    }
+
+    void updateAuxiliary(String address, byte[] source, int generation) throws Exception {
+        RoutingMutations.run(context, () -> {
+            BackupStore.requireResolved(context);
+            recoverPending();
+            if (generation != generation(context)) throw new IOException("下载期间配置已改变，请重试。");
+            State current = read();
+            if (current == null || address.equals(current.subscription())) throw new IOException("主订阅已改变。");
+            State prior = forSubscription(address);
+            State changed = prior == null ? new State(source, Map.of(), address) : prior.withSource(source,address);
+            render(changed);
+            List<State> inactive = new ArrayList<>(inactiveProfiles());
+            inactive.removeIf(item -> address.equals(item.subscription()));
+            inactive.add(changed);
+            State next = refreshParts(current, inactive);
+            if (next == current) {
+                restoreSnapshot(encodeProfiles(current,encodeInactiveProfiles(current,inactive),tunSettings(readObject())));
+                return null;
+            }
+            return apply(null,next,false,null,null,inactive);
+        });
+    }
+
+    static State refreshParts(State owner, List<State> profiles) throws IOException {
+        if (owner.mix().isEmpty()) return owner;
+        List<SubscriptionMix.Part> parts = new ArrayList<>();
+        boolean changed = false;
+        for (var part : owner.mix()) {
+            State latest = profiles.stream().filter(p -> p.subscription()!=null && !p.subscription().isEmpty()
+                && SubscriptionMix.id(p.subscription()).equals(part.id())).findFirst()
+                .orElseThrow(() -> new IOException("混用来源已失效「"+part.name()+"」，请检查分流。"));
+            if (Arrays.equals(part.source(),latest.source())) parts.add(part);
+            else {
+                parts.add(new SubscriptionMix.Part(part.id(),part.name(),latest.source()));
+                changed = true;
+            }
+        }
+        return changed ? owner.withMix(parts) : owner;
+    }
+
+    private ApplyMethod apply(byte[] generated, State state, boolean recreateTun, List<State> backupProfiles,
+                              TunChange tunChange, List<State> replacements) throws Exception {
         boolean restoringBackup = backupProfiles != null;
         Module.Status before = Module.status();
         if (restoringBackup && before.phase() != Module.Phase.STOPPED) throw new IOException("请先停止 TUN。");
@@ -889,6 +960,12 @@ final class RoutingStore {
             throw new IOException("首次切换到其他协议栈时，请选择「保存并重连」，以便立即验证。");
         }
         TunSettings effectiveTun = newTun == null ? oldTun : newTun;
+        if (state != null && !state.mix().isEmpty()) {
+            List<State> sources = new ArrayList<>(restoringBackup ? backupProfiles :
+                replacements != null ? replacements : inactiveProfiles(object));
+            if (!restoringBackup && object != null) sources.add(activeState(object));
+            state = refreshParts(state,sources);
+        }
         byte[] merged = state == null ? generated : render(state, effectiveTun, before);
         if (state != null) checkExperimentalAccess(state);
         State saved = object == null ? null : activeState(object);
@@ -900,7 +977,7 @@ final class RoutingStore {
         if (state != null) {
             state = identify(state, current == null ? "" : current.subscription());
             boolean profileChanged = current == null || !identity(current).equals(identity(state))
-                || !Arrays.equals(current.source(), state.source()) || !current.privateNodes().equals(state.privateNodes());
+                || !current.mix().equals(state.mix()) || !Arrays.equals(current.source(), state.source()) || !current.privateNodes().equals(state.privateNodes());
             if (!state.bypassedApps().isEmpty() || before.protection && profileChanged) {
                 ProtectionPolicy protection = protectionPolicy(before);
                 if (profileChanged) {
@@ -914,13 +991,13 @@ final class RoutingStore {
         boolean unchanged = !recreateTun && before.enabled && Arrays.equals(merged, previous);
         if (unchanged) {
             if (state == null) return ApplyMethod.UNCHANGED;
-            if (!restoringBackup && current == saved) {
+            if (!restoringBackup && replacements == null && current == saved) {
                 save(state);
                 return ApplyMethod.UNCHANGED;
             }
         }
         byte[] nextRouting = state == null ? null : encodeProfiles(state, restoringBackup ? encodeInactiveProfiles(state, backupProfiles)
-            : switchingTo(state, current, object), effectiveTun);
+            : replacements != null ? encodeInactiveProfiles(state,replacements) : switchingTo(state, current, object), effectiveTun);
         if (unchanged) {
             restoreSnapshot(nextRouting);
             return ApplyMethod.UNCHANGED;
@@ -928,6 +1005,15 @@ final class RoutingStore {
         boolean reconnect = before.installed() && !before.state.equals("stopped");
         List<Controller.Group> selections = !deferred && before.state.equals("running") && before.control
             ? Controller.groups().values() : Collections.emptyList();
+        boolean switching = saved != null && state != null && !identity(saved).equals(identity(state));
+        List<Controller.Group> nextSelections = switching ? new ArrayList<>() : new ArrayList<>(selections);
+        if (state != null && (switching || !state.mix().isEmpty())) {
+            var preferences = context.getSharedPreferences("MainActivity",Context.MODE_PRIVATE);
+            var remembered = SelectorMemory.selections(SelectorMemory.parse(preferences.getString(SelectorMemory.KEY,"{}")),state);
+            Set<String> live = new HashSet<>();
+            for (var group : nextSelections) live.add(group.name());
+            for (var group : remembered) if (!live.contains(group.name())) nextSelections.add(group);
+        }
         boolean reload = canReload(before, saved, state, previous, recreateTun, oldTun);
         ProfileApplyJournal.Pending pending = state == null || restoringBackup ? null : new ProfileApplyJournal.Pending(
             ProfileApplyJournal.digest(previous), ProfileApplyJournal.digest(merged), ProfileApplyJournal.digest(snapshot()),
@@ -944,9 +1030,11 @@ final class RoutingStore {
                 restoreSnapshot(pending.newRouting());
                 method = ApplyMethod.SAVED;
             } else {
-                method = applyPrepared(before, nextRouting, merged, previous, reconnect, selections, reload, pending, newTun, oldTun);
+                method = applyPrepared(before, nextRouting, merged, previous, reconnect, selections, nextSelections, reload, pending, newTun, oldTun);
             }
             if (pending != null) journal.clear();
+            if (!reconnect && !nextSelections.isEmpty())
+                context.getSharedPreferences("MainActivity",Context.MODE_PRIVATE).edit().putBoolean(SelectorMemory.PENDING,true).apply();
             return method;
         } catch (Exception error) {
             if (pending != null) {
@@ -960,7 +1048,7 @@ final class RoutingStore {
     }
 
     private ApplyMethod applyPrepared(Module.Status before, byte[] nextRouting, byte[] merged, byte[] previous, boolean reconnect,
-                                      List<Controller.Group> selections, boolean reload, ProfileApplyJournal.Pending pending,
+                                      List<Controller.Group> selections, List<Controller.Group> nextSelections, boolean reload, ProfileApplyJournal.Pending pending,
                                       TunSettings verifyTun, TunSettings savedTun) throws Exception {
         String token = pending == null ? "" : pending.liveToken();
         if (reload) {
@@ -976,7 +1064,7 @@ final class RoutingStore {
                     Controller.mode();
                 }
                 public void commit() throws Exception { restoreSnapshot(pending.newRouting()); }
-                public void restoreSelections() throws Exception { Controller.restoreSelections(selections); }
+                public void restoreSelections() throws Exception { Controller.restoreSelections(nextSelections); }
                 public void rollback() throws Exception {
                     requireSafeRollback(pending);
                     Module.run(Module.Command.STOP, null);
@@ -1034,7 +1122,7 @@ final class RoutingStore {
             throw error;
         }
         if (reconnect) {
-            try { Controller.restoreSelections(selections); }
+            try { Controller.restoreSelections(nextSelections); }
             catch (Exception error) {
                 throw new SelectionRestoreFailure(error);
             }

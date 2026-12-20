@@ -288,6 +288,26 @@ pub fn create_router(state: Arc<AppState>) -> Router {
 mod minclash_api;
 
 async fn connections_json(state: &AppState) -> String {''')
+    # Keep names unique in the API and selector cache across provider refreshes.
+    provider = "crates/meow-config/src/proxy_provider.rs"
+    anchor = "            match self.parse_node(raw_map, raw_name, &mut declared) {"
+    replace(provider, anchor, """            let mut scoped;
+            let (raw_map, raw_name) = if let Some((id, _)) = self.name.split_once("::")
+                .filter(|(id, _)| id.len() == 18 && id.starts_with("MC") && id[2..].bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                scoped = raw_map.clone();
+                scoped.insert("name".into(), serde_json::Value::String(format!("{id}::{raw_name}")));
+                if let Some(v) = scoped.get_mut("dialer-proxy") {
+                    if let Some(hop) = v.as_str().filter(|s| !matches!(*s, "" | "DIRECT" | "REJECT" | "PASS")) {
+                        *v = serde_json::Value::String(format!("{id}::{hop}"));
+                    }
+                }
+                (&scoped, scoped["name"].as_str().unwrap())
+            } else { (raw_map, raw_name) };
+""" + anchor)
+    replace(provider, "        let name = proxy.name();", """        let name = proxy.name();
+        let name = name.split_once("::").filter(|(id, _)| id.len() == 18 && id.starts_with("MC")
+            && id[2..].bytes().all(|b| b.is_ascii_hexdigit())).map_or(name, |(_, raw)| raw);""")
     plan.write()
 
 

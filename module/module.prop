@@ -1,7 +1,7 @@
 id=minclash
 name=MinClash Root TUN
-version=1.3.2
-versionCode=54
-revision=44
+version=1.3.3
+versionCode=55
+revision=45
 author=MinClash
 description=Rust meow-rs ARM64 with application protection and strict DNS, with Go Mihomo for compatibility.

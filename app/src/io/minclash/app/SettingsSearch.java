@@ -46,7 +46,7 @@ final class SettingsSearch {
 
     private static String keywords(String id) {
         return switch (id) {
-            case "module" -> "安装内置模块|模块更新内容|导出模块安装包|SKRoot 独立安装与移除";
+            case "module" -> "运行组件|轻量模块|安装内置模块|模块更新内容|导出模块安装包|SKRoot 独立安装与移除";
             case "notification" -> "节点浮窗使用「代理组与节点」|当前应用分流|悬浮窗权限|使用情况访问权限|后台运行设置|自启动与省电|系统通知设置|通知显示位置与置顶|切换代理模式";
             case "subscription" -> "剩余流量与百分比|有效期|到期提醒天数|通知权限";
             case "private-nodes" -> "私人出口|私人节点 YAML|指定应用分流";

@@ -129,7 +129,7 @@ class ModuleBuildCheck(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     build.read_module_archive(self.module)
 
-    def test_default_build_emits_mihomo_source_and_same_module_used_for_apk(self):
+    def test_default_build_embeds_production_split_and_exports_runtime(self):
         data = self.make_module()
         source = self.root / "mihomo-source.tar.gz"
         source.write_bytes(b"core source")
@@ -147,18 +147,21 @@ class ModuleBuildCheck(unittest.TestCase):
             patch.object(build, "build_mihomo", return_value=(None, None, source)) as core_builder,
             patch.object(build, "build_default_rust", return_value=self.root / "rust") as rust_builder,
             patch.object(build, "build_module", return_value=self.module) as module_builder,
+            patch.object(build, "session_dex", return_value=b"dex"),
+            patch("split_package.build_production", return_value=(b"outer", b"inner")) as split,
             patch("sys.argv", ["build.py"]),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             build.main()
 
-        core_builder.assert_called_once()
+        core_builder.assert_not_called()
         rust_builder.assert_called_once()
-        module_builder.assert_called_once_with(None, None, rust_default=self.root / "rust")
-        self.assertEqual((output / source.name).read_bytes(), source.read_bytes())
-        self.assertEqual((output / self.module.name).read_bytes(), data)
+        module_builder.assert_called_once_with(None, None, rust_default=self.root / "rust", standalone=True)
+        split.assert_called_once_with(data, b"dex")
+        self.assertEqual((output / (self.module.stem + "-split.zip")).read_bytes(), b"outer")
+        self.assertEqual((output / (self.module.stem + "-runtime.zip")).read_bytes(), b"inner")
         with zipfile.ZipFile(output / "MinClash.apk") as apk:
-            self.assertEqual(apk.read("assets/minclash-module.zip"), data)
+            self.assertEqual(apk.read("assets/minclash-module.zip"), b"outer")
 
     def test_rust_trial_and_rust_only_modules_use_separate_archives(self):
         elf = bytearray(64)

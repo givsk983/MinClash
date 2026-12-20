@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Actual session transitions with disposable files and simulated Android commands.
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+rt=$work/rt
+tmp=$work/tmp
+data=$work/data
+mod=$work/mod
+pending=$work/pending
+state=$rt/state
+mkdir -p "$tmp" "$data" "$mod" "$rt/versions"
+echo profile > "$data/config.yaml"
+a=$(printf '%064d' 1)
+b=$(printf '%064d' 2)
+tx=$(printf '%064d' 3)
+tr -d '\r' < experiments/lightweight/state.sh > "$work/state.sh"
+. "$work/state.sh"
+echo simulated-boot > "$work/boot-id"
+sed -e "s|/proc/sys/kernel/random/boot_id|$work/boot-id|g" -e 's|/system/bin/sh |simulate |g' -e 's|    CLASSPATH=.*|    echo "{}"|' experiments/lightweight/session.sh | tr -d '\r' > "$work/session.sh"
+ip() { echo "1: lo: <UP>"; }
+regular() { [ -f "$1" ]; }
+absent() { [ ! -e "$1" ]; }
+available() { absent "$mod/disable"; }
+verify_key() { [ "$1" = "$a" ] || [ "$1" = "$b" ]; }
+file_digest() { if [[ $1 = /proc/* ]]; then echo "$tx"; else sha256sum "$1" | cut -d ' ' -f1; fi; }
+sync() { :; }
+timeout() { echo "HTTP/1.0 200 OK"; }
+readlink() { echo "$rt/versions/$(cat "$data/live")/bin/meow"; }
+simulate() {
+    case "$2" in
+        validate) read -r size; [ "$(wc -c)" -eq "$size" ] ;;
+        protection-early) touch "$data/guard" ;;
+        stop) [ -f "$data/guard" ] || exit 1; rm -f "$data/live" "$data/core.pid" ;;
+        start)
+            if [[ $1 = */"$b"/* && -e $data/reject ]]; then return 1; fi
+            basename "$(dirname "$1")" > "$data/live"
+            echo '42 stamp' > "$data/core.pid" ;;
+        status)
+            if [ ! -e "$data/live" ]; then echo state=stopped
+            elif [ -e "$data/offline" ]; then echo state=waiting_network
+            else printf 'state=running\ncore_running=1\ncore_session=boot:42:stamp\ntun4=1\ncontroller_ready=1\n'; fi ;;
+    esac
+}
+trial() ( . "$work/session.sh" )
+prepare() {
+    printf 'format=1\nphase=prepared\nselected=%s\ngood=%s\nprevious=-\ncandidate=%s\nfailed=-\ntransaction=%s\nboot=-\nsession=-\ngeneration=-\nintent=stop\nresult=none\n' "$a" "$a" "$b" "$tx" > "$state"
+    simulate "$rt/versions/$a/control.sh" start
+}
+prepare
+trial apply "$tx"
+grep -qx phase=confirmed "$state"
+grep -qx "previous=$a" "$state"
+prepare
+touch "$data/reject"
+trial apply "$tx"
+grep -qx phase=rollback "$state"
+grep -qx "failed=$b" "$state"
+grep -qx "$a" "$data/live"
+rm "$data/reject"
+prepare
+touch "$data/offline"
+trial start
+grep -qx result=offline "$state"
+rm "$data/offline"
+trial watch
+grep -qx phase=confirmed "$state"
+echo 'PASS: live apply, failed start rollback, offline resume'
+
+rm "$data/live"
+trial watch
+grep -qx "$b" "$data/live"
+rm "$data/live"
+touch "$rt/stop-request"
+if trial watch; then exit 1; fi
+[ ! -e "$data/live" ]
+rm "$rt/stop-request"
+echo other-boot > "$work/boot-id"
+if trial watch; then exit 1; fi
+[ ! -e "$data/live" ]
+echo 'PASS: lost supervisor, manual stop, prior boot'

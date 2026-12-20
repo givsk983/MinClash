@@ -4,6 +4,7 @@ import java.io.IOException;
 
 public final class ConnectionRefreshCheck {
     public static void main(String[] args) throws Exception {
+        probeResponses();
         ConnectionRefresh gate = new ConnectionRefresh();
         require(gate.beginRead(), "initial read starts"); int revision = gate.revision();
         for (int i = 0; i < 1000; i++) require(!gate.beginRead(), "refresh bursts coalesced");
@@ -35,8 +36,27 @@ public final class ConnectionRefreshCheck {
         reject("HTTP/1.1 200 OK\r\nContent-Length: invalid\r\n\r\n", false);
         reject("HTTP/1.1 500 SECRET TOKEN\r\n\r\nsecret-body", false);
         reject("not HTTP", false);
-        System.out.println("PASS: coalesced refreshes, both action/read orderings, late-result isolation, legacy HTTP status and truncated UTF-8 responses.");
+        System.out.println("PASS: delay classification, coalesced refreshes, both action/read orderings, late-result isolation, legacy HTTP status and truncated UTF-8 responses.");
     }
+    private static void probeResponses() throws Exception {
+        String ok = "HTTP/1.0 200 OK\r\n\r\n";
+        String timeout = "HTTP/1.1 504\r\nContent-Length: 21\r\n\r\n{\"message\":\"Timeout\"}";
+        String failed = "HTTP/1.1 503\r\n\r\n{\"message\":\"An error occurred in the delay test\"}";
+        require(ProbeOutcome.parse(ok + "{\"delay\":42}\n", false).delayMs() == 42, "legacy delay");
+        require(ProbeOutcome.parse(timeout, true).kind() == ProbeOutcome.Kind.TIMEOUT, "verified timeout");
+        require(ProbeOutcome.parse(failed, true).kind() == ProbeOutcome.Kind.FAILED, "verified transport failure");
+        reject(timeout, false);
+        reject(failed, false);
+        for (String response : new String[]{timeout, failed})
+            require(ProbeOutcome.parse(response, false) == ProbeOutcome.UNKNOWN, "unverified error ignored");
+        for (String response : new String[]{"", "Timeout", timeout.replace("21", "22"), timeout.replace("504", "503"),
+                failed.replace("503", "500"), failed.replace("503", "401"), failed.replace("503", "404"),
+                failed.replace("error", "issue"), ok + "{\"delay\":0}", ok + "{\"delay\":-1}", ok + "{\"delay\":3.5}",
+                ok + "{\"delay\":2147483648}", ok + "{\"delay\":\"12\"}", ok + "{\"delay\":12}junk",
+                ok + "{\"delay\":1,\"delay\":2}", ok + "{\"delay\":7"})
+            require(ProbeOutcome.parse(response, true) == ProbeOutcome.UNKNOWN, "invalid probe ignored");
+    }
+
     private static void reject(String reply, boolean missingOkay) throws Exception {
         try { ControlResponse.body(reply, missingOkay); throw new AssertionError("invalid response accepted"); }
         catch (IOException expected) { require(!expected.getMessage().contains("SECRET") && !expected.getMessage().contains("secret-body"), "server response not exposed in errors"); }

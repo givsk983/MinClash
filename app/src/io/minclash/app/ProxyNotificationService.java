@@ -295,7 +295,16 @@ public final class ProxyNotificationService extends Service {
         main.postDelayed(poll, interactive ? SAMPLE_INTERVAL : IDLE_POLL_INTERVAL);
     }
 
+    private int outletGeneration = -1;
+
     private Sample sample() {
+        int generation = RoutingStore.generation(this);
+        if (generation != outletGeneration) {
+            try {
+                new RoutingStore(this).read();
+                outletGeneration = generation;
+            } catch (Exception ignored) { }
+        }
         long now = SystemClock.elapsedRealtime();
         boolean interactive = getSystemService(PowerManager.class).isInteractive();
         ForegroundApp.App app = new ForegroundApp.App(null, "MinClash");

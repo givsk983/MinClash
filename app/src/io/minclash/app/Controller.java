@@ -112,11 +112,11 @@ final class Controller {
     }
 
     static long coreMemory() throws Exception {
-        String value = Module.runRoot(Module.MODULE_DIR + """
+        String value = Module.runRoot(Module.RUNTIME_DIR + """
             read -r pid stamp boot < /data/adb/minclash/core.pid || exit 1
             case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
             case "$(readlink /proc/$pid/exe)" in
-                "$MODDIR/bin/mihomo"|"$MODDIR/bin/meow") ;;
+                "$RUNDIR/bin/mihomo"|"$RUNDIR/bin/meow") ;;
                 *) exit 1 ;;
             esac
             [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || exit 1
@@ -255,12 +255,21 @@ final class Controller {
     }
 
     static int testDelay(String outlet, String provider, NetworkCheck target) throws Exception {
+        try { return new JSONObject(probe(delayPath(outlet, provider, target))).getInt("delay"); }
+        catch (IOException error) { return 0; }
+    }
+
+    static ProbeOutcome measureDelay(String outlet, String provider, NetworkCheck target, boolean verified) throws Exception {
+        String path = delayPath(outlet, provider, target);
+        try { return ProbeOutcome.parse(exchange("GET", path, "", true), verified && provider.isEmpty()); }
+        catch (IOException error) { return ProbeOutcome.UNKNOWN; }
+    }
+
+    private static String delayPath(String outlet, String provider, NetworkCheck target) {
         String node = Uri.encode(outlet);
         String path = provider.isEmpty() ? "/proxies/" + node + "/delay"
             : "/providers/proxies/" + Uri.encode(provider) + "/" + node + "/healthcheck";
-        path += "?timeout=3500&expected=" + target.expectedStatus + "&url=" + Uri.encode(target.endpoint.toString());
-        try { return new JSONObject(probe(path)).getInt("delay"); }
-        catch (IOException error) { return 0; }
+        return path + "?timeout=3500&expected=" + target.expectedStatus + "&url=" + Uri.encode(target.endpoint.toString());
     }
 
     static String probeOutlet(List<String> route, String outlet) {
@@ -276,10 +285,10 @@ final class Controller {
     }
 
     static Group primaryGroup(Mode mode, List<Group> groups) {
-        Group primary = groups.stream().filter(group -> !group.hidden()).filter(group -> mode == Mode.GLOBAL
+        Group primary = groups.stream().filter(group -> !group.hidden() && SubscriptionMix.scope(group.name()).isEmpty()).filter(group -> mode == Mode.GLOBAL
             ? ProxyGroupSection.isGlobal(group.name()) : ProxyGroupSection.isProxies(group.name())).findFirst().orElse(null);
         if (primary == null && mode != Mode.GLOBAL) {
-            primary = groups.stream().filter(group -> !group.hidden() && ProxyGroupSection.of(group.name()) == ProxyGroupSection.MAIN
+            primary = groups.stream().filter(group -> !group.hidden() && SubscriptionMix.scope(group.name()).isEmpty() && ProxyGroupSection.of(group.name()) == ProxyGroupSection.MAIN
                 && !ProxyGroupSection.isGlobal(group.name())).min(Comparator.comparing(Group::automatic)).orElse(null);
         }
         return primary;
@@ -313,7 +322,7 @@ final class Controller {
         return switch (name) {
             case "DIRECT" -> "直连";
             case "REJECT", "REJECT-DROP" -> "拒绝连接";
-            default -> name;
+            default -> SubscriptionMix.label(name);
         };
     }
 
@@ -348,14 +357,17 @@ final class Controller {
     }
 
     private static String request(String method, String path, String body, boolean probe, boolean missingOkay) throws Exception {
+        return ControlResponse.body(exchange(method, path, body, probe), missingOkay);
+    }
+
+    private static String exchange(String method, String path, String body, boolean probe) throws Exception {
         String request = method + " " + path + " HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n"
             + "Content-Type: application/json\r\nContent-Length: " + body.getBytes(StandardCharsets.UTF_8).length
             + "\r\n\r\n" + body;
         byte[] payload = request.getBytes(StandardCharsets.UTF_8);
         // Read-only probes can outlive a core restart and must not hold the module's action lock.
-        String reply = probe ? Module.runRoot(Module.MODULE_DIR + "exec $MODDIR/bin/socket-request /data/adb/minclash/control.sock",
+        return probe ? Module.runRoot(Module.RUNTIME_DIR + "exec $RUNDIR/bin/socket-request /data/adb/minclash/control.sock",
             Module.Command.API, payload, 10) : Module.run(Module.Command.API, payload);
-        return ControlResponse.body(reply, missingOkay);
     }
 
     private Controller() {}

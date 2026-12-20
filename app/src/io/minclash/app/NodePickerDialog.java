@@ -44,9 +44,19 @@ final class NodePickerDialog {
     private final Supplier<String> activeAddress;
     private final Consumer<String> message;
     private AlertDialog policyDialog;
+    private PolicyAdapter activeAdapter;
+    private final Supplier<NetworkChanges.Route> network;
+    private final Supplier<NodeSampling.Core> core;
+
+    void networkChanged() {
+        if (activeAdapter != null && activeAdapter.nodePicker) activeAdapter.tests.networkChanged();
+    }
 
     NodePickerDialog(Activity activity, AppUi ui, SharedPreferences prefs, Handler main, BooleanSupplier busy,
-                     Supplier<String> activeAddress, Consumer<String> message) {
+                     Supplier<String> activeAddress, Consumer<String> message,
+                     Supplier<NetworkChanges.Route> network, Supplier<NodeSampling.Core> core) {
+        this.network = network;
+        this.core = core;
         this.activity = activity;
         this.ui = ui;
         this.prefs = prefs;
@@ -68,7 +78,7 @@ final class NodePickerDialog {
         List<PolicyItem> items = new ArrayList<>();
         for (int i = 0; i < ordered.size(); i++) {
             Controller.Group group = ordered.get(i);
-            items.add(new PolicyItem(group.name(), "当前出口 · " + groupRoute(group, byName),
+            items.add(new PolicyItem(SubscriptionMix.original(group.name()), "当前出口 · " + groupRoute(group, byName),
                 group.current().equals("DIRECT") ? "直连" : group.automatic() ? "自动" : "手动", false, true, i,
                 ProxyGroupSection.of(group.name()).label));
         }
@@ -97,7 +107,7 @@ final class NodePickerDialog {
             items.add(new PolicyItem(Controller.outletLabel(option), detail,
                 selected ? "当前" : "", selected, false, i, ""));
         }
-        show(group.name() + " · 选择出口", group.options().size() + " 个选项 · 点击切换", "搜索节点或代理组", items,
+        show(SubscriptionMix.label(group.name()) + " · 选择出口", group.options().size() + " 个选项 · 点击切换", "搜索节点或代理组", items,
             (dialog, index) -> {
                 dialog.dismiss();
                 String option = group.options().get(index);
@@ -137,9 +147,11 @@ final class NodePickerDialog {
         if (browseGroups != null) builder.setPositiveButton("所有代理组", (dialog, which) -> browseGroups.run());
         AlertDialog dialog = builder.show();
         policyDialog = dialog;
+        activeAdapter = adapter;
         adapter.list = dialog.getListView();
         dialog.setOnDismissListener(dismissed -> {
             adapter.close();
+            if (activeAdapter == adapter) activeAdapter = null;
             if (policyDialog == dialog) policyDialog = null;
         });
         dialog.getListView().setDivider(null);
@@ -187,10 +199,25 @@ final class NodePickerDialog {
                 searchKeys.add((item.title() + " " + item.detail()).toLowerCase(Locale.ROOT));
             }
             favoritesKey = NodeList.favoritesKey(activeAddress.get());
-            favorites = new LinkedHashSet<>(prefs.getStringSet(favoritesKey, java.util.Collections.emptySet()));
+            favorites = new LinkedHashSet<>();
+            Map<String,Set<String>> saved = new java.util.HashMap<>();
+            for (String name : names) {
+                String scope = SubscriptionMix.scope(name);
+                Set<String> entries = saved.computeIfAbsent(scope, key ->
+                    prefs.getStringSet(SubscriptionMix.favoritesKey(key,favoritesKey),java.util.Collections.emptySet()));
+                if (entries.contains(SubscriptionMix.original(name))) favorites.add(name);
+            }
             sortByDelay = prefs.getBoolean("node_sort_delay", false);
             hideFailed = prefs.getBoolean("node_hide_failed", false);
-            tests = new NodeLatencyBatch(name -> Controller.testDelay(name, provider, NetworkCheck.GOOGLE), this::measurementsChanged);
+            // Stage A retains only the latest result per digest for the lifetime of this picker.
+            Map<String, NodeSampling.Sample> latest = new java.util.HashMap<>();
+            NodeSampling sampling = nodePicker && provider.isEmpty()
+                ? NodeSampling.picker(activity.getApplicationContext(), configGeneration, network, core,
+                    sample -> latest.put(sample.digest(), sample)) : null;
+            tests = new NodeLatencyBatch(name -> {
+                NodeSampling.Core current = core.get();
+                return Controller.measureDelay(name, provider, NetworkCheck.GOOGLE, current != null && current.verified());
+            }, this::measurementsChanged, individual -> sampling == null ? null : sampling.begin(individual));
             measurement = tests.snapshot();
         }
 
@@ -396,8 +423,13 @@ final class NodePickerDialog {
             }
             holder.favorite().setContentDescription((favorite ? "取消收藏 " : "收藏 ") + item.title());
             holder.favorite().setOnClickListener(view -> {
-                if (!favorites.add(name)) favorites.remove(name);
-                prefs.edit().putStringSet(favoritesKey, new LinkedHashSet<>(favorites)).apply();
+                if (configGeneration != RoutingStore.generation(activity)) return;
+                String key = SubscriptionMix.favoritesKey(SubscriptionMix.scope(name),favoritesKey);
+                String original = SubscriptionMix.original(name);
+                Set<String> stored = new LinkedHashSet<>(prefs.getStringSet(key,java.util.Collections.emptySet()));
+                if (favorites.add(name)) stored.add(original);
+                else { favorites.remove(name); stored.remove(original); }
+                prefs.edit().putStringSet(key,stored).apply();
                 refreshItems();
             });
             holder.badge().setTag(item);

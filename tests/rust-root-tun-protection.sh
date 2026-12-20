@@ -50,6 +50,10 @@ for tool in iptables ip6tables; do
     in_peer "$tool" -A INPUT -i peera -p udp --dport 43891
 done
 [ "$(direct_packets)" = "$(printf '0\n0')" ]
+if command -v protected_switch >/dev/null 2>&1; then
+    protected_switch second confirmed
+    protected_switch fault rollback
+fi
 ./tun_probe baseline
 reachable=$(direct_packets)
 [ "$reachable" != "$(printf '0\n0')" ]

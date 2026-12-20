@@ -18,9 +18,12 @@ public final class NodePickerCheck {
             selectionIdentity();
             boundedBatch();
             burst();
+            identity();
+            sampling();
             cancelledResults();
+            switchDuringBatch();
             individualDirect();
-            System.out.println("PASS: node identity after sorting/filtering, subscription-scoped favorites, bounded probes, cancellation and stale results.");
+            System.out.println("PASS: node identity, favorites, 500 samples, bounded probes, cancellation, network handoff and stale results.");
         } finally {
             RoutingStore.WORKER.shutdownNow();
         }
@@ -51,16 +54,124 @@ public final class NodePickerCheck {
     private static void burst() throws Exception {
         RecordingPool pool = new RecordingPool();
         AtomicInteger changes = new AtomicInteger();
-        try (NodeLatencyBatch batch = new NodeLatencyBatch(pool, name -> 17, changes::incrementAndGet)) {
-            List<String> names = new ArrayList<>();
-            for (int i = 0; i < 500; i++) names.add("proxy" + i);
+        var events = new ArrayList<NodeSampling.Sample>();
+        var queue = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+        var route = new NetworkChanges.Route(1, NetworkChanges.Transport.WIFI);
+        var nodes = new java.util.LinkedHashMap<String, String>();
+        for (int i = 0; i < 500; i++) nodes.put("proxy" + i, "digest" + i);
+        var sampling = new NodeSampling(queue::add, 1, () -> 1, () -> route,
+            () -> new NodeSampling.Core("session", true), verified -> nodes, events::add);
+        try (NodeLatencyBatch batch = new NodeLatencyBatch(pool, name -> ProbeOutcome.delay(17),
+                changes::incrementAndGet, sampling::begin)) {
+            List<String> names = new ArrayList<>(nodes.keySet());
             require(batch.start(names), "large group starts");
             for (int i = 0; i < 3; i++) require(pool.finished.poll(2, TimeUnit.SECONDS) != null, "burst drained");
             require(changes.get() == 3, "before the UI consumes a snapshot, signal start, progress and finish only");
             var result = batch.snapshot();
+            batch.snapshot();
+            queue.forEach(Runnable::run);
+            require(events.size() == 500 && events.stream().map(NodeSampling.Sample::digest).distinct().count() == 500
+                && events.stream().map(NodeSampling.Sample::batch).distinct().count() == 1,
+                "one independent completion per node despite merged progress and repeated snapshots");
             require(!result.running() && result.completed() == 500 && result.delays().size() == 500,
                 "coalescing retains every measurement");
         }
+    }
+
+    private static Map<String, String> index(String yaml, String address, String local) throws Exception {
+        var state = new RoutingStore.State(yaml.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+            Map.of(), address, List.of(), Set.of(), local, "", "");
+        return NodeIdentity.index(state, new javax.crypto.spec.SecretKeySpec(new byte[32], "HmacSHA256"));
+    }
+
+    private static void identity() throws Exception {
+        String node = "  - {name: HK, type: ss, server: host, port: 443, password: secret, opts: {path: /ws}}\n";
+        String yaml = "proxies:\n" + node;
+        String address = "https://example.org/sub?token=secret";
+        String digest = index(yaml, address, "").get("HK");
+        require(digest != null && !digest.contains("secret"), "only digest retained");
+        require(index(yaml.replace("name: HK, type: ss", "type: ss, name: HK") + "rules: []\n", address, "")
+            .get("HK").equals(digest), "map order and unrelated rules ignored");
+        for (String changed : List.of(yaml.replace("host", "other"), yaml.replace("443", "444"),
+                yaml.replace("/ws", "/other"), yaml.replace("HK", "JP"), yaml.replace("ss,", "vmess,")))
+            require(!index(changed, address, "").containsValue(digest), "endpoint changes isolate samples");
+        require(!index(yaml, address + "2", "").containsValue(digest)
+            && !index(yaml, "", address).containsValue(digest)
+            && !index(yaml, "", "a").equals(index(yaml, "", "b")), "profile namespaces isolated");
+        String mixed = yaml + "proxy-providers: {dynamic: {}}\n";
+        var state = new RoutingStore.State(mixed.getBytes(java.nio.charset.StandardCharsets.UTF_8), Map.of(), address);
+        require(NodeIdentity.index(state, new javax.crypto.spec.SecretKeySpec(new byte[32], "HmacSHA256"), true)
+            .equals(Map.of("HK", digest)), "verified static precedence keeps explicit nodes only");
+        require(index(yaml, "", "").isEmpty(), "missing profile identity");
+        for (String invalid : List.of(yaml + node, yaml + "proxy-groups:\n  - {name: HK, type: select}\n",
+                yaml.replace("HK", "DIRECT"), yaml.replace("HK", Profile.PRIVATE_OUTLET),
+                yaml.replace("port: 443", "dialer-proxy: X, port: 443"), yaml + "proxy-providers: {dynamic: {}}\n"))
+            require(index(invalid, address, "").isEmpty(), "ambiguous or special nodes skipped");
+    }
+
+    private static void sampling() {
+        var changes = new NetworkChanges<Integer, String>();
+        var wifi = NetworkChanges.Transport.WIFI;
+        var mobile = NetworkChanges.Transport.MOBILE;
+        var unknown = NetworkChanges.Transport.UNKNOWN;
+        require(NetworkChanges.Transport.classify(true, true, true, false, false) == unknown
+            && NetworkChanges.Transport.classify(true, false, true, true, false) == unknown
+            && NetworkChanges.Transport.classify(false, false, true, false, false) == unknown, "vpn, ambiguous or offline");
+        var queue = new java.util.ArrayDeque<Runnable>();
+        var samples = new ArrayList<NodeSampling.Sample>();
+        var config = new AtomicInteger(7);
+        var core = new java.util.concurrent.atomic.AtomicReference<>(new NodeSampling.Core("session", true));
+        var sampling = new NodeSampling(queue::add, 7, config::get, changes::route, core::get,
+            verified -> Map.of("HK", "digest"), samples::add);
+        require(sampling.begin(false) == null, "unknown transport");
+        changes.available(1);
+        changes.transport(1, wifi);
+        var event = new NodeLatencyBatch.Completion("HK", ProbeOutcome.delay(25), 100);
+        var batch = sampling.begin(false);
+        batch.accept(event);
+        require(samples.isEmpty(), "delivery deferred");
+        changes.available(1);
+        changes.transport(1, wifi);
+        changes.lost(2);
+        queue.remove().run();
+        require(samples.size() == 1 && samples.get(0).digest().equals("digest") && !samples.get(0).individual(),
+            "initial callback and stale loss ignored");
+        batch.accept(event);
+        changes.available(2);
+        changes.transport(2, mobile);
+        changes.available(1);
+        changes.transport(1, wifi);
+        queue.remove().run();
+        sampling.begin(true).accept(event);
+        sampling.invalidate();
+        queue.remove().run();
+        sampling.begin(true).accept(event);
+        config.incrementAndGet();
+        queue.remove().run();
+        config.set(7);
+        sampling.begin(true).accept(event);
+        core.set(new NodeSampling.Core("legacy", false));
+        queue.remove().run();
+        var single = sampling.begin(true);
+        single.accept(new NodeLatencyBatch.Completion("group", ProbeOutcome.delay(20), 100));
+        single.accept(new NodeLatencyBatch.Completion("HK", ProbeOutcome.UNKNOWN, 100));
+        single.accept(new NodeLatencyBatch.Completion("HK", new ProbeOutcome(ProbeOutcome.Kind.FAILED, 0), 100));
+        queue.forEach(Runnable::run);
+        queue.clear();
+        require(samples.size() == 1, "round trip, clear, config, restart, group and unknown outcomes discarded");
+        single.accept(event);
+        queue.remove().run();
+        require(samples.size() == 2 && !samples.get(1).verified() && samples.get(1).individual(), "legacy success only");
+        core.set(new NodeSampling.Core("verified", true));
+        sampling.begin(true).accept(new NodeLatencyBatch.Completion("HK",
+            new ProbeOutcome(ProbeOutcome.Kind.TIMEOUT, 0), 101));
+        queue.remove().run();
+        require(samples.size() == 3 && samples.get(2).outcome().kind() == ProbeOutcome.Kind.TIMEOUT,
+            "verified failure is delivered");
+        sampling.begin(true).accept(event);
+        changes.lost(1);
+        queue.remove().run();
+        require(samples.size() == 3 && sampling.begin(true) == null, "offline results discarded");
     }
 
     private static void boundedBatch() throws Exception {
@@ -116,6 +227,7 @@ public final class NodePickerCheck {
         CountDownLatch oldEntered = new CountDownLatch(1);
         CountDownLatch releaseOld = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
+        var events = new java.util.concurrent.ConcurrentLinkedQueue<NodeLatencyBatch.Completion>();
         NodeLatencyBatch batch = new NodeLatencyBatch(pool, name -> {
             if (calls.incrementAndGet() == 1) {
                 oldEntered.countDown();
@@ -125,10 +237,10 @@ public final class NodePickerCheck {
                     try { released = releaseOld.await(3, TimeUnit.SECONDS); }
                     catch (InterruptedException ignored) { }
                 }
-                return 900;
+                return ProbeOutcome.delay(900);
             }
-            return 25;
-        }, () -> {});
+            return ProbeOutcome.delay(25);
+        }, () -> {}, individual -> events::add);
         try {
             batch.start(List.of("same"));
             require(oldEntered.await(2, TimeUnit.SECONDS), "old probe entered");
@@ -141,13 +253,41 @@ public final class NodePickerCheck {
             require(pool.finished.poll(2, TimeUnit.SECONDS) != null, "old cancelled worker exits");
             require(batch.snapshot().completed() == 1 && batch.snapshot().delays().get("same") == 25,
                 "late old result cannot overwrite or advance the new batch");
+            require(events.size() == 1 && events.element().outcome().delayMs() == 25, "late result never delivered");
             require(!batch.start(List.of("DIRECT", "REJECT")), "built-in-only groups cannot begin an empty batch");
             require(batch.snapshot().delays().get("same") == 25, "empty batch preserves completed measurements");
+            batch.networkChanged();
+            require(batch.snapshot().delays().isEmpty() && batch.snapshot().total() == 0, "handoff clears old badges");
+            require(batch.startOne("same") && pool.finished.poll(2, TimeUnit.SECONDS) != null,
+                "no cooldown on new network");
         } finally {
             releaseOld.countDown();
             batch.close();
             require(pool.awaitTermination(2, TimeUnit.SECONDS), "cancelled worker is released");
         }
+    }
+
+    private static void switchDuringBatch() throws Exception {
+        RecordingPool pool = new RecordingPool();
+        var entered = new CountDownLatch(3);
+        var release = new CountDownLatch(1);
+        var events = new java.util.concurrent.ConcurrentLinkedQueue<NodeLatencyBatch.Completion>();
+        var calls = new AtomicInteger();
+        try (var batch = new NodeLatencyBatch(pool, name -> {
+            calls.incrementAndGet();
+            entered.countDown();
+            try { release.await(3, TimeUnit.SECONDS); }
+            catch (InterruptedException ignored) { }
+            return ProbeOutcome.delay(900);
+        }, () -> {}, individual -> events::add)) {
+            batch.start(List.of("a", "b", "c", "d"));
+            require(entered.await(2, TimeUnit.SECONDS), "handoff during three active calls");
+            batch.networkChanged();
+            release.countDown();
+            for (int i = 0; i < 3; i++) require(pool.finished.poll(2, TimeUnit.SECONDS) != null, "handoff drains");
+            require(calls.get() == 3 && events.isEmpty() && batch.snapshot().pending().isEmpty()
+                && batch.snapshot().delays().isEmpty() && !batch.running(), "handoff rejects old calls and cancels remaining work");
+        } finally { release.countDown(); }
     }
 
     private static final class RecordingPool extends ThreadPoolExecutor {
