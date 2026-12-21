@@ -60,7 +60,7 @@ fn canonical(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
-fn read_owner(network: Network, src: SocketAddr, dst: SocketAddr) -> Option<Owner> {
+pub(super) fn read_owner(network: Network, src: SocketAddr, dst: SocketAddr) -> Option<Owner> {
     let (src, dst) = (canonical(src), canonical(dst));
     if src.ip().is_unspecified() || dst.ip().is_unspecified() || src.port() == 0 || dst.port() == 0 {
         return None;

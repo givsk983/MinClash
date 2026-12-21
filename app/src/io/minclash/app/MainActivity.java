@@ -121,7 +121,7 @@ public final class MainActivity extends ThemedActivity {
     private Button checkAppUpdateButton;
     private Button repairDnsButton;
     private Switch autoUpdateSwitch;
-    private Switch privateNodesSwitch;
+    private Switch privateNodesSwitch, privateDnsSwitch;
     private Button editPrivateNodesButton;
     private TextView privateNodesSummary;
     private Switch experimentalSwitch;
@@ -1918,6 +1918,22 @@ public final class MainActivity extends ThemedActivity {
             });
         });
         add(controls, privateNodesSwitch, 0);
+        privateDnsSwitch = new Switch(this);
+        privateDnsSwitch.setText("DNS 跟随私人出口");
+        ui.styleSwitch(privateDnsSwitch);
+        privateDnsSwitch.setOnCheckedChangeListener((view, enabled) -> {
+            if (updatingSwitch || busy || subscriptions == null || privateNodesSettings == null
+                || enabled == privateNodesSettings.privateDns()) return;
+            String address = subscriptions.activeAddress();
+            mutate(enabled ? "已开启私人出口 DNS 分流。" : "已关闭私人出口 DNS 分流。", true, () -> {
+                try {
+                    new RoutingStore(this).setPrivateDns(address, enabled);
+                    return Module.status();
+                } finally { refreshSubscriptionCatalog(); }
+            });
+        });
+        add(controls, privateDnsSwitch, 8);
+        add(controls, label("主用户的系统默认解析和可识别的 UDP/TCP 53 经私人节点发送到 1.1.1.1（DoH）。规则模式按应用分流，应用防泄漏优先。节点需用 IP。切换后应用可能短暂保留旧结果。应用自带加密 DNS、显式指定网络和无法识别的来源不保证隔离。", 13, MUTED, false), 6);
         privateNodesSummary = label("请先下载并使用一份订阅", 13, MUTED, false);
         add(controls, privateNodesSummary, 6);
         editPrivateNodesButton = button("编辑当前订阅的私人节点", false);
@@ -4852,12 +4868,20 @@ public final class MainActivity extends ThemedActivity {
         experimentalSwitch.setEnabled(!busy && (protection || bypass));
         boolean privateEnabled = privateNodesSettings != null && privateNodesSettings.enabled();
         privateNodesSwitch.setChecked(privateEnabled);
+        boolean follow = privateNodesSettings != null && privateNodesSettings.privateDns();
+        boolean supported = status != null && status.supportsPrivateDns();
+        privateDnsSwitch.setChecked(follow);
+        privateDnsSwitch.setEnabled(!busy && (follow || privateEnabled && privateNodesSettings.hasNodes() && supported && canApplyProfile(status)));
+        privateDnsSwitch.setText("DNS 跟随私人出口" + (supported ? (follow ? "\n" + (status.running() ? status.split.resolverSummary() : "内核未运行") : "") :
+            follow ? " · 当前组件不支持，未生效" : " · 需更新运行组件"));
         privateNodesSwitch.setEnabled(!busy && privateNodesSettings != null
             && (!privateNodesSettings.hasNodes() || canApplyProfile(status)));
         editPrivateNodesButton.setEnabled(!busy && privateNodesSettings != null);
         SubscriptionCatalog.Entry privateEntry = subscriptions == null ? null : subscriptions.active();
         privateNodesSummary.setText(privateNodesSettings == null || privateEntry == null ? "请先下载并使用一份订阅"
-            : "当前订阅 · " + privateEntry.name() + (privateNodesSettings.hasNodes() ? "\n已保存私人节点" : "\n尚未添加私人节点"));
+            : "当前订阅 · " + privateEntry.name() + (privateNodesSettings.hasNodes() ? "\n已保存私人节点" : "\n尚未添加私人节点")
+            + (follow ? "\n规则模式下指定私人出口的应用 " + privateNodesSettings.dnsApps()
+                + " 个，防泄漏设置优先。" + (!privateEnabled ? "私人节点已暂停。" : "") : ""));
         settingsNavigation.summary("private-nodes", privateNodesSettings == null ? "为指定应用选用自己的节点"
             : privateEnabled ? "当前订阅已开启" : "当前订阅已关闭");
         updatingSwitch = false;

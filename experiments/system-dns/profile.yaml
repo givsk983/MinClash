@@ -1,0 +1,32 @@
+mode: rule
+log-level: info
+allow-lan: false
+ipv6: true
+proxies:
+- {name: labA, type: socks5, server: 10.0.2.2, port: 15451}
+- {name: labB, type: socks5, server: 10.0.2.2, port: 15452}
+- {name: dead, type: socks5, server: 10.0.2.2, port: 15453}
+proxy-groups:
+- {name: 私人出口, type: select, proxies: [labA, labB, dead]}
+rules: ['PROCESS-NAME,io.minclash.dnslab.a,私人出口', 'MATCH,DIRECT']
+find-process-mode: always
+tun:
+  enable: true
+  device: minclash0
+  stack: mips
+  mtu: 1500
+  auto-route: true
+  auto-detect-interface: true
+  auto-redirect: false
+  strict-route: true
+  inet6-address: ['fdfe:dcba:9876::1/126']
+  iproute2-table-index: 20882
+  iproute2-rule-index: 8800
+  dns-hijack: ['any:53', 'tcp://any:53']
+dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: redir-host
+  default-nameserver: [127.0.0.1]
+  nameserver: ['rcode://refused']
+  minclash-private-apps: [io.minclash.dnslab.a]

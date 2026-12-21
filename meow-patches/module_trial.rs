@@ -76,6 +76,15 @@ pub(super) fn prepare(config: &mut RawConfig) -> anyhow::Result<()> {
         dns.default_nameserver.get_or_insert_with(|| ["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"]
             .into_iter().map(str::to_owned).collect());
     }
+    if config.dns.as_ref().is_some_and(|dns| dns.minclash_private_apps.is_some()) {
+        if meow_common::minclash_protection::policy().strict_dns.is_some() {
+            anyhow::bail!("private app DNS conflicts with strict DNS");
+        }
+        if !config.dns.as_ref().is_some_and(|d| d.enable == Some(true))
+            || !config.tun.as_ref().and_then(|t| t.dns_hijack.as_ref()).is_some_and(|h| h.iter().any(|x| x == "any:53")) {
+            anyhow::bail!("private app DNS requires enabled TUN DNS hijack");
+        }
+    }
     if let Some(policy) = &meow_common::minclash_protection::policy().strict_dns {
         let use_hosts = config.dns.as_ref().and_then(|dns| dns.use_hosts).unwrap_or(true);
         let bootstrap = if policy.bootstrap { &DOH[..] } else { &["rcode://refused"][..] };

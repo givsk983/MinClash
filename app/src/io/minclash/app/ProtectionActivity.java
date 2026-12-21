@@ -578,6 +578,8 @@ public final class ProtectionActivity extends ThemedActivity {
         if (!off) {
             RoutingStore.State routing = new RoutingStore(context).loadIfAvailable(before);
             if (routing != null) {
+                if (attempted.strictDns && routing.privateDns())
+                    throw new java.io.IOException("请先关闭「私人节点」中的 DNS 跟随私人出口。");
                 attempted.validate(routing.protectionTargets().configured());
                 TunBypass.checkCurrent(context, routing.bypassedApps(), attempted);
             }

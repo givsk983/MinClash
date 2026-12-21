@@ -60,7 +60,17 @@ final class RoutingStore {
 
     record State(byte[] source, Map<String, String> applications, String subscription, List<PersonalRules.Rule> rules,
                  Set<String> bypassedApps, String localId, String localName, String proxyDnsTarget, String privateNodes,
-                 boolean privateNodesEnabled, DnsSettings dnsSettings, List<SubscriptionMix.Part> mix) {
+                 boolean privateNodesEnabled, DnsSettings dnsSettings, List<SubscriptionMix.Part> mix, boolean privateDns) {
+        State(byte[] source, Map<String, String> applications, String subscription, List<PersonalRules.Rule> rules,
+              Set<String> bypassedApps, String localId, String localName, String proxyDnsTarget, String privateNodes,
+              boolean privateNodesEnabled, DnsSettings dnsSettings, List<SubscriptionMix.Part> mix) {
+            this(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget,
+                 privateNodes, privateNodesEnabled, dnsSettings, mix, false);
+        }
+        State withPrivateDns(boolean on) {
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget,
+                privateNodes, privateNodesEnabled, dnsSettings, mix, on);
+        }
         State(byte[] source, Map<String, String> applications, String subscription, List<PersonalRules.Rule> rules,
                  Set<String> bypassedApps, String localId, String localName, String proxyDnsTarget, String privateNodes,
                  boolean privateNodesEnabled, DnsSettings dnsSettings) {
@@ -69,7 +79,7 @@ final class RoutingStore {
         }
         State withMix(List<SubscriptionMix.Part> parts) {
             return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget,
-                privateNodes, privateNodesEnabled, dnsSettings, parts);
+                privateNodes, privateNodesEnabled, dnsSettings, parts, privateDns);
         }
         State(byte[] source, Map<String, String> applications, String subscription, List<PersonalRules.Rule> rules,
               Set<String> bypassedApps, String localId, String localName, String proxyDnsTarget, String privateNodes,
@@ -112,29 +122,29 @@ final class RoutingStore {
             boolean sameSubscription = !local && Objects.equals(this.subscription, subscription);
             return new State(source, applications, subscription, rules, bypassedApps,
                 local ? localId : null, local ? localName : null, proxyDnsTarget,
-                sameSubscription ? privateNodes : "", sameSubscription && privateNodesEnabled, dnsSettings, sameSubscription ? mix : List.of());
+                sameSubscription ? privateNodes : "", sameSubscription && privateNodesEnabled, dnsSettings, sameSubscription ? mix : List.of(), sameSubscription && privateDns);
         }
         State withApplications(Map<String, String> applications) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix, privateDns);
         }
         State withRules(List<PersonalRules.Rule> rules) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix, privateDns);
         }
         State withBypassedApps(Set<String> packages) {
-            return new State(source, applications, subscription, rules, packages, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix);
+            return new State(source, applications, subscription, rules, packages, localId, localName, proxyDnsTarget, privateNodes, privateNodesEnabled, dnsSettings, mix, privateDns);
         }
         State withProxyDns(String target) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, target, privateNodes, privateNodesEnabled, dnsSettings, mix);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, target, privateNodes, privateNodesEnabled, dnsSettings, mix, privateDns);
         }
         State withPrivateNodes(String nodes) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, nodes, privateNodesEnabled, dnsSettings, mix);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, nodes, privateNodesEnabled, dnsSettings, mix, privateDns);
         }
         State withPrivateNodesEnabled(boolean enabled) {
-            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, enabled, dnsSettings, mix);
+            return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget, privateNodes, enabled, dnsSettings, mix, privateDns);
         }
         State withDnsSettings(DnsSettings settings) {
             return new State(source, applications, subscription, rules, bypassedApps, localId, localName, proxyDnsTarget,
-                privateNodes, privateNodesEnabled, settings, mix);
+                privateNodes, privateNodesEnabled, settings, mix, privateDns);
         }
         byte[] sourceWithPrivateNodes() throws IOException {
             if ((!privateNodes.isEmpty() || privateNodesEnabled) && (subscription == null || subscription.isEmpty())) {
@@ -160,7 +170,7 @@ final class RoutingStore {
 
     record ProtectionTargets(List<String> configured, List<String> selectable) {}
     record LocalProfile(String id, String name, boolean active) {}
-    record PrivateNodesSettings(boolean enabled, boolean hasNodes) {}
+    record PrivateNodesSettings(boolean enabled, boolean hasNodes, boolean privateDns, int dnsApps) {}
     record SavedProfile(State state, int inactiveIndex) {
         boolean active() { return inactiveIndex < 0; }
     }
@@ -271,8 +281,12 @@ final class RoutingStore {
     // Derive all catalog metadata from one routing revision without retaining any YAML.
     static ProfileIndex profileIndex(JSONObject saved, String legacy) throws Exception {
         String address = saved.optString("subscription", legacy);
+        JSONObject applications = saved.optJSONObject("applications");
+        int count = 0;
+        if (applications != null) for (var names = applications.keys(); names.hasNext(); )
+            if (Profile.PRIVATE_OUTLET.equals(applications.optString(names.next()))) count++;
         PrivateNodesSettings nodes = address.isEmpty() ? null : new PrivateNodesSettings(
-            saved.optBoolean("privateNodesEnabled"), !saved.optString("privateNodes").isEmpty());
+            saved.optBoolean("privateNodesEnabled"), !saved.optString("privateNodes").isEmpty(), saved.optBoolean("privateDns"), count);
         List<LocalProfile> locals = new ArrayList<>();
         if (address.isEmpty()) locals.add(localMetadata(saved, true));
         JSONArray profiles = saved.optJSONArray(INACTIVE_PROFILES);
@@ -358,7 +372,7 @@ final class RoutingStore {
             String nodes = Profile.normalizePrivateNodes(input);
             State state = latest.state();
             if (nodes.equals(state.privateNodes())) return ApplyMethod.UNCHANGED;
-            if (nodes.isEmpty() && (state.applications().containsValue(Profile.PRIVATE_OUTLET)
+            if (nodes.isEmpty() && (state.privateDns() || state.applications().containsValue(Profile.PRIVATE_OUTLET)
                 || state.rules().stream().anyMatch(rule -> rule.target().equals(Profile.PRIVATE_OUTLET))
                 || state.proxyDnsTarget().equals(Profile.PRIVATE_OUTLET)
                 || Profile.yamlRules(state.source()).stream().anyMatch(rule -> ruleTargetsPrivateOutlet(rule)))) {
@@ -371,6 +385,16 @@ final class RoutingStore {
             byte[] merged = render(changed, TunSettings.DEFAULT, status);
             if (status.enabled && status.validate) Module.run(Module.Command.VALIDATE, merged);
             return saveInactive(saved, latest, changed);
+        });
+    }
+
+    ApplyMethod setPrivateDns(String address, boolean enabled) throws Exception {
+        return RoutingMutations.run(context, () -> {
+            RoutingMutations.recoverPending(context);
+            State current = read();
+            if (current == null || address.isEmpty() || !address.equals(current.subscription()))
+                throw new IOException("当前订阅已变化，请重新打开私人节点设置。");
+            return apply(current.withPrivateDns(enabled));
         });
     }
 
@@ -672,7 +696,7 @@ final class RoutingStore {
             object.optString("subscription", null), PersonalRules.parse(version == 1 ? null : object.getJSONArray("personalRules")),
             bypassed, object.optString("localId", null), object.optString("localName", null), proxyDns == null ? "" : (String) proxyDns,
             nodes == null ? "" : (String) nodes, Boolean.TRUE.equals(nodesEnabled),
-            DnsSettings.decode(object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null), SubscriptionMix.read(object));
+            DnsSettings.decode(object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null), SubscriptionMix.read(object), Boolean.TRUE.equals(object.opt("privateDns")));
     }
 
     private JSONObject readObject() throws Exception {
@@ -707,6 +731,7 @@ final class RoutingStore {
         object.put("localName", state.localName());
         if (!state.proxyDnsTarget().isEmpty()) object.put("proxyDnsTarget", state.proxyDnsTarget());
         if (!state.privateNodes().isEmpty()) object.put("privateNodes", state.privateNodes());
+        if (state.privateDns()) object.put("privateDns", true);
         if (state.privateNodesEnabled()) object.put("privateNodesEnabled", true);
         if (!state.dnsSettings().equals(DnsSettings.DEFAULT)) object.put("dnsSettings", state.dnsSettings().json());
         return object;
@@ -825,6 +850,8 @@ final class RoutingStore {
         if (!state.mix().isEmpty() && (installed.dnsBackend()!=Profile.DnsBackend.RUST
                 || installed.functionalRevision()<45 || !installed.mixed))
             throw new IOException("混用需要正式 Rust 运行组件修订 45 或更高，请在「内核与模块」检查运行组件。");
+        if (state.privateDns() && !installed.supportsPrivateDns())
+            throw new IOException("当前运行组件不支持按应用 DNS，请在「内核与模块」更新运行组件。");
         return Profile.renderState(state, tun, installed.dnsBackend());
     }
 
@@ -967,6 +994,20 @@ final class RoutingStore {
             state = refreshParts(state,sources);
         }
         byte[] merged = state == null ? generated : render(state, effectiveTun, before);
+        if (state != null && state.privateDns()) {
+            if (android.os.Build.VERSION.SDK_INT < 31 || android.os.Process.myUid() >= 100000)
+                throw new IOException("系统 DNS 隔离仅支持 Android 12 以上的主用户。");
+            if ("hostname".equals(android.provider.Settings.Global.getString(context.getContentResolver(), "private_dns_mode")))
+                throw new IOException("Android 已指定私人 DNS 服务器，无法同时启用私人出口 DNS。");
+            var manager = context.getSystemService(android.net.ConnectivityManager.class);
+            if (manager != null) for (var net : manager.getAllNetworks()) {
+                var caps = manager.getNetworkCapabilities(net);
+                if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))
+                    throw new IOException("当前 VPN 可能与按应用 DNS 网络冲突，请先检查 VPN 设置。");
+            }
+        }
+        if (state != null && state.privateDns() && before.protection && protectionPolicy(before).strictDns)
+            throw new IOException("整机严格 DNS 已开启，不能同时使用私人出口 DNS。");
         if (state != null) checkExperimentalAccess(state);
         State saved = object == null ? null : activeState(object);
         State current = saved;
@@ -1047,6 +1088,19 @@ final class RoutingStore {
         }
     }
 
+    private static void checkResolverNetwork(byte[] merged) throws Exception {
+        if (!new String(merged, StandardCharsets.UTF_8).contains("minclash-private-apps:")) return;
+        long deadline = SystemClock.elapsedRealtime() + 5000;
+        do {
+            var split = Module.status().split;
+            if (split == null || !split.privateDns()) break;
+            if (split.resolverState().matches("ready [0-9]+")) return;
+            if (split.resolverState().startsWith("error ")) throw new IOException(split.resolverSummary());
+            Thread.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new IOException("未能确认独立 DNS 网络已启动，本次配置无法应用。");
+    }
+
     private ApplyMethod applyPrepared(Module.Status before, byte[] nextRouting, byte[] merged, byte[] previous, boolean reconnect,
                                       List<Controller.Group> selections, List<Controller.Group> nextSelections, boolean reload, ProfileApplyJournal.Pending pending,
                                       TunSettings verifyTun, TunSettings savedTun) throws Exception {
@@ -1062,6 +1116,7 @@ final class RoutingStore {
                 public void verify() throws Exception {
                     if (!Module.status().running()) throw new IOException("TUN 未就绪。");
                     Controller.mode();
+                    checkResolverNetwork(merged);
                 }
                 public void commit() throws Exception { restoreSnapshot(pending.newRouting()); }
                 public void restoreSelections() throws Exception { Controller.restoreSelections(nextSelections); }
@@ -1087,6 +1142,7 @@ final class RoutingStore {
             imported = true;
             if (reconnect) {
                 restart(before.control);
+                checkResolverNetwork(merged);
                 if (verifyTun != null && !verifyTun.equals(Controller.tunSettings())) {
                     throw new IOException("内核报告的协议栈或 MTU 与所选值不一致。");
                 }
@@ -1163,7 +1219,7 @@ final class RoutingStore {
             && saved.bypassedApps().equals(changed.bypassedApps())
             && saved.proxyDnsTarget().equals(changed.proxyDnsTarget())
             && saved.dnsSettings().equals(changed.dnsSettings())
-            && saved.privateNodes().equals(changed.privateNodes()) && saved.privateNodesEnabled() == changed.privateNodesEnabled()
+            && saved.privateDns() == changed.privateDns() && saved.privateNodes().equals(changed.privateNodes()) && saved.privateNodesEnabled() == changed.privateNodesEnabled()
             && Objects.equals(saved.subscription(), changed.subscription()) && Objects.equals(saved.localId(), changed.localId())
             && Arrays.equals(saved.source(), changed.source())
             && Arrays.equals(installed, render(saved, tun, status));

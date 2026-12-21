@@ -67,7 +67,7 @@ if tun_ready_for_uplink '-6 wlan0 default'; then echo 'Missing IPv4 TUN route re
 
 # Exercise the production supervisor through handoff, offline, recovery, and core exit.
 (
-    supervisor=$(awk '/^run_supervisor\(\)/ { copy=1 } /^start\(\)/ { copy=0 } copy' "$CONTROL")
+    supervisor=$(awk '/^publish_direct_network\(\)/ { copy=1 } /^start\(\)/ { copy=0 } copy' "$CONTROL")
     eval "$supervisor"
     . "${CONTROL%/*}/webrtc.sh"
     : > "$DATA/webrtc-on"

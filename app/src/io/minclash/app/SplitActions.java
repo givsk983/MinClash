@@ -46,9 +46,9 @@ final class SplitActions {
         }
         if (!s.writable() || s.core() && s.running() != s.selected()) return list;
         var installed = new ModuleUpdatePlan.Component(s.production() ? s.bootstrapId() : "split-v1", status.revision, Set.of());
-        Set<String> needs = bundle.splitTest() ? Set.of() : Set.of("multi-subscription", "wifi-handoff");
+        Set<String> needs = bundle.splitTest() ? Set.of() : Set.of("multi-subscription", "wifi-handoff", "private-system-dns");
         var selected = new ModuleUpdatePlan.Component(s.selectedId(), s.selected(),
-            s.mixed() && s.wifiHandoff() ? needs : Set.of());
+            s.mixed() && s.wifiHandoff() && s.privateDns() ? needs : Set.of());
         var previous = new ModuleUpdatePlan.Component(s.previousId(), s.previous(), Set.of());
         var target = new ModuleUpdatePlan.Target(installed,
             new ModuleUpdatePlan.Component(bundle.runtimeId(), bundle.runtimeRevision(), needs), 1, Set.of(), needs);

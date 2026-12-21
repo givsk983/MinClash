@@ -3,13 +3,15 @@
 set -eu
 CONTROL=${1:?Pass the control.sh path}
 DATA=$(mktemp -d)
-trap 'rm -f "$DATA"/*; rmdir "$DATA"' EXIT
+mkdir "$DATA/rust-trial"
+SOCKET_REQUEST=true
+trap 'rm -f "$DATA/rust-trial/direct-network"; rmdir "$DATA/rust-trial"; rm -f "$DATA"/*; rmdir "$DATA"' EXIT
 MODDIR=$DATA LOG=$DATA/log SOCKET=$DATA/socket BOOT_ID=boot
 IFACE=minclash0 TABLE=20882 FIRST_RULE=8800 LAST_RULE=8810 IP=mock_ip
 MINCLASH_TCP_KEEPALIVE=off MINCLASH_WEBRTC_APPS=
 . "${CONTROL%/*}/runtime.sh"
 . "${CONTROL%/*}/../experiments/rust-core/module-trial.sh"
-eval "$(awk '/^tun_ready\(\)/ || /^run_supervisor\(\)/ {copy=1}
+eval "$(awk '/^tun_ready\(\)/ || /^publish_direct_network\(\)/ {copy=1}
     /^uplink_routes\(\)/ || /^start\(\)/ {copy=0} copy' "$CONTROL")"
 
 printf '#!%s\nexit 0\n' "$(command -v sh)" > "$MODDIR/rust-trial.sh"
@@ -62,6 +64,7 @@ uplink_snapshot() {
 }
 mock_ip() {
     case "$*" in
+        '-o addr show dev wlan0 scope global') echo '2: wlan0 inet 10.0.0.2/24' ;;
         '-o link show dev minclash0')
             if [ "$scenario" = down ] && [ "$clock" -gt 0 ]; then echo '<DOWN>'; else echo '<UP>'; fi ;;
         'link show dev minclash0') return 0 ;;
@@ -108,6 +111,25 @@ run_case() (
         [ "$launches" = 2 ] && [ "$probes" = 1 ] ||
             fail 'A required Rust route failure was ignored'
     fi
+)
+(
+    direct_identity=initial direct_seq=0
+    file=$DATA/rust-trial/direct-network
+    shared='-4 wlan0 via main
+-6 wlan0 via main'
+    publish_direct_network "$shared"
+    first=$(cat "$file")
+    [ -n "$first" ] || fail 'No shared default generation'
+    publish_direct_network "$shared"
+    [ "$first" = "$(cat "$file")" ] || fail 'Unchanged default reset'
+    publish_direct_network '-4 wlan0 via main
+-6 rmnet0 via cell'
+    [ ! -s "$file" ] || fail 'Standby mixed into shared default'
+    publish_direct_network "$shared"
+    [ "$first" != "$(cat "$file")" ] || fail 'ABA reused a generation'
+    publish_direct_network "$shared
+-4 rmnet0 via cell"
+    [ ! -s "$file" ] || fail 'Ambiguous default accepted'
 )
 run_case cleanup
 run_case controller

@@ -78,6 +78,9 @@ public final class ModuleReleaseNotesCheck {
         String uplink = notes.message(new BundledModule.Info("1.3.2", 54, 44, true), status("1.3.1", 43));
         require(uplink.contains("高速 UDP 上行") && uplink.contains("43 → 44") && !uplink.contains("分别核对应用归属"),
             "upload changes have an independent module revision");
+        String direct = notes.message(new BundledModule.Info("1.3.4", 56, 46, true), status("1.3.3", 45));
+        require(direct.contains("直连 TCP") && direct.contains("45 → 46") && !direct.contains("多订阅"),
+            "1.3.4 describes only DIRECT recovery");
         System.out.println("PASS: module release notes, skipped revisions, legacy equivalence and fallback.");
     }
 

@@ -394,7 +394,33 @@ trim_log() {
     fi
 }
 
+publish_direct_network() {
+    local dev addresses identity= file="$DATA/rust-trial/direct-network"
+    [ -d "$DATA/rust-trial" ] || return 0
+    # Never join observations across a split default or an ambiguous standby.
+    dev=$(printf '%s\n' "$1" | awk '
+        $1=="-4" {v4=$2; n4++}
+        $1=="-6" {v6=$2; n6++}
+        END {if(n4==1 && n6==1 && v4==v6) print v4}')
+    if [ -n "$dev" ]; then
+        addresses=$("$IP" -o addr show dev "$dev" scope global 2>/dev/null |
+            awk '$3=="inet" || $3=="inet6" {print $4}' | sort)
+        [ -z "$addresses" ] || identity="$1
+$addresses"
+    fi
+    [ "$identity" != "$direct_identity" ] || return 0
+    direct_seq=$((direct_seq + 1))
+    if (umask 077; printf '%s' "${identity:+$$-$direct_seq}" > "$file.new") &&
+        mv -f "$file.new" "$file"; then
+        direct_identity=$identity
+    else
+        rm -f "$file"
+    fi
+    return 0
+}
+
 run_supervisor() {
+    local direct_seq=0 direct_identity
     local uplink= delay=0 healthy_since= network_wait_pid= network_woke=0
     local child startup_deadline startup_failed age was_ready mode_restored failure last_failure mode
     local current_uplink route_failed rebuild_now policy_stamp policy_applied
@@ -434,7 +460,9 @@ run_supervisor() {
                 policy_stamp=absent
             fi
             if [ "$backend" = rust ]; then
-                MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
+                direct_identity=initial
+                publish_direct_network "$uplink"
+                MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
                     "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
             else
                 SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
@@ -458,6 +486,7 @@ run_supervisor() {
                     if [ "$was_ready" = 0 ]; then arm_network_wait 1000 "$child"
                     else arm_network_wait 3000 "$child"; fi
                     uplink=$(uplink_snapshot)
+                    if [ "$backend" = rust ]; then publish_direct_network "$uplink"; fi
                     if [ "$backend" = rust ] && [ "$uplink" != "$last_uplink" -o "$handoff_pending" = 1 ]; then
                         # Recheck once on the next normal pass for dials already
                         # in flight. Never delay the first sweep or restart TUN.
@@ -483,6 +512,7 @@ $uplink" in
                         # stale snapshot or infer a healthy link from stale rules.
                         if [ "$was_ready" = 1 ]; then
                             current_uplink=$(uplink_snapshot)
+                            if [ "$backend" = rust ]; then publish_direct_network "$current_uplink"; fi
                             if ensure_tun_routes "$backend" "$current_uplink"; then
                                 route_failed=0
                             elif [ "$current_uplink" = "$uplink" ]; then
@@ -848,6 +878,9 @@ case "${1:-}" in
         echo app_traffic=1
         if [ -f "$MODDIR/rust-trial.sh" ] && rust_trial_active; then
             echo core_backend=rust
+            if [ "$core_up" = 1 ] && [ -f "$DATA/rust-trial/system-dns.state" ]; then
+                printf 'system_dns=%s\n' "$(cat "$DATA/rust-trial/system-dns.state")"
+            fi
             echo compact_overview=1
         elif [ "$core_up" = 1 ]; then
             echo core_backend=go

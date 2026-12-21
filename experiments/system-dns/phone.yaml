@@ -1,0 +1,17 @@
+mode: rule
+allow-lan: false
+ipv6: true
+log-level: warning
+external-controller-unix: /data/local/tmp/mc-dnslab-64520/ctl
+proxies:
+- {name: labA, type: socks5, server: 127.0.0.1, port: 15451}
+- {name: labB, type: socks5, server: 127.0.0.1, port: 15452}
+proxy-groups:
+- {name: Private, type: select, proxies: [labA, labB, REJECT]}
+rules: ['MATCH,REJECT']
+dns:
+  enable: true
+  listen: 127.0.0.54:53
+  enhanced-mode: redir-host
+  ipv6: true
+  nameserver: ['tcp://127.0.0.59:53#Private']

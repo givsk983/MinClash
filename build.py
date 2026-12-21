@@ -381,7 +381,7 @@ def build_module(core, license_path, rust_trial=None, *, rust_default=None, stan
         if not rust_only:
             add(target, license_path, "LICENSE-mihomo.txt")
         if rust is not None:
-            add(target, ROOT / "experiments/rust-core/module-trial.sh", "rust-trial.sh", 0o755)
+            target.writestr(entry("rust-trial.sh", 0o755), rust_launcher())
             add(target, protection, "bin/protection", 0o755)
             add(target, rust / "meow", "bin/meow", 0o755)
             add(target, rust / "libc++_shared.so", "bin/libc++_shared.so")
@@ -399,15 +399,25 @@ def production_archive(outer, inner):
     return ModuleArchive(outer, digest(outer), metadata)
 
 
-def session_dex():
+def rust_launcher():
+    # The split bootstrap verifies a fixed runtime file set. Ship the helper
+    # in the authenticated launcher so bootstrap API 1 can update in place.
+    import base64
+    dex = session_dex([ROOT / "module-src/ResolverNetwork.java"])
+    script = (ROOT / "experiments/rust-core/module-trial.sh").read_bytes()
+    assert script.count(b"@RESOLVER_DEX@") == 1
+    return script.replace(b"@RESOLVER_DEX@", base64.b64encode(dex))
+
+
+def session_dex(sources=None):
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
                or Path(os.environ.get("LOCALAPPDATA", ".")) / "Android/Sdk")
     android = sdk / "platforms/android-36/android.jar"
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         classes = Path(tmp)
         execute(jdk_tool("javac"), "-encoding", "UTF-8", "--release", "17", "-classpath", android,
-                "-d", classes, ROOT / "experiments/lightweight/SessionCheck.java",
-                ROOT / "app/src/io/minclash/app/ControlResponse.java")
+                "-d", classes, *(sources or [ROOT / "experiments/lightweight/SessionCheck.java",
+                ROOT / "app/src/io/minclash/app/ControlResponse.java"]))
         execute(jdk_tool("java"), "-cp", sdk / "build-tools/36.0.0/lib/d8.jar",
                 "com.android.tools.r8.D8", "--min-api", "28", "--lib", android, "--output", classes,
                 *sorted(classes.rglob("*.class")))

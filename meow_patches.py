@@ -74,7 +74,7 @@ def apply(source):
     if args.test {
         // Validate config only''')
     replace(cli, "        // `log-level:` is the deployment's stated level", '''        #[cfg(all(target_os = "android", feature = "listener-tun"))]
-        if raw.tun.as_ref().is_some_and(|tun| tun.enable) {
+        if raw.tun.as_ref().is_some_and(|tun| tun.enable) || std::env::var_os("MINCLASH_DNS_DIR").is_some() {
             meow_listener::tun::install_android_root_socket_protector()?;
         }
 
@@ -308,7 +308,134 @@ async fn connections_json(state: &AppState) -> String {''')
     replace(provider, "        let name = proxy.name();", """        let name = proxy.name();
         let name = name.split_once("::").filter(|(id, _)| id.len() == 18 && id.starts_with("MC")
             && id[2..].bytes().all(|b| b.is_ascii_hexdigit())).map_or(name, |(_, raw)| raw);""")
+    apply_direct_health(plan, overlay)
+    apply_private_dns(plan, overlay, tun)
     plan.write()
+
+
+def apply_direct_health(plan, overlay):
+    apply_syn_feedback(plan, overlay)
+    common = "crates/meow-common/src/"
+    plan.add(common + "android_direct.rs", overlay / "android_direct.rs")
+    plan.replace(common + "lib.rs", "pub mod dial;", '''pub mod dial;
+#[cfg(target_os = "android")]
+pub mod android_direct;''')
+    plan.replace("crates/meow-tunnel/src/tcp.rs", "                proxy.dial_tcp(&metadata),", '''                #[cfg(target_os = "android")]
+                meow_common::android_direct::DIRECT.scope(
+                    matches!(metadata.conn_type, meow_common::ConnType::Tun)
+                        && matches!(proxy.adapter_type(), meow_common::AdapterType::Direct),
+                    proxy.dial_tcp(&metadata),
+                ),
+                #[cfg(not(target_os = "android"))]
+                proxy.dial_tcp(&metadata),''')
+    plan.replace("crates/meow-proxy/src/direct.rs",
+                 "            apply_connect_timeout(meow_common::connect_tcp(dest), self.connect_timeout, dest)",
+                 '''            let dial = meow_common::connect_tcp(dest);
+            #[cfg(target_os = "android")]
+            let dial = meow_common::android_direct::connect(dest, dial);
+            apply_connect_timeout(dial, self.connect_timeout, dest)''')
+    plan.replace(common + "socket_protect.rs", "    const STAGGER: Duration = Duration::from_millis(250);",
+                 '''    let stagger = Duration::from_millis(250);
+    #[cfg(target_os = "android")]
+    let stagger = if crate::android_direct::active()
+        && addrs.iter().any(|a| a.ip().to_canonical().is_ipv4())
+        && addrs.iter().any(|a| a.ip().to_canonical().is_ipv6())
+    {
+        Duration::from_millis(100)
+    } else {
+        stagger
+    };''')
+    plan.replace(common + "socket_protect.rs", "next = now + STAGGER.min(", "next = now + stagger.min(")
+
+
+def apply_syn_feedback(plan, overlay):
+    tun = "crates/meow-listener/src/tun/"
+    plan.add(tun + "android_syn.rs", overlay / "android_syn.rs")
+    plan.replace(tun + "mod.rs", "mod android_feedback;", '''mod android_feedback;
+#[cfg(target_os = "android")]
+mod android_syn;''')
+    plan.replace("crates/meow-tunnel/src/tunnel.rs", "    pub fn android_socket_ownership_enabled(&self) -> bool {",
+                 '''    pub fn android_early_direct(&self, process: &str) -> bool {
+        // Stop at the first condition that could require SNI, an IP lookup,
+        // a provider or another predicate unavailable at SYN time.
+        match *self.mode.read() {
+            TunnelMode::Global => false,
+            TunnelMode::Direct => true,
+            TunnelMode::Rule => {
+                if !self.android_socket_ownership_enabled() { return false; }
+                let route = self.route.read();
+                let metadata = Metadata { process: process.into(), ..Default::default() };
+                for (i, rule) in route.rules.iter().enumerate() {
+                    if route.rule_stats.is_disabled(i) { continue; }
+                    if !matches!(rule.rule_type(), meow_common::RuleType::ProcessName) {
+                        return false;
+                    }
+                    if rule.match_metadata(&metadata, &meow_common::RuleMatchHelper) {
+                        return rule.adapter() == "DIRECT" && route.proxies.get("DIRECT")
+                            .is_some_and(|p| matches!(p.adapter_type(), meow_common::AdapterType::Direct));
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn android_socket_ownership_enabled(&self) -> bool {''')
+    plan.replace(tun + "mod.rs", "            direct_udp,\n        );", '''            direct_udp,
+            #[cfg(target_os = "android")]
+            self.route_override.is_none().then(|| (self.tunnel.clone(), used_addr6)),
+        );''')
+    device = tun + "device.rs"
+    arg = '''    #[cfg(target_os = "android")]
+    early: Option<(meow_tunnel::Tunnel, Option<std::net::Ipv6Addr>)>,'''
+    for anchor in ("    udp: Option<DirectUdp>,", "    udp: Option<mpsc::Sender<UdpPkt>>,"):
+        plan.replace(device, anchor, anchor + "\n" + arg)
+    plan.replace(device, "        udp_in,\n        vnet,", '''        udp_in,
+        #[cfg(target_os = "android")]
+        early,
+        vnet,''')
+    plan.replace(device, """    loop {
+        let n = end.device.device.recv(&mut buf).await?;""", """    #[cfg(target_os = "android")]
+    let mut checks = futures::stream::FuturesUnordered::new();
+    loop {
+        #[cfg(not(target_os = "android"))]
+        let n = end.device.device.recv(&mut buf).await?;
+        #[cfg(target_os = "android")]
+        let n = if checks.is_empty() {
+            end.device.device.recv(&mut buf).await?
+        } else {
+            tokio::select! {
+                result = checks.next() => {
+                    let (packet, epoch, dst, process): (Vec<u8>, u64, std::net::SocketAddr, Option<String>) = result.unwrap();
+                    if let (Some((tunnel, _)), Some(name)) = (&early, process) {
+                        if tunnel.inner().android_early_direct(&name)
+                            && meow_common::android_direct::reject_syn(epoch)
+                        {
+                            let error = super::android_syn::unreachable(&packet);
+                            if end.device.device.try_send(&error).ok() == Some(error.len()) {
+                                meow_common::android_direct::sent(epoch, dst);
+                                continue;
+                            }
+                        }
+                    }
+                    end.half.send(packet).await.map_err(io::Error::other)?;
+                    continue;
+                }
+                n = end.device.device.recv(&mut buf) => n?,
+            }
+        };
+        #[cfg(target_os = "android")]
+        if !vnet && nat.is_none() && checks.len() < 16 {
+            if let (Some((_, Some(local))), Some((src, dst))) = (&early, super::android_syn::syn(&buf[..n])) {
+                if src.ip() == std::net::IpAddr::V6(*local) && !super::android_webrtc::tcp_candidate(dst.port()) {
+                    if let Some(epoch) = meow_common::android_direct::syn_epoch(dst.ip()) {
+                        checks.push(super::android_syn::classify(buf[..n].to_vec(), src, dst, epoch));
+                        continue;
+                    }
+                }
+            }
+        }""")
 
 
 def apply_udp_feedback(tun, plan, overlay):
@@ -845,3 +972,82 @@ pub mod process_lookup;''')
             #[cfg(target_os = "android")]
             minclash_protected: meow_common::minclash_protection::policy().strict_dns.is_some(),
             host,''')
+
+def apply_private_dns(plan, overlay, tun):
+    replace = plan.replace
+    for name in ("private_dns.rs", "dns_scope.rs", "system_dns.rs"):
+        plan.add(tun + name, overlay / name)
+    replace(tun + "mod.rs", "mod android_owner;", 'mod android_owner;\n#[cfg(target_os = "android")]\nmod private_dns;')
+    replace("crates/meow-config/src/raw.rs", "pub struct RawDns {", '''pub struct RawDns {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minclash_private_apps: Option<Vec<String>>,''')
+    resolver = "crates/meow-dns/src/resolver.rs"
+    replace(resolver, "    minclash_bootstrap: bool,", '''    minclash_bootstrap: bool,
+    #[cfg(target_os = "android")]
+    pub private_apps: Option<Vec<String>>,''')
+    for end in ("        }\n    }", "        })\n    }"):
+        key = "            minclash_bootstrap: false,\n" + end
+        replace(resolver, key, key.replace("false,", 'false,\n            #[cfg(target_os = "android")]\n            private_apps: None,'))
+    key = "    let resolver = Arc::new(resolver);\n    Ok(DnsConfig {"
+    replace("crates/meow-config/src/dns_parser.rs", key,
+            '    #[cfg(target_os = "android")]\n    { resolver.private_apps = dns.minclash_private_apps.clone(); }\n' + key)
+    replace(tun + "mod.rs", "mod private_dns;", '''mod private_dns;
+#[cfg(target_os = "android")]
+pub mod system_dns;''')
+    main = "crates/meow-app/src/main.rs"
+    replace(main, "    tunnel.spawn_background_tasks();", '''    tunnel.spawn_background_tasks();
+    #[cfg(all(target_os = "android", feature = "listener-tun"))]
+    meow_listener::tun::system_dns::start(tunnel.clone());''')
+    client = "crates/meow-dns/src/client.rs"
+    key = "    async fn query_parsed(&self, query: Query)"
+    replace(client, key, '''    #[cfg(target_os = "android")]
+    pub fn system_reply(bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut reply = Message::from_bytes(bytes).ok()?;
+        for record in reply.answers.iter_mut().chain(&mut reply.authorities).chain(&mut reply.additionals) {
+            record.ttl = 0;
+        }
+        reply.to_bytes().ok()
+    }
+
+    #[cfg(target_os = "android")]
+    pub async fn private_wire(proxy: DnsProxy, wire: &[u8]) -> Option<Vec<u8>> {
+        let request = Message::from_bytes(wire).ok()?;
+        let [question] = request.queries.as_slice() else { return None };
+        if request.metadata.message_type != MessageType::Query || request.metadata.op_code != OpCode::Query {
+            return None;
+        }
+        let expected = ExpectedResponse { id: request.metadata.id, query: question.clone() };
+        let client = Self::doh("1.1.1.1:443".parse().ok()?, "1.1.1.1", "/dns-query").with_proxy(proxy);
+        let reply = tokio::time::timeout(Duration::from_secs(5), client.exchange(wire, &expected)).await.ok()?.ok()?;
+        reply.to_bytes().ok()
+    }
+
+''' + key)
+    for method in ("read_dns_frame<", "write_dns_frame<", "answer_wire("):
+        key = "async fn " + method
+        replace("crates/meow-dns/src/server.rs", key, "pub " + key)
+    for spaces in (40, 36):
+        pad = " " * spaces
+        key = "meow_dns::server::serve_tcp_stream(\n" + pad + "stream,\n" + pad + "tunnel.resolver_slot(),"
+        replace(tun + "mod.rs", key, "private_dns::serve_tcp(\n" + pad + "stream, &tunnel, src, dst,")
+    key = "        if hijack {\n            let resolver = tunnel.resolver();"
+    replace(tun + "udp.rs", key, key + '''
+            #[cfg(target_os = "android")]
+            if resolver.private_apps.is_some() {
+                let uid = super::android_owner::lookup(Network::Udp, src, dst).await.map(|o| o.uid);
+                if let Some(path) = super::private_dns::route(&tunnel, uid) {
+                    let Ok(permit) = Arc::clone(&hijack_permits).try_acquire_owned() else {
+                        note_hijack_drop(&hijack_dropped);
+                        continue;
+                    };
+                    let reply_tx = reply_tx.clone();
+                    let tunnel = tunnel.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        if let Some(response) = super::private_dns::answer(&tunnel, path, &data).await {
+                            let _ = reply_tx.try_send((response, dst, src));
+                        }
+                    });
+                    continue;
+                }
+            }''')

@@ -55,8 +55,17 @@ public final class ModuleStatusCheck {
         Module.Status beforeHandoff = Module.parseStatus(ready45+"runtime_capabilities=rust,multi-subscription\n");
         require(beforeHandoff.mixed && SplitActions.options(beforeHandoff,prod,false).contains(SplitActions.Action.UPDATE),
             "missing Wi-Fi handoff is an independent runtime upgrade");
-        Module.Status supported = Module.parseStatus(ready45+"runtime_capabilities=rust,multi-subscription,wifi-handoff\n");
+        Module.Status supported = Module.parseStatus(ready45+"runtime_capabilities=rust,multi-subscription,wifi-handoff,private-system-dns\n");
         require(supported.mixed && SplitActions.options(supported,prod,false).isEmpty(),"same revision digest alone is not an upgrade");
+        var next = new BundledModule.Info("1.3.4",56,46,true,true,"1.3.4",46,"d".repeat(64));
+        require(SplitActions.options(supported,next,false).contains(SplitActions.Action.UPDATE),
+            "revision 45 bootstrap accepts runtime 46");
+        String ready46 = ready45.replace("runtime_revision=45","runtime_revision=46");
+        Module.Status early46 = Module.parseStatus(ready46+"runtime_capabilities=rust,multi-subscription,wifi-handoff\n");
+        require(!early46.split.privateDns() && SplitActions.options(early46,next,false).contains(SplitActions.Action.UPDATE),
+            "same revision without private DNS needs update");
+        var phone = Module.parseStatus(ready46+"runtime_capabilities=rust,multi-subscription,wifi-handoff,private-system-dns\nsystem_dns=ready 1\n");
+        require(phone.split.privateDns() && phone.split.resolverState().equals("ready 1"),"system resolver capability and UID count");
         // The repair dispatcher omits the normal runtime flags and revision.
         String repairBase = split + "split_lab=1\nstate=stopped\nupdate_phase=repair\ntransaction_id="
             + "d".repeat(64) + "\nfailed_id=" + lab.runtimeId() + "\n";

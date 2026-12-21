@@ -6,8 +6,8 @@ import java.util.Set;
 /** Absent only on a legacy installation. Invalid split metadata requires repair. */
 record SplitStatus(int api, int selected, int running, int previous, int candidate,
                    String phase, String transaction, String error, boolean core,
-                   String selectedId, String previousId, String candidateId, String failedId, boolean lab, boolean production, String bootstrapId, boolean mixed, boolean wifiHandoff) {
-    private static final Set<String> FIELDS = Set.of("bootstrap_id", "split_live", "split_lab", "layout", "bootstrapApi", "runtime_revision",
+                   String selectedId, String previousId, String candidateId, String failedId, boolean lab, boolean production, String bootstrapId, boolean mixed, boolean wifiHandoff, boolean privateDns, String resolverState) {
+    private static final Set<String> FIELDS = Set.of("system_dns", "bootstrap_id", "split_live", "split_lab", "layout", "bootstrapApi", "runtime_revision",
             "running_revision", "previous_revision", "candidate_revision", "update_phase",
             "transaction_id", "last_error", "selected_id", "previous_id", "candidate_id", "failed_id");
 
@@ -35,7 +35,17 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
                 fields.getOrDefault("last_error", ""), core,
                 identity(fields.get("selected_id")), identity(fields.get("previous_id")),
                 identity(fields.get("candidate_id")), identity(fields.get("failed_id")), "1".equals(fields.get("split_lab")) || "1".equals(fields.get("split_live")), "1".equals(fields.get("split_live")),
-                identity(fields.get("bootstrap_id")), supportsMix(output), supports(output, "wifi-handoff"));
+                identity(fields.get("bootstrap_id")), supportsMix(output), supports(output, "wifi-handoff"), supports(output, "private-system-dns"), fields.getOrDefault("system_dns",""));
+    }
+
+    String resolverSummary() {
+        if (resolverState.matches("ready [0-9]+")) return "系统解析已隔离 " + resolverState.substring(6) + " 个 UID";
+        return switch (resolverState) {
+            case "starting" -> "正在启动独立解析网络";
+            case "error uid" -> "存在共享 UID、系统应用或未安装的应用，部分解析未接管";
+            case "error helper" -> "独立解析网络启动失败，请检查系统兼容性";
+            default -> "未确认独立解析网络生效";
+        };
     }
 
     static boolean supportsMix(String output) {

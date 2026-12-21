@@ -65,7 +65,7 @@ MinClash 通过 TUN 接管设备流量。你可以让浏览器走指定代理组
 
 仅更新 App 时，覆盖安装 APK 即可。原模块会保留，无需重启。需要新版模块的功能或修复时，再按「设置 → 内核与模块」的提示更新。
 
-4.6.0 默认内置 1.3.3 分层模块。管理器首次迁移需要重启，兼容的运行组件可独立更新。SKRoot 独立安装先停止 TUN。详见[迁移与回退](docs/guide.zh-CN.md)和[历史隔离测试](docs/lightweight-module.zh-CN.md)。
+4.6.1 新增可选的[私人出口 DNS 分流](docs/private-dns-validation.zh-CN.md)，默认内置 1.3.4 分层模块。管理器首次迁移需要重启，兼容的运行组件可独立更新。SKRoot 独立安装先停止 TUN。详见[迁移与回退](docs/guide.zh-CN.md)和[历史隔离测试](docs/lightweight-module.zh-CN.md)。
 
 **怎样同时用多个订阅？**
 

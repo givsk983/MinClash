@@ -185,6 +185,23 @@ final class Profile {
             applyAdvancedDns(root, yaml, state.dnsSettings(), !state.bypassedApps().isEmpty());
             if (backend == DnsBackend.RUST) RustCompatibility.inspect(root);
             if (!state.proxyDnsTarget().isEmpty()) applyProxyDns(root, yaml, state.proxyDnsTarget(), backend);
+            if (field(root, "dns") instanceof MappingNode dns) {
+                String key = "minclash-private-apps";
+                dns.getValue().removeIf(tuple -> key.equals(keyOf(tuple)));
+                if (state.privateDns()) {
+                    for (Node node : privateNodeList(state.privateNodes()).getValue()) {
+                        MappingNode proxy = (MappingNode) node;
+                        String host = text(field(proxy, "server"));
+                        if (!numericServer(host) || field(proxy, "dialer-proxy") != null)
+                            throw new IOException("私人出口 DNS 需要所有私人节点使用 IP 地址，且不使用链式代理。");
+                    }
+                    List<String> apps = new ArrayList<>();
+                    new TreeMap<>(state.applications()).forEach((name, target) -> {
+                        if (PRIVATE_OUTLET.equals(target)) apps.add(name);
+                    });
+                    setField(dns, yaml, key, yaml.represent(apps));
+                }
+            } else if (state.privateDns()) throw new IOException("当前配置未提供 DNS。");
             // normalizeRoot already installed the defaults in a freshly rendered profile.
             if (!tun.equals(TunSettings.DEFAULT)) applyTunSettings(root, yaml, tun);
             StringWriter output = new StringWriter();
@@ -463,6 +480,18 @@ final class Profile {
         StringWriter output = new StringWriter();
         new Yaml().serialize(nodes, output);
         return output.toString();
+    }
+
+    private static boolean numericServer(String host) {
+        if (host.contains(":") && host.matches("[0-9a-fA-F:.]+")) {
+            try { return java.net.URI.create("https://[" + host + "]/").getHost() != null; }
+            catch (IllegalArgumentException invalid) { return false; }
+        }
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) return false;
+        for (String part : parts)
+            if (!part.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(part) > 255) return false;
+        return true;
     }
 
     private static SequenceNode privateNodeList(String input) throws IOException {

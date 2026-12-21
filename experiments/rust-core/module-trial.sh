@@ -2,6 +2,16 @@
 # Packaged as rust-trial.sh in modules that include the Rust core.
 if [ "${0##*/}" = rust-trial.sh ]; then
     MODDIR=${0%/*}
+    if [ "$1" = --resolver-network ]; then
+        [ -n "$3" ] && [ "$3" = "$MINCLASH_DNS_DIR" ] || exit 1
+        umask 077
+        dex="$3/resolver.dex"
+        printf '%s' '@RESOLVER_DEX@' | base64 -d > "$dex.$$" &&
+            chmod 400 "$dex.$$" && mv -f "$dex.$$" "$dex" || exit 1
+        export CLASSPATH="$dex:/apex/com.android.tethering/javalib/service-connectivity.jar:/system/framework/services.jar"
+        exec /system/bin/app_process /system/bin io.minclash.app.ResolverNetwork "$2"
+    fi
+    export MINCLASH_DNS_HELPER="$0"
     export MINCLASH_MODULE_TRIAL=1
     export LD_LIBRARY_PATH="$MODDIR/bin"
     exec "$MODDIR/bin/meow" "$@"

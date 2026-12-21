@@ -212,7 +212,7 @@ final class BackupArchive {
         if (nodesEnabled != null && !(nodesEnabled instanceof Boolean)) throw new IOException();
         RoutingStore.State state = new RoutingStore.State(normalized, rules, address, personal, bypassed, localId, localName,
             proxyDnsTarget, privateNodes, Boolean.TRUE.equals(nodesEnabled),
-            DnsSettings.decode(version >= 4 && object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null), SubscriptionMix.read(object));
+            DnsSettings.decode(version >= 4 && object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null), SubscriptionMix.read(object), Boolean.TRUE.equals(object.opt("privateDns")));
         RoutingStore.render(state);
         return state;
     }
@@ -242,6 +242,7 @@ final class BackupArchive {
             .put("bypassedApps", new JSONArray(state.bypassedApps())).put("localId", state.localId()).put("localName", state.localName());
         if (!state.proxyDnsTarget().isEmpty()) profile.put("proxyDnsTarget", state.proxyDnsTarget());
         if (!state.privateNodes().isEmpty()) profile.put("privateNodes", state.privateNodes());
+        if (state.privateDns()) profile.put("privateDns", true);
         if (state.privateNodesEnabled()) profile.put("privateNodesEnabled", true);
         if (!state.dnsSettings().equals(DnsSettings.DEFAULT)) profile.put("dnsSettings", state.dnsSettings().json());
         SubscriptionMix.write(profile, state.mix());

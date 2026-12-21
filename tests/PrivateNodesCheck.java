@@ -36,6 +36,15 @@ public final class PrivateNodesCheck {
         require(Profile.routingTargets(reopened.sourceWithPrivateNodes()).contains(OUTLET), "private group is available for app rules");
         require(reopened.withSource(updated, "https://other.example/config").privateNodes().isEmpty(), "new subscriptions stay isolated");
 
+        RoutingStore.State following = RoutingStore.decodeState(RoutingStore.encodeState(
+            reopened.withPrivateDns(true).withApplications(Map.of("com.example.app", OUTLET, "com.example.other", "DIRECT"))));
+        require(!reopened.privateDns() && following.privateDns() && following.withSource(updated, ADDRESS).privateDns()
+            && !following.withSource(updated, "https://other.example/config").privateDns(), "DNS scope follows subscription");
+        var routed = (Map<?, ?>) new Yaml().load(text(Profile.renderState(following, TunSettings.DEFAULT, Profile.DnsBackend.RUST)));
+        require(((Map<?, ?>) routed.get("dns")).get("minclash-private-apps").equals(List.of("com.example.app")),
+            "ordinary app excluded from private DNS");
+        require(!text(RoutingStore.render(reopened)).contains("minclash-private-apps"), "disabled baseline");
+        expectFailure(() -> RoutingStore.render(following.withPrivateNodes(nodes.replace("127.0.0.1", "proxy.example"))));
         SubscriptionCatalog.Entry entry = new SubscriptionCatalog.Entry("First", ADDRESS);
         Controller.Group selected = new Controller.Group(OUTLET, "backup-private", List.of("shared", "backup-private"), false, false, false);
         SubscriptionPreview preview = SubscriptionPreview.compare(entry, updated, 4, false, reopened, List.of(selected));
@@ -121,13 +130,13 @@ public final class PrivateNodesCheck {
 
         SubscriptionCatalog.Entry other = new SubscriptionCatalog.Entry("Other", "https://other.example/config");
         BackupArchive.Data data = new BackupArchive.Data(new RoutingStore.State(updated, Map.of(), other.address()),
-            List.of(entry, other), Map.of(), 1, "0.3.9", List.of(saved));
+            List.of(entry, other), Map.of(), 1, "0.3.9", List.of(following));
         char[] password = "fixture-backup-password".toCharArray();
         byte[] backup = BackupArchive.encode(data, password);
         require(!text(backup).contains(SECRET), "encrypted backup hides private credentials");
         BackupArchive.Data restored = BackupArchive.decode(backup, password);
         require(restored.state().privateNodes().isEmpty() && restored.inactiveProfiles().get(0).privateNodes().equals(nodes)
-            && restored.inactiveProfiles().get(0).privateNodesEnabled(),
+            && restored.inactiveProfiles().get(0).privateNodesEnabled() && restored.inactiveProfiles().get(0).privateDns(),
             "a saved inactive subscription retains its private nodes after backup restore");
 
         if (args.length > 0) Files.write(Path.of(args[0]), rendered);

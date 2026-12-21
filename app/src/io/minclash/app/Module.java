@@ -170,6 +170,10 @@ final class Module {
         boolean running() { return phase() == Phase.RUNNING; }
 
         boolean supportsBypass() { return installed() && split == null && !runtime.rustStandalone(); }
+        boolean supportsPrivateDns() {
+            return mixed && split != null && split.privateDns() && !split.repair()
+                && functionalRevision() >= 46 && dnsBackend() == Profile.DnsBackend.RUST;
+        }
         boolean supportsProtection() { return installed() && protection && functionalRevision() >= 9; }
 
         Profile.DnsBackend dnsBackend() {
