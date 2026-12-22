@@ -41,6 +41,8 @@
 | 纯 IPv4 Wi-Fi 缺少 IPv6 默认规则、蜂窝待机、同网卡 IPv6 恢复与双向切换 | boot-uplink-check.sh、minclash_uplink_linux_test.go、minclash_default_android_test.go | 模拟 Android 路由与策略规则 |
 | Rust 双栈切换、IPv6 清理失败、IPv4 保持可用、TUN 接口失效 | rust-handoff-check.sh | 真实守护循环与模拟 ip 命令 |
 | UDP 已排队同流及交错包合并、端点切换、双表冲突、查询失败、队列清空后重新归属 | udp_burst.rs、socket_table.rs | Rust 主机单元测试 |
+| DIRECT UDP 单流自收、双流互投、端口重用、同内容重复包 | udp_ingress.rs | 主机真实 UDP 套接字，模拟回注和入接口，最多 64 次回写 |
+| DIRECT UDP 收包队列清空、接口更新、已连接和未连接套接字 | `python -m tests.udp_lab` | Linux 使用真实回环接口，Windows 模拟入接口并运行生产轮询逻辑，`--android` 仅交叉编译 |
 | 单流直连 UDP 有效吞吐、丢包、CPU 时间、单向延迟和可选的包序号检查 | udp_single_flow.c、android_module_trial.py --udp-bench | ARM64 手机隔离 TUN 与 veth 对端 |
 | UDP 同 UID 重绑、原套接字出口稳定、不同 UID 交错放行与拒绝 | tun_probe.rs、rust-root-tun-check.sh | ARM64 手机独立网络和挂载命名空间 |
 | 切换出口后复用原 UDP 套接字、双栈直连 UDP 明确无路由时快速返回错误 | tun_probe.rs、rust-root-tun-check.sh | ARM64 手机独立网络和挂载命名空间 |

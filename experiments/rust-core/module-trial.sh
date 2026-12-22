@@ -40,7 +40,8 @@ rust_refresh_profile() (
 )
 
 rust_trial_routes() {
-    local family rules
+    local family rules capture=$((FIRST_RULE + 1))
+    if [ "${game_compat:-0}" = 1 ]; then capture=$((FIRST_RULE + 2)); fi
     # Checking the link up flag also waits for the core to assign its addresses.
     "$IP" -o link show dev "$IFACE" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,|>)' || return 1
     for family in -4 -6; do
@@ -64,8 +65,9 @@ rust_trial_routes() {
             "$IP" "$family" rule add pref "$LAST_RULE" nop || return 1
         printf '%s\n' "$rules" | grep -q "^$FIRST_RULE:" ||
             "$IP" "$family" rule add pref "$FIRST_RULE" fwmark 0x1000000/0x1000000 goto "$LAST_RULE" || return 1
-        printf '%s\n' "$rules" | grep -q "^$((FIRST_RULE + 1)):" ||
-            "$IP" "$family" rule add pref "$((FIRST_RULE + 1))" iif lo lookup "$TABLE" || return 1
+        if [ -n "${game_ids:-}" ]; then ensure_game_rules "$family" "$rules" || return 1; fi
+        printf '%s\n' "$rules" | grep -q "^$capture:" ||
+            "$IP" "$family" rule add pref "$capture" iif lo lookup "$TABLE" || return 1
         if ! "$IP" "$family" route show table "$TABLE" 2>/dev/null | grep -Eq "^default dev $IFACE( |$)"; then
             "$IP" "$family" route replace default dev "$IFACE" table "$TABLE" || return 1
         fi

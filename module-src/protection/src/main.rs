@@ -106,6 +106,35 @@ fn check_private_dns(read: impl Fn(&str) -> io::Result<String>) -> bool {
 
 type PackageInventory = HashMap<String, Vec<u32>>;
 
+// Resolve only explicit package selections, never UIDs from a subscription,
+// a previous install or another Android user.
+fn game_uids(policy: &SavedPolicy, installed: &str, selection: &str) -> io::Result<Vec<u32>> {
+    if policy.strict_dns {
+        return Err(io::Error::other("严格 DNS 已启用，不能使用系统路由。"));
+    }
+    let packages = parse_inventory(installed, 0);
+    let mut ids = Vec::new();
+    for name in selection.lines() {
+        if name.len() > 255 || !policy::valid_package(name) || name == "io.minclash.app" || ids.len() >= 128 {
+            return Err(io::Error::other("应用列表无效，最多选择 128 个应用。"));
+        }
+        let Some(&[uid]) = packages.get(name).map(Vec::as_slice) else {
+            return Err(io::Error::other(format!("请核对主用户是否已安装 {name}。")));
+        };
+        if !valid_uid(uid) || ids.contains(&uid) || packages.values().flatten().filter(|&&id| id == uid).count() != 1 {
+            return Err(io::Error::other(format!("{name} 没有独立的普通应用 UID 或重复选择。")));
+        }
+        if policy.apps().iter().any(|app| app.uid == uid || app.package == name) {
+            return Err(io::Error::other(format!("{name} 已受防泄漏保护，不能使用系统路由。")));
+        }
+        ids.push(uid);
+    }
+    if ids.is_empty() {
+        return Err(io::Error::other("请先选择游戏和加速服务。"));
+    }
+    Ok(ids)
+}
+
 fn parse_inventory(output: &str, user: u32) -> PackageInventory {
     let mut packages: PackageInventory = HashMap::new();
     for line in output.lines() {
@@ -336,6 +365,26 @@ fn run() -> io::Result<()> {
         android_command(&runtime, "cmd",
             &["package", "list", "packages", "-U", "--user", &user.to_string()], Duration::from_secs(5))
     };
+    if matches!(command.as_str(), "game-uids" | "game-set") {
+        let policy = SavedPolicy::read(&data.join("protection.json"))?;
+        if exists(&data.join("protection-owned"))? && !enabled(&policy) {
+            return Err(io::Error::other("请先检查防泄漏保护状态。"));
+        }
+        let path = data.join("game-apps");
+        let input = if command == "game-set" {
+            read_bounded(io::stdin().lock())?
+        } else {
+            read_bounded(fs::File::open(&path)?)?
+        };
+        let selection = std::str::from_utf8(&input).map_err(io::Error::other)?;
+        let ids = game_uids(&policy, &packages(0)?, selection)?;
+        if command == "game-set" {
+            write_atomic(&path, &input)?;
+        } else {
+            println!("{}", ids.iter().map(u32::to_string).collect::<Vec<_>>().join(" "));
+        }
+        return Ok(());
+    }
     let private_dns_off = || {
         let deadline = Instant::now() + Duration::from_secs(3);
         check_private_dns(|key| {
@@ -359,6 +408,30 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_acceleration_requires_independent_owner_uids_and_respects_policy() {
+        let apps = "package:a.game uid:10361\npackage:a.game uid:99910361\npackage:b.game uid:10999\npackage:oem.boost uid:10236\npackage:third.tunnel uid:10555";
+        let mut policy = SavedPolicy::default();
+        let selected = "a.game\nb.game\noem.boost\nthird.tunnel";
+        assert_eq!(game_uids(&policy, apps, selected).unwrap(), [10361, 10999, 10236, 10555]);
+        assert_eq!(game_uids(&policy, apps, "b.game").unwrap(), [10999]);
+        for invalid in ["", "a.game\na.game", "missing.app", "a.game\n10555", "a.game;ls", "io.minclash.app"] {
+            assert!(game_uids(&policy, apps, invalid).is_err());
+        }
+        for invalid in [apps.replace("10361", "1000"), format!("{apps}\npackage:shared.app uid:10236"),
+            apps.replace("10361", "10236"), apps.replace("uid:10361", "uid:99910361")] {
+            assert!(game_uids(&policy, &invalid, selected).is_err());
+        }
+        policy.strict_dns = true;
+        assert!(game_uids(&policy, apps, selected).is_err());
+        policy.strict_dns = false;
+        for (package, uid, allowed) in [("a.game", 10011, false), ("other.app", 10236, false),
+            ("oem.boost", 10236, false), ("other.app", 10552, true)] {
+            policy.apps = Some(vec![policy::SavedApp { package: package.into(), uid, target: "proxy".into() }]);
+            assert_eq!(game_uids(&policy, apps, selected).is_ok(), allowed);
+        }
+    }
 
     #[test]
     fn legacy_canonical_policy_keeps_distinct_empty_lists_and_go_escapes() {

@@ -74,6 +74,7 @@ public final class MainActivity extends ThemedActivity {
     private static final int IMPORT_BACKUP = 8;
     private static final int REQUEST_SUBSCRIPTION_NOTIFICATIONS = 9;
     private static final int REQUEST_WEBRTC_APP_LIST = 10;
+    private static final int REQUEST_GAME_APP_LIST = 11;
     static final String NOTIFICATION_CONTROL = "notification_control";
     private static final String ROOT_INVENTORY = "root_app_inventory";
 
@@ -197,6 +198,9 @@ public final class MainActivity extends ThemedActivity {
     private Button diagnosticsButton;
     private Switch bootSwitch;
     private Switch hotspotSwitch;
+    private Switch gameSwitch;
+    private Button gameApps;
+    private TextView gameSummary;
     private TextView hotspotSummary;
     private Switch keepAliveSwitch;
     private TextView keepAliveSummary;
@@ -206,7 +210,9 @@ public final class MainActivity extends ThemedActivity {
     private TextView webRtcSummary;
     private Button webRtcApplyButton;
     private Button webRtcRulesButton;
-    private record WebRtcRules(Set<String> packages, List<AppRouting.Entry> installed) {}
+    private record AppFilterRules(Set<String> packages, List<AppRouting.Entry> installed, Map<String, String> gameHints) {
+        boolean game() { return gameHints != null; }
+    }
     private Button notificationButton;
     private Button backgroundPermissionButton;
     private Button overlayPermissionButton;
@@ -518,6 +524,25 @@ public final class MainActivity extends ThemedActivity {
         hotspotSummary = label("", 12, MUTED, false);
         add(hotspot, hotspotSummary, 6);
 
+        LinearLayout game = card(servicePage, 14);
+        gameSwitch = new Switch(this);
+        gameSwitch.setText("游戏加速兼容");
+        ui.styleSwitch(gameSwitch);
+        gameSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (updatingSwitch) return;
+            updatingSwitch = true;
+            gameSwitch.setChecked(!checked);
+            updatingSwitch = false;
+            if (checked) requestGameApps();
+            else confirmGameCompat(null);
+        });
+        add(game, gameSwitch, 0);
+        gameSummary = label("", 12, MUTED, false);
+        add(game, gameSummary, 6);
+        gameApps = button("选择游戏和加速服务", false);
+        gameApps.setOnClickListener(view -> requestGameApps());
+        add(game, gameApps, 10);
+
         LinearLayout notificationControls = card(notificationPage, 0);
         notificationButton = button("开启通知栏控制", false);
         notificationButton.setEnabled(false);
@@ -629,6 +654,9 @@ public final class MainActivity extends ThemedActivity {
             else confirmInstall(status.appManaged);
         });
         add(moduleCard, installButton, 14);
+        Button updateGuide = button("轻量模块怎么更新？", false);
+        updateGuide.setOnClickListener(view -> showModuleUpdateGuide());
+        add(moduleCard, updateGuide, 10);
         standaloneButton = button("SKRoot 独立安装", false);
         standaloneButton.setOnClickListener(view -> {
             if (status != null && status.appManaged) confirmStandaloneRemoval();
@@ -2905,6 +2933,53 @@ public final class MainActivity extends ThemedActivity {
         });
     }
 
+    private void requestGameApps() {
+        if (InstalledAppsAccess.needsRequest(this)) {
+            requestPermissions(new String[]{InstalledAppsAccess.RUNTIME_PERMISSION}, REQUEST_GAME_APP_LIST);
+        } else openGameApps();
+    }
+
+    private void openGameApps() {
+        execute("", () -> {
+            if (android.os.Process.myUid() / 100000 != 0) throw new IOException("请在主用户中设置系统路由。");
+            Set<String> selected = new LinkedHashSet<>();
+            for (String name : Module.run(Module.Command.GAME_GET, null).split("\\R")) {
+                if (!name.isEmpty()) selected.add(name);
+            }
+            List<AppRouting.Entry> installed = routingLoader.installedApps(this, true);
+            return new AppFilterRules(selected, installed, GameRouting.hints(getPackageManager()));
+        });
+    }
+
+    private void confirmGameCompat(Set<String> selection) {
+        boolean on = selection != null;
+        String detail = on
+            ? "主用户选中的 " + selection.size() + " 个应用将始终使用系统路由，包括未开启加速和全局代理模式。它们会绕过 TUN 和分流规则。MinClash DNS 将为所有应用返回真实 IP。严格 DNS 和应用防泄漏保护优先。"
+            : "所选应用将恢复原来的分流规则，DNS 恢复配置中的模式。";
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(on ? "开启系统加速兼容？" : "关闭系统加速兼容？")
+            .setMessage(detail + "\n\n请先退出游戏。正在运行的 TUN 会短暂重连，完成后再进入游戏。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton(on ? "开启" : "关闭", (d, which) ->
+                mutate("游戏加速兼容设置已保存。", true, () -> {
+                    Module.Status before = Module.status();
+                    if (!before.enabled || !before.gameAvailable || before.active() && !before.running()) {
+                        throw new IOException("请检查运行组件并等待 TUN 状态稳定。");
+                    }
+                    if (on) Module.run(Module.Command.GAME_SET,
+                        String.join("\n", selection).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    else Module.run(Module.Command.GAME_OFF, null);
+                    if (before.running()) RoutingStore.reconnect(before);
+                    Module.Status after = Module.status();
+                    if (!after.gameAvailable || after.gameConfigured != on
+                        || before.running() && (!after.running() || after.gameActive != on)) {
+                        throw new IOException("未确认兼容设置生效，请检查保护策略和 TUN 状态。");
+                    }
+                    return after;
+                })).show();
+        trackManagement(dialog);
+        BottomSheetHelper.styleAlert(dialog);
+    }
+
     private void saveWebRtc(boolean enabled) {
         mutate("WebRTC 设置已保存，下次启动 TUN 时应用。", () -> {
             Module.Status current = Module.status();
@@ -2925,7 +3000,7 @@ public final class MainActivity extends ThemedActivity {
             }
             // Like application routing, try the Android inventory before the Root fallback.
             List<AppRouting.Entry> installed = routingLoader.installedApps(this, true);
-            return new WebRtcRules(packages, installed);
+            return new AppFilterRules(packages, installed, null);
         });
     }
 
@@ -2936,11 +3011,12 @@ public final class MainActivity extends ThemedActivity {
         }
     }
 
-    private void showWebRtcRules(WebRtcRules rules) {
+    private void showAppFilterRules(AppFilterRules rules) {
+        boolean game = rules.game();
         Set<String> selected = new LinkedHashSet<>(rules.packages());
         Map<String, AppRouting.Entry> entries = new TreeMap<>();
         for (AppRouting.Entry app : rules.installed()) {
-            if (app.userFacing() || selected.contains(app.packageName())) entries.put(app.packageName(), app);
+            if (game || app.userFacing() || selected.contains(app.packageName())) entries.put(app.packageName(), app);
         }
         for (String name : selected) {
             entries.putIfAbsent(name, new AppRouting.Entry(name, name, "", false, false, false));
@@ -2948,12 +3024,14 @@ public final class MainActivity extends ThemedActivity {
         var collator = java.text.Collator.getInstance();
         List<AppRouting.Entry> apps = new ArrayList<>(entries.values());
         apps.sort(Comparator.comparing((AppRouting.Entry app) -> !selected.contains(app.packageName()))
+            .thenComparing(app -> game && !rules.gameHints().containsKey(app.packageName()))
             .thenComparing(AppRouting.Entry::label, collator).thenComparing(AppRouting.Entry::packageName));
 
         LinearLayout heading = column();
         heading.setPadding(dp(20), 0, dp(20), dp(10));
         heading.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
-        add(heading, ui.title("WebRTC 应用规则", 20), 4);
+        add(heading, ui.title(game ? "使用系统路由" : "WebRTC 应用规则", 20), 4);
+        if (game) add(heading, label("请同时勾选游戏和对应的加速服务。系统识别的游戏和 VPN 服务排在前面，其他应用可搜索添加。仅支持主用户的独立应用 UID。", 12, MUTED, false), 6);
         AppUi.SearchBar searchBar = ui.searchBar("搜索应用名称或包名");
         EditText search = searchBar.input();
         add(heading, searchBar.container(), 12);
@@ -2961,7 +3039,7 @@ public final class MainActivity extends ThemedActivity {
         add(heading, count, 8);
         AppUi.Summaries adapter = ui.new Summaries();
         AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(heading)
-            .setAdapter(adapter, null).setNegativeButton("取消", null).setPositiveButton("保存规则", null).show();
+            .setAdapter(adapter, null).setNegativeButton("取消", null).setPositiveButton(game ? "下一步" : "保存规则", null).show();
         trackManagement(dialog);
         ui.styleList(dialog);
         BottomSheetHelper.asBottomSheet(dialog);
@@ -2972,15 +3050,18 @@ public final class MainActivity extends ThemedActivity {
             List<AppUi.Summary> rows = new ArrayList<>();
             for (int i = 0; i < apps.size(); i++) {
                 AppRouting.Entry app = apps.get(i);
-                if (!(app.label() + " " + app.packageName()).toLowerCase(Locale.ROOT).contains(query)) continue;
-                String detail = app.packageName() + (app.installed() ? "" : " · 未安装");
+                String hint = game ? rules.gameHints().getOrDefault(app.packageName(), "") : "";
+                if (!(app.label() + " " + app.packageName() + " " + hint).toLowerCase(Locale.ROOT).contains(query)) continue;
+                String detail = app.packageName() + (app.installed() ? "" : " · 未安装")
+                    + (hint.isEmpty() ? "" : " · " + hint);
+                boolean picked = selected.contains(app.packageName());
                 rows.add(new AppUi.Summary(app.label(), detail,
-                    selected.contains(app.packageName()) ? "✓ 限制" : "不限制", i));
+                    game ? (picked ? "✓ 系统" : "未选") : (picked ? "✓ 限制" : "不限制"), i));
             }
             adapter.empty("没有匹配的应用");
             adapter.set(rows);
-            count.setText("仅限制已勾选的应用 · 已选 " + selected.size() + " 个");
-            save.setEnabled(!busy && !selected.equals(rules.packages()));
+            count.setText((game ? "已选 " : "仅限制已勾选的应用 · 已选 ") + selected.size() + " 个");
+            save.setEnabled(!busy && (game ? !selected.isEmpty() : !selected.equals(rules.packages())));
         };
         filter.run();
         search.addTextChangedListener(new TextWatcher() {
@@ -3003,6 +3084,11 @@ public final class MainActivity extends ThemedActivity {
         });
         save.setOnClickListener(view -> {
             if (busy) return;
+            if (game) {
+                dialog.dismiss();
+                confirmGameCompat(selected);
+                return;
+            }
             byte[] payload = String.join("\n", selected).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
             save.setEnabled(false);
             mutate("WebRTC 应用规则已保存。", false, () -> {
@@ -3271,6 +3357,10 @@ public final class MainActivity extends ThemedActivity {
             return;
         }
         if (request == REQUEST_APP_LIST) resumeAppRouting();
+        if (request == REQUEST_GAME_APP_LIST) {
+            routingLoader.invalidate();
+            openGameApps();
+        }
         if (request == REQUEST_WEBRTC_APP_LIST) {
             routingLoader.invalidate();
             openWebRtcRules();
@@ -4567,6 +4657,21 @@ public final class MainActivity extends ThemedActivity {
         showDiagnosticReport(outcome.value().text());
     }
 
+    private void showModuleUpdateGuide() {
+        String guide = "只更新 App？覆盖安装新版 APK 即可，原模块会保留，无需重启手机。"
+            + "\n\n已装轻量模块，想更新内核？"
+            + "\n1. 安装新版 APK，回到本页，点「管理运行组件」→「" + SplitActions.Action.UPDATE.title + "」，再点「确认」。"
+            + "\n2. 准备完成后，当前连接不受影响。下次启动 TUN 时会验证新组件，无需重启手机。"
+            + "\n3. 想马上生效，可再点「管理运行组件」。如果有「" + SplitActions.Action.APPLY.title
+            + "」，点它并确认，网络会短暂中断。"
+            + "\n4. TUN 启动后，回到本页查看「运行组件」一行，核对运行中的修订号。"
+            + "\n\n首次安装或从旧模块迁移？"
+            + "\n使用 Root 管理器时，点「准备安装」或「准备迁移」，看到「等待重启」后重启手机一次。请勿把 -rust-runtime.zip 刷入管理器。"
+            + "\n\nSKRoot 独立模式请点「更新独立运行组件」，无需重启手机。";
+        BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle("轻量模块怎么更新？")
+            .setMessage(guide).setPositiveButton("知道了", null).show()));
+    }
+
     private void showSplitActions() {
         var actions = SplitActions.options(status, bundledModule, appPreferences().contains(SplitActions.LAST));
         if (appPreferences().getBoolean("split.pending", false)) actions.removeIf(a -> a != SplitActions.Action.QUERY);
@@ -4665,7 +4770,7 @@ public final class MainActivity extends ThemedActivity {
                         if (result instanceof MixOptions mix) showMix(mix);
                         if (result instanceof Controller.Groups groups) showGroups(groups.values());
                         if (result instanceof PrivateNodePicker picker) showNodes(picker.group(), picker.groups(), picker.browseGroups(), picker.provider());
-                        if (result instanceof WebRtcRules rules) showWebRtcRules(rules);
+                        if (result instanceof AppFilterRules rules) showAppFilterRules(rules);
                         if (result instanceof RulesScreen screen) showPersonalRules(screen);
                         if (result instanceof YamlRulesScreen screen) new YamlRulesEditor(screen).show();
                         if (result instanceof PrivateNodesScreen screen) showPrivateNodes(screen);
@@ -4938,6 +5043,13 @@ public final class MainActivity extends ThemedActivity {
         hotspotSwitch.setChecked(installed && status.hotspotEnabled);
         hotspotSwitch.setEnabled(!busy && enabled && status.hotspot);
         hotspotSummary.setText(installed ? status.hotspotSummary() : "安装新版内置模块并重启后可用。");
+        gameSwitch.setChecked(installed && status.gameConfigured);
+        gameSwitch.setEnabled(!busy && enabled && status.gameAvailable && (!status.active() || running));
+        gameApps.setEnabled(gameSwitch.isEnabled());
+        gameSummary.setText(!installed || !status.gameAvailable ? "需支持系统加速兼容的运行组件（修订 47 起）。"
+            : status.gameActive ? (status.gameConfigured ? "已生效 · 所选应用由系统路由，DNS 返回真实 IP。" : "等待重连 TUN 恢复原分流。")
+            : !status.gameConfigured ? "让游戏和加速器使用系统网络，避免与 TUN 同时接管。请在进入游戏前设置。"
+            : running ? "未生效 · 请核对安装信息和保护策略，再重连 TUN。" : "下次启动 TUN 时核对所选应用。");
         boolean keepAliveAvailable = enabled && status.keepAlive.available();
         keepAliveSwitch.setChecked(installed && status.keepAlive.configured() != TcpKeepAlive.Mode.OFF);
         keepAliveSwitch.setEnabled(!busy && keepAliveAvailable);

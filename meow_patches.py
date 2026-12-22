@@ -309,8 +309,38 @@ async fn connections_json(state: &AppState) -> String {''')
         let name = name.split_once("::").filter(|(id, _)| id.len() == 18 && id.starts_with("MC")
             && id[2..].bytes().all(|b| b.is_ascii_hexdigit())).map_or(name, |(_, raw)| raw);""")
     apply_direct_health(plan, overlay)
+    apply_udp_ingress(plan, overlay)
     apply_private_dns(plan, overlay, tun)
     plan.write()
+
+
+def apply_udp_ingress(plan, overlay):
+    common = "crates/meow-common/src/"
+    proxy = "crates/meow-proxy/src/"
+    direct = proxy + "direct.rs"
+    android = '#[cfg(target_os = "android")]\n'
+    plan.add(common + "android_ingress.rs", overlay / "android_ingress.rs")
+    plan.replace(common + "lib.rs", "pub mod android_direct;",
+                 "pub mod android_direct;\n" + android + "pub mod android_ingress;")
+    plan.add(proxy + "android_recv.rs", overlay / "android_recv.rs")
+    plan.replace(direct, "pub struct DirectAdapter {", android +
+                 '#[path = "android_recv.rs"]\nmod android_recv;\n\npub struct DirectAdapter {')
+    for anchor, family in [("                match socket.connect(addr).await {", "addr.ip()"),
+                           ("        meow_common::enlarge_udp_recv_buffer(&socket);\n        Ok(Box::new(DirectPacketConn {", "peer.to_canonical()")]:
+        indent = anchor[:len(anchor) - len(anchor.lstrip())]
+        plan.replace(direct, anchor, indent + android + indent +
+                     f"android_recv::enable(&socket, {family}.is_ipv4()).map_err(MeowError::Io)?;\n" + anchor)
+    for anchor, call in [
+        ("        self.socket.recv_from(buf).await.map_err(MeowError::Io)",
+         "std::future::poll_fn(|cx| android_recv::poll_recv(&self.socket, cx, buf)).await"),
+        ("        let mut rb = tokio::io::ReadBuf::new(buf);",
+         "android_recv::poll_recv(&self.socket, cx, buf)")]:
+        if "ReadBuf" in anchor:
+            anchor = plan.section(direct, anchor, "\n    }\n\n    fn poll_write_packet(")
+        plan.replace(direct, anchor, "        " + android +
+                     f"        {{ {call}.map_err(MeowError::Io) }}\n" +
+                     '        #[cfg(not(target_os = "android"))]\n        {\n' +
+                     "\n".join("    " + line for line in anchor.splitlines()) + "\n        }")
 
 
 def apply_direct_health(plan, overlay):

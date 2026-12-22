@@ -83,6 +83,14 @@ pub(super) fn open(cfg: &TunListenerConfig) -> io::Result<(tun_rs::AsyncDevice, 
         return Err(io::Error::last_os_error());
     }
 
+    let c_name = std::ffi::CString::new(name).map_err(io::Error::other)?;
+    // SAFETY: the device name is a valid NUL-terminated C string for this call.
+    let index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+    if index == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    meow_common::android_ingress::TUN.publish(index);
+
     // Until the fd transfers to tun-rs, a failed ip call closes the device and removes its addresses.
     ip(&["-4", "addr", "add", &cfg.inet4_address.to_string(), "dev", name])?;
     if let Some(v6) = cfg.inet6_address {
@@ -92,11 +100,5 @@ pub(super) fn open(cfg: &TunListenerConfig) -> io::Result<(tun_rs::AsyncDevice, 
     // SAFETY: exclusive, nonpersistent IFF_TUN|IFF_NO_PI device; transfer its owned fd.
     let device = unsafe { tun_rs::AsyncDevice::from_fd(file.into_raw_fd()) }?;
     // `DeviceImpl` on Android knows only the fd; the kernel name identifies this exclusive device.
-    let c_name = std::ffi::CString::new(name).map_err(io::Error::other)?;
-    // SAFETY: the device name is a valid NUL-terminated C string for this call.
-    let index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
-    if index == 0 {
-        return Err(io::Error::last_os_error());
-    }
     Ok((device, name.to_owned(), cfg.inet4_address.addr(), cfg.inet6_address.map(|addr| addr.addr()), index))
 }

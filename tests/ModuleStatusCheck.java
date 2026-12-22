@@ -66,6 +66,14 @@ public final class ModuleStatusCheck {
             "same revision without private DNS needs update");
         var phone = Module.parseStatus(ready46+"runtime_capabilities=rust,multi-subscription,wifi-handoff,private-system-dns\nsystem_dns=ready 1\n");
         require(phone.split.privateDns() && phone.split.resolverState().equals("ready 1"),"system resolver capability and UID count");
+        String game = ready46.replace("runtime_revision=46", "runtime_revision=47") + "rust_standalone=1\n";
+        require(!Module.parseStatus(game).gameAvailable && !Module.parseStatus(ready46 + "rust_standalone=1\ngame_compat=1\n").gameAvailable,
+            "game compatibility needs feature and functional revision");
+        var stoppedGame = Module.parseStatus(game + "game_compat=1\ngame_configured=1\ngame_active=1\n");
+        require(stoppedGame.gameAvailable && stoppedGame.gameConfigured && !stoppedGame.gameActive, "ignore stale game session");
+        var runningGame = Module.parseStatus(game.replace("state=stopped", "state=running") +
+            "core_running=1\nrunning_revision=47\ngame_compat=1\ngame_configured=1\ngame_active=1\n");
+        require(runningGame.gameActive, "game rules active in selected runtime");
         // The repair dispatcher omits the normal runtime flags and revision.
         String repairBase = split + "split_lab=1\nstate=stopped\nupdate_phase=repair\ntransaction_id="
             + "d".repeat(64) + "\nfailed_id=" + lab.runtimeId() + "\n";

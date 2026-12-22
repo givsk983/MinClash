@@ -81,6 +81,9 @@ public final class ModuleReleaseNotesCheck {
         String direct = notes.message(new BundledModule.Info("1.3.4", 56, 46, true), status("1.3.3", 45));
         require(direct.contains("直连 TCP") && direct.contains("45 → 46") && !direct.contains("多订阅"),
             "1.3.4 describes only DIRECT recovery");
+        String game = notes.message(new BundledModule.Info("1.3.5", 57, 47, true), status("1.3.4", 46));
+        require(game.contains("直连 UDP") && game.contains("端口复用"), "UDP ingress fix in revision 47");
+        require(game.contains("游戏加速兼容") && game.contains("46 → 47") && !game.contains("直连 TCP"), "game compatibility notes");
         System.out.println("PASS: module release notes, skipped revisions, legacy equivalence and fallback.");
     }
 

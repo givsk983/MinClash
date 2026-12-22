@@ -7,6 +7,8 @@ public final class SettingsSearchCheck {
     }
 
     public static void main(String[] args) {
+        require(new SettingsSearch("更新教程").match("module", "设置", "内核与模块", "", "")
+            .contains("模块更新教程"), "lightweight module update guide");
         require("".equals(notification(" 　")), "clear restores the index");
         require("".equals(notification("常用 通知栏 已开启")), "section, title and live summary");
         require(notification("悬浮窗").contains("悬浮窗权限"), "nested permission label");
@@ -14,6 +16,8 @@ public final class SettingsSearchCheck {
         require(notification("通知 代理组").contains("代理组"), "match across title and switch");
         require(notification("通知 MTU") == null, "all query terms are required");
         require(notification("不存在") == null, "no results");
+        require(new SettingsSearch("游戏 VPN").match("connection", "连接", "连接与启动", "", "")
+            .contains("游戏加速兼容"), "game and VPN routing settings");
         require(new SettingsSearch("Tun  mtu").match("tun-settings", "连接", "TUN 高级设置",
             "调整协议栈和 MTU", "").isEmpty(), "case-insensitive multiple words");
         String fixed = "协议栈固定为 mips，可调整 MTU";

@@ -102,7 +102,7 @@ fn valid_target(target: &str) -> bool {
                 | "MINCLASH-STRICT-DNS")
 }
 
-fn valid_package(package: &str) -> bool {
+pub fn valid_package(package: &str) -> bool {
     package.contains('.') && package.split('.').all(|part| {
         !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
     })

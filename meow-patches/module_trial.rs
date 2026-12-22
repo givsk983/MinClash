@@ -68,6 +68,11 @@ pub(super) fn prepare(config: &mut RawConfig) -> anyhow::Result<()> {
     }
     meow_common::process_lookup::enable_inbound_process_info();
     if let Some(dns) = config.dns.as_mut() {
+        // Android may resolve on behalf of a bypassed socket. Synthetic
+        // addresses cannot be routed outside the TUN. Apply on reload too.
+        if std::env::var("MINCLASH_GAME_COMPAT").as_deref() == Ok("1") {
+            dns.enhanced_mode = Some("redir-host".into());
+        }
         if has_endpoint(&dns.listen) {
             anyhow::bail!("MinClash Rust trial supports DNS through TUN only");
         }

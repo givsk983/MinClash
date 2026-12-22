@@ -59,6 +59,7 @@ final class Module {
         REPLACE_PROFILE("replace-profile"),
         BOOT_ON("boot-on"), BOOT_OFF("boot-off"), LOGS("logs"), API("api"),
         HOTSPOT_ON("hotspot-on"), HOTSPOT_OFF("hotspot-off"),
+        GAME_OFF("game-off"), GAME_GET("game-get"), GAME_SET("game-set"),
         PROTECTION_POLICY("protection-policy"), PROTECTION_GET("protection-get"), PROTECTION_SET("protection-set"), PROTECTION_OFF("protection-off"),
         KEEPALIVE_OFF("keepalive-off"), KEEPALIVE_CONSERVATIVE("keepalive-conservative"),
         KEEPALIVE_BALANCED("keepalive-balanced"), KEEPALIVE_AGGRESSIVE("keepalive-aggressive"),
@@ -116,13 +117,15 @@ final class Module {
         final RuntimeStatus runtime;
         final TcpKeepAlive.Status keepAlive;
         final WebRtcStatus webRtc;
+        final boolean gameAvailable, gameConfigured, gameActive;
         final boolean protection;
         final boolean protectionArmed;
 
         Status(String state, boolean appManaged, boolean profile, boolean boot, boolean enabled, boolean control, boolean validate, boolean replaceProfile,
                String version, String pendingVersion, int revision, int pendingRevision,
                boolean hotspot, boolean hotspotEnabled, String hotspotState,
-               RuntimeStatus runtime, TcpKeepAlive.Status keepAlive, WebRtcStatus webRtc, boolean protection, boolean protectionArmed, SplitStatus split, boolean migrationLab, boolean mixed) {
+               RuntimeStatus runtime, TcpKeepAlive.Status keepAlive, WebRtcStatus webRtc, boolean protection, boolean protectionArmed, SplitStatus split, boolean migrationLab, boolean mixed,
+               boolean gameSupported, boolean gameConfigured, boolean gameActive) {
             this.state = state;
             this.appManaged = appManaged;
             this.profile = profile;
@@ -145,6 +148,10 @@ final class Module {
             this.runtime = runtime;
             this.keepAlive = keepAlive;
             this.webRtc = webRtc;
+            this.gameAvailable = gameSupported && runtime.rustStandalone() && functionalRevision() >= 47
+                && (split == null || split.writable() && (!split.core() || split.selected() == split.running()));
+            this.gameConfigured = gameAvailable && gameConfigured;
+            this.gameActive = gameAvailable && runtime.core() && gameActive;
             this.protection = protection && !appManaged;
             this.protectionArmed = protectionArmed;
         }
@@ -343,6 +350,7 @@ final class Module {
         boolean protection = false;
         boolean protectionArmed = false;
         boolean webRtcAvailable = false, webRtcConfigured = false, webRtcActive = false;
+        boolean gameSupported = false, gameConfigured = false, gameActive = false;
         boolean webRtcRules = false, webRtcPending = false, webRtcLegacy = false;
         int webRtcCount = 0;
         boolean hotspot = false;
@@ -366,6 +374,9 @@ final class Module {
             if (line.equals("replace_profile=1")) replaceProfile = true;
             if (line.equals("protection=1")) protection = true;
             if (line.equals("protection_armed=1")) protectionArmed = true;
+            if (line.equals("game_compat=1")) gameSupported = true;
+            if (line.equals("game_configured=1")) gameConfigured = true;
+            if (line.equals("game_active=1")) gameActive = true;
             if (line.equals("webrtc_filter=1")) webRtcAvailable = true;
             if (line.equals("webrtc_app_rules=1")) webRtcRules = true;
             if (line.equals("webrtc_pending=1")) webRtcPending = true;
@@ -432,7 +443,8 @@ final class Module {
                 (webRtcAvailable || webRtcRules) && webRtcConfigured,
                 (webRtcAvailable || webRtcRules) && core && webRtcActive, core && webRtcPending,
                 webRtcRules && webRtcLegacy, webRtcRules ? webRtcCount : 0), protection, protectionArmed && !protectionDegraded, SplitStatus.parse(output, core),
-            java.util.Arrays.asList(output.split("\\r?\\n")).contains("migration_lab=1"), SplitStatus.supportsMix(output));
+            java.util.Arrays.asList(output.split("\\r?\\n")).contains("migration_lab=1"), SplitStatus.supportsMix(output),
+            gameSupported, gameConfigured, gameActive);
     }
 
     private static long nonnegativeLong(String value) {

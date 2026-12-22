@@ -425,6 +425,7 @@ run_supervisor() {
     local child startup_deadline startup_failed age was_ready mode_restored failure last_failure mode
     local current_uplink route_failed rebuild_now policy_stamp policy_applied
     local last_uplink handoff_pending
+    local game_ids game_compat game_stamp
     local backend=${2:-go} startup_fallback=0
     case "$backend" in
         rust-auto) backend=rust; startup_fallback=1 ;;
@@ -460,8 +461,10 @@ run_supervisor() {
                 policy_stamp=absent
             fi
             if [ "$backend" = rust ]; then
+                prepare_game || fail 'Could not prepare game acceleration routes.'
                 direct_identity=initial
                 publish_direct_network "$uplink"
+                MINCLASH_GAME_COMPAT="$game_compat" \
                 MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
                     "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
             else
@@ -506,6 +509,7 @@ $uplink" in
                     failure=
                     route_failed=0
                     if [ "$backend" = rust ] && ! rust_trial_allowed; then break; fi
+                    if [ "$backend" = rust ] && ! check_game_binding; then break; fi
                     if ! ensure_tun_routes "$backend" "$uplink"; then
                         route_failed=1
                         # Repair against fresh policy immediately. Never wait on a
@@ -886,6 +890,11 @@ case "${1:-}" in
             echo core_backend=go
         fi
         keepalive_status "$core_up"
+        if [ -f "$MODDIR/rust-standalone" ]; then
+            echo game_compat=1
+            if [ -f "$DATA/game-on" ]; then echo game_configured=1; fi
+            if [ "$core_up" = 1 ] && [ -f "$DATA/game-active" ]; then echo game_active=1; fi
+        fi
         webrtc_status "$core_up"
         exit ;;
     logs)
@@ -900,6 +909,9 @@ case "${1:-}" in
         else
             protection_command policy
         fi
+        exit ;;
+    game-get)
+        if [ -f "$DATA/game-apps" ]; then cat "$DATA/game-apps"; fi
         exit ;;
     webrtc-get)
         if [ -f "$DATA/webrtc-apps" ]; then cat "$DATA/webrtc-apps"; fi
@@ -965,6 +977,11 @@ case "${1:-}" in
     hotspot-off) with_hotspot_lock 20 set_hotspot off || fail 'Hotspot proxy is busy. Try again.' ;;
     keepalive-off|keepalive-conservative|keepalive-balanced|keepalive-aggressive)
         set_keepalive "${1#keepalive-}" || fail 'Cannot save TCP keepalive setting.' ;;
+    game-set)
+        enabled && [ -f "$MODDIR/rust-standalone" ] || fail '需要启用 Rust 单内核模块。'
+        protection_command game-set || exit 1
+        : > "$DATA/game-on" || fail '无法保存游戏加速设置。' ;;
+    game-off) rm -f "$DATA/game-on" || fail '无法关闭游戏加速兼容。' ;;
     webrtc-on|webrtc-off)
         enabled || fail '请先启用 MinClash 模块。'
         set_webrtc "${1#webrtc-}" || fail '无法保存 WebRTC 设置。' ;;
