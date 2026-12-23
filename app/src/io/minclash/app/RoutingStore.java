@@ -892,9 +892,8 @@ final class RoutingStore {
     }
 
     private static ProtectionPolicy protectionPolicy(Module.Status status) throws Exception {
-        if (!status.protection) return new ProtectionPolicy();
-        Module.Command command = status.functionalRevision() >= 10 ? Module.Command.PROTECTION_POLICY : Module.Command.PROTECTION_GET;
-        return ProtectionPolicy.parse(new JSONObject(Module.run(command, null)).getJSONObject("policy"));
+        if (!status.requiresProtectionCheck()) return new ProtectionPolicy();
+        return ProtectionPolicy.parse(new JSONObject(Module.readProtectionPolicy(status)).getJSONObject("policy"));
     }
 
     List<String> missingProtectionTargets(Module.Status status, byte[] source) throws Exception {
@@ -1006,7 +1005,7 @@ final class RoutingStore {
                     throw new IOException("当前 VPN 可能与按应用 DNS 网络冲突，请先检查 VPN 设置。");
             }
         }
-        if (state != null && state.privateDns() && before.protection && protectionPolicy(before).strictDns)
+        if (state != null && state.privateDns() && before.requiresProtectionCheck() && protectionPolicy(before).strictDns)
             throw new IOException("整机严格 DNS 已开启，不能同时使用私人出口 DNS。");
         if (state != null) checkExperimentalAccess(state);
         State saved = object == null ? null : activeState(object);
@@ -1019,7 +1018,7 @@ final class RoutingStore {
             state = identify(state, current == null ? "" : current.subscription());
             boolean profileChanged = current == null || !identity(current).equals(identity(state))
                 || !current.mix().equals(state.mix()) || !Arrays.equals(current.source(), state.source()) || !current.privateNodes().equals(state.privateNodes());
-            if (!state.bypassedApps().isEmpty() || before.protection && profileChanged) {
+            if (!state.bypassedApps().isEmpty() || before.requiresProtectionCheck() && profileChanged) {
                 ProtectionPolicy protection = protectionPolicy(before);
                 if (profileChanged) {
                     List<String> missing = missingProtectionTargets(protection, merged);

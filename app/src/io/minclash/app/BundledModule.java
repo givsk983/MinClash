@@ -167,7 +167,8 @@ final class BundledModule {
                     id=$(cat "$p/install-id") || exit 1
                     case "$id" in *[!0-9a-f]*) exit 1 ;; esac
                     [ "${#id}" = 64 ] && [ -f "$p/split-only-test" ] &&
-                        [ "$(cat /data/adb/minclash/runtime/latest-install)" = "$id" ] &&
+                        { [ "$(cat /data/adb/minclash/runtime/latest-install)" = "$id" ] ||
+                          [ "$(cut -d ' ' -f1 /data/adb/minclash/runtime/next-install)" = "$id" ]; } &&
                         grep -qx "transaction=$id" "/data/adb/minclash/runtime/prepare-$id" &&
                         grep -qx "candidate=$1" "/data/adb/minclash/runtime/prepare-$id" ||
                         { echo '暂存身份未确认，请在管理器核对后再重启。'; exit 1; }

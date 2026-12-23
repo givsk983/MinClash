@@ -9,6 +9,10 @@ public final class SplitClientScripts {
         Path dir = Path.of(args[0]);
         Files.writeString(dir.resolve("resolve.sh"), Module.RUNTIME_DIR +
             "printf '%s\\n' \"$RUNDIR\"; grep '^revision=' \"$ACTIVE_PROP\"\n");
+        SplitStatus initial = SplitStatus.parse("layout=split-v1\nbootstrapApi=1\nsplit_live=1\n"
+            + "update_phase=prepared\ncandidate_revision=47\ntransaction_id=" + "a".repeat(64)
+            + "\ncandidate_id=" + "b".repeat(64) + "\nbootstrap_id=" + "c".repeat(64), false);
+        Files.writeString(dir.resolve("first-policy.sh"), Module.firstPolicyScript(initial));
         Files.writeString(dir.resolve("live.sh"), LiveProfile.NATIVE_DISPATCH + LiveProfile.SCRIPT);
         Files.writeString(dir.resolve("fallback.sh"), LiveProfile.SCRIPT);
     }

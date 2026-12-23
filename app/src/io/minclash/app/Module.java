@@ -181,6 +181,9 @@ final class Module {
             return mixed && split != null && split.privateDns() && !split.repair()
                 && functionalRevision() >= 46 && dnsBackend() == Profile.DnsBackend.RUST;
         }
+        boolean requiresProtectionCheck() {
+            return protection || split != null && split.production() && split.firstUse();
+        }
         boolean supportsProtection() { return installed() && protection && functionalRevision() >= 9; }
 
         Profile.DnsBackend dnsBackend() {
@@ -452,6 +455,33 @@ final class Module {
         catch (NumberFormatException ignored) { return 0; }
     }
 
+    // Released split bootstraps expose runtime-dir before selection, but reject
+    // policy queries. Re-resolve under update.lock and bind to the previewed ID.
+    static String firstPolicyScript(SplitStatus split) throws IOException {
+        if (!split.firstUse() || !split.production() || split.repair() || split.api() != 1
+                || !split.candidateId().matches("[0-9a-f]{64}") || !split.selectedId().isEmpty()
+                || !split.bootstrapId().matches("[0-9a-f]{64}"))
+            throw new IOException("无法确认首次启动组件，请检查模块状态。");
+        return RUNTIME_DIR + """
+            [ -f "$MODDIR/split-production" ] && [ "$key" = "@candidate@" ] || exit 1
+            cd "$MODDIR" || exit 1
+            [ ! -L bootstrap ] && [ ! -L bootstrap/protection ] && [ -x bootstrap/protection ] || exit 1
+            [ ! -L bootstrap/files.sha256 ] && [ -f bootstrap/files.sha256 ] || exit 1
+            manifest=$(sha256sum bootstrap/files.sha256) || exit 1
+            [ "${manifest%% *}" = "@bootstrap@" ] || exit 1
+            hash=$(sha256sum bootstrap/protection) || exit 1
+            grep -Fqx "${hash%% *}  bootstrap/protection" bootstrap/files.sha256 || exit 1
+            bootstrap/protection /data/adb/minclash policy 4>&-
+            """.replace("@candidate@", split.candidateId()).replace("@bootstrap@", split.bootstrapId());
+    }
+
+    static String readProtectionPolicy(Status status) throws Exception {
+        SplitStatus split = status.split;
+        if (split != null && split.firstUse() && split.production())
+            return runRoot(firstPolicyScript(split), Command.PROTECTION_POLICY, null, 65);
+        return run(status.functionalRevision() >= 10 ? Command.PROTECTION_POLICY : Command.PROTECTION_GET, null);
+    }
+
     static String run(Command command, byte[] payload) throws Exception {
         String script = "$MODDIR/control.sh";
         String metadata = command == Command.STATUS || command == Command.STATUS_NOTIFICATION
@@ -524,11 +554,13 @@ final class Module {
         return command == Command.API ? result : result.trim();
     }
 
+    private static final byte[] ROOT_MARKER = "MINCLASH_ROOT_OK\n".getBytes(StandardCharsets.US_ASCII);
+
     private static byte[] runRootBytes(String action, Command command, byte[] payload, int timeoutSeconds) throws Exception {
         if (command == Command.START || (payload != null && profileCheck(command))) {
             action = ProfileDiagnostics.capture(action);
         }
-        action = "if [ \"$(id -u)\" != 0 ]; then echo MINCLASH_NO_ROOT; exit 71; fi; " + action;
+        action = "if [ \"$(id -u)\" != 0 ]; then echo MINCLASH_NO_ROOT; exit 71; fi; echo MINCLASH_ROOT_OK; " + action;
         Process process;
         try {
             process = new ProcessBuilder("su", "-c", action).redirectErrorStream(true).start();
@@ -549,12 +581,25 @@ final class Module {
                 if (error.getCause() instanceof IOException io) throw io;
                 throw new IOException("读取 Root 命令结果失败。", error.getCause());
             }
-            if (process.exitValue() == 0) return raw;
-            throw commandFailure(command, new String(raw, StandardCharsets.UTF_8));
+            return rootResult(command, raw, process.exitValue());
         } finally {
             exchange.cancel(true);
             if (process.isAlive()) process.destroyForcibly();
         }
+    }
+
+    static byte[] rootResult(Command command, byte[] raw, int exit) throws IOException {
+        // Some su implementations print a banner before running the shell.
+        int start = -1;
+        outer: for (int i = 0; i <= raw.length - ROOT_MARKER.length; i++) {
+            for (int j = 0; j < ROOT_MARKER.length; j++)
+                if (raw[i + j] != ROOT_MARKER[j]) continue outer;
+            start = i + ROOT_MARKER.length;
+            break;
+        }
+        if (start < 0) throw commandFailure(command, "MINCLASH_NO_ROOT");
+        if (exit == 0) return java.util.Arrays.copyOfRange(raw, start, raw.length);
+        throw commandFailure(command, new String(raw, start, raw.length - start, StandardCharsets.UTF_8));
     }
 
     private static boolean profileCheck(Command command) {
@@ -570,8 +615,13 @@ final class Module {
         if (result.contains("MINCLASH_NO_MODULE")) {
             return new IOException("请到设置页安装内置模块。SKRoot 可选择独立安装。");
         }
-        if (result.contains("MINCLASH_NO_ROOT") || result.isEmpty()) {
+        if (result.equals("MINCLASH_NO_ROOT")) {
             return new IOException("请在 Root 管理器中为 MinClash 授予 su 权限。");
+        }
+        if (result.isEmpty()) {
+            return new IOException(command == Command.PROTECTION_GET || command == Command.PROTECTION_POLICY
+                ? "无法读取防泄漏策略。请检查模块状态后重试，配置未应用。"
+                : "模块命令执行失败，请检查模块状态和日志后重试。");
         }
         String status = result.substring(result.lastIndexOf('\n') + 1);
         if (command == Command.START && status.equals(ProfileDiagnostics.RUST_START)) {
@@ -623,7 +673,7 @@ final class Module {
             boolean truncated = false;
             int count;
             while ((count = stdout.read(buffer)) != -1) {
-                int keep = Math.min(count, limit - result.size());
+                int keep = Math.min(count, limit + ROOT_MARKER.length - result.size());
                 if (keep > 0) result.write(buffer, 0, keep);
                 truncated |= keep < count;
             }
@@ -635,7 +685,7 @@ final class Module {
                     writeFailure = error.getCause() instanceof IOException io ? io : new IOException(error.getCause());
                 }
             }
-            if (writeFailure != null && result.size() == 0 && process.waitFor(1, TimeUnit.SECONDS)
+            if (writeFailure != null && result.size() == ROOT_MARKER.length && process.waitFor(1, TimeUnit.SECONDS)
                 && process.exitValue() == 0) throw writeFailure;
             return result.toByteArray();
         } catch (InterruptedException error) {

@@ -89,8 +89,10 @@ if [ "$phase" = prepared ] && [ "$selected" = - ]; then
             [ -f "$boot/split-only-test" ] && [ -f "$data/.split-lab" ] || exit 1
             resolve "$candidate"
             exit ;;
-        import|validate|boot-on|boot-off)
+        import|validate|boot-on|boot-off|protection-get|protection-policy)
             dir=$(resolve "$candidate") || exit 1
+            regular_control="$dir/control.sh"
+            [ -f "$regular_control" ] && [ ! -L "$regular_control" ] || exit 1
             if [ "$locked" = 1 ]; then /system/bin/sh "$dir/control.sh" "$@" 4>&-; exit; fi
             exec /system/bin/sh "$dir/control.sh" "$@" ;;
         *) exit 1 ;;

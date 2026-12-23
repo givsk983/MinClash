@@ -1,5 +1,6 @@
 """Exercise the exported split test package inside a disposable Root ADB namespace."""
 import argparse
+import os
 from pathlib import Path
 import re
 import shlex
@@ -62,7 +63,7 @@ fi
             subprocess.run(["javac", "--release", "17", "-encoding", "UTF-8", "-cp",
                             str(ROOT / "build/classes"), "-d", temp,
                             str(ROOT / "tests/SplitClientScripts.java")], check=True)
-            subprocess.run(["java", "-cp", temp, "io.minclash.app.SplitClientScripts", temp], check=True)
+            subprocess.run(["java", "-cp", os.pathsep.join((temp, str(ROOT / "build/classes"))), "io.minclash.app.SplitClientScripts", temp], check=True)
             for name in ("resolve.sh", "live.sh", "fallback.sh"):
                 bundle[name] = (Path(temp) / name).read_bytes()
         bundle["client.sh"] = (ROOT / "tests/split-client-check.sh").read_bytes().replace(b"\r\n", b"\n")

@@ -60,7 +60,12 @@ write_state prepared - "$id" "$(printf '%064d' 3)"
 sed -i 's/^good=.*/good=-/' "$state"
 run status | grep -x candidate_revision=44
 run status | grep -x "candidate_id=$id"
-if run runtime-dir; then exit 1; fi
+for command in protection-get protection-policy import validate; do
+    [ "$(run "$command")" = "$command" ]
+done
+for command in protection-set protection-off runtime-dir; do
+    if run "$command"; then exit 1; fi
+done
 mv "$boot/bootstrap/state.sh" "$boot/bootstrap/missing"
 run status | grep -x update_phase=repair
 echo "PASS: bootstrap dispatch, independent hold, manager disable, transaction and path guards"

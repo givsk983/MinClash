@@ -48,6 +48,15 @@ prepare() {
     simulate "$rt/versions/$a/control.sh" start
 }
 prepare
+sed -i 's/^selected=.*/selected=-/; s/^good=.*/good=-/' "$state"
+rm "$data/live" "$data/core.pid"
+trial start
+grep -qx phase=confirmed "$state"
+grep -qx "good=$b" "$state"
+grep -qx previous=- "$state"
+[ -f "$data/guard" ]
+echo "PASS: first protected start without a selected runtime"
+prepare
 trial apply "$tx"
 grep -qx phase=confirmed "$state"
 grep -qx "previous=$a" "$state"

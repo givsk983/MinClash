@@ -19,6 +19,19 @@ public final class ModuleStatusCheck {
         require(initial.split.firstUse() && !initial.split.repair() && !initial.split.writable()
             && initial.functionalRevision() == 0 && initial.split.summary().contains("首次启动"),
             "first install without a confirmed runtime");
+        Module.Status missingHelper = Module.parseStatus(split + prepared + "split_live=1\n");
+        require(missingHelper.requiresProtectionCheck(), "missing first-use helper cannot disable checks");
+        try { Module.firstPolicyScript(missingHelper.split); throw new AssertionError("missing identities"); }
+        catch (IOException expected) { }
+        byte[] marker = "MINCLASH_ROOT_OK\n".getBytes();
+        for (var command : new Module.Command[]{Module.Command.PROTECTION_POLICY, Module.Command.PROTECTION_GET}) {
+            try { Module.rootResult(command, marker, 1); throw new AssertionError(); }
+            catch (IOException error) { require(error.getMessage().contains("防泄漏"), "authenticated empty failure"); }
+            try { Module.rootResult(command, new byte[0], 1); throw new AssertionError(); }
+            catch (IOException error) { require(error.getMessage().contains("su"), "silent su denial"); }
+        }
+        require(new String(Module.rootResult(Module.Command.API, "banner\nMINCLASH_ROOT_OK\n  raw\n".getBytes(), 0))
+            .equals("  raw\n"), "root protocol preserves response bytes");
         String sameRevision = split + prepared + "runtime_revision=44\nselected_id=" + "b".repeat(64)
             + "\ncandidate_id=" + "c".repeat(64) + "\n";
         Module.Status stagedRuntime = Module.parseStatus(sameRevision);

@@ -162,9 +162,9 @@ def build_split(source, session_dex=b""):
     verify_outer(data, digest(data))
     return data, payload
 
-FORMAL = (b"id=minclash\nname=MinClash Root TUN\nversion=1.3.5\nversionCode=57\nrevision=47\n"
+FORMAL = (b"id=minclash\nname=MinClash Root TUN\nversion=1.3.6\nversionCode=58\nrevision=48\n"
           b"layout=split-v1\nbootstrapApi=1\nauthor=MinClash\ndescription=Rust runtime with independent updates and rollback.\n")
-COMPONENT = (b"id=minclash\nversion=1.3.5\nversionCode=57\nrevision=47\nbootstrapApi=1\n"
+COMPONENT = (b"id=minclash\nversion=1.3.6\nversionCode=58\nrevision=48\nbootstrapApi=1\n"
              b"abi=arm64-v8a\ncapabilities=rust,tun,protection,strict-dns,multi-subscription,wifi-handoff,private-system-dns,game-compat\n")
 
 
