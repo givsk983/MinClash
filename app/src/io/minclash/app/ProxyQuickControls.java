@@ -19,6 +19,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -28,6 +29,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +45,7 @@ final class ProxyQuickControls extends Dialog {
     private Controller.Snapshot snapshot;
     private String selectedGroup;
     private TextView status;
+    private LinearLayout groupRow;
     private Button groupButton;
     private Button automatic;
     private View searchContainer;
@@ -53,10 +56,10 @@ final class ProxyQuickControls extends Dialog {
     private final boolean modePanel;
     private final ForegroundApp foreground;
     private AppRouting.QuickRule rule;
-    private AppRouting.Choice pending;
     private TextView appName;
     private Button apply;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable closeFeedback = this::dismiss;
     private AlertDialog groupPicker;
 
     ProxyQuickControls(Context context, boolean modePanel, ForegroundApp foreground) {
@@ -98,7 +101,7 @@ final class ProxyQuickControls extends Dialog {
             if (foreground == null) addGroupControls(panel);
             addOutletList(panel);
             if (foreground != null) {
-                apply = ui.primaryButton("保存并应用");
+                apply = ui.primaryButton("");
                 apply.setVisibility(View.GONE);
                 add(panel, apply, 10, -2);
             }
@@ -130,7 +133,7 @@ final class ProxyQuickControls extends Dialog {
     }
 
     private void addGroupControls(LinearLayout panel) {
-        LinearLayout groupRow = new LinearLayout(getContext());
+        groupRow = new LinearLayout(getContext());
         groupButton = control("选择代理组");
         groupButton.setOnClickListener(view -> chooseGroup());
         groupRow.addView(groupButton, new LinearLayout.LayoutParams(0, dp(42), 1));
@@ -180,7 +183,7 @@ final class ProxyQuickControls extends Dialog {
                 }
                 Outlet option = getItem(position);
                 Controller.Group group = currentGroup();
-                boolean selected = pending != null ? option.value().equals(pending.target())
+                boolean selected = rule != null ? option.value().equals(rule.current().target())
                     : group != null && option.value().equals(group.current());
                 holder.name().setText(option.label());
                 holder.name().setTextColor(selected ? MINT : TEXT);
@@ -197,10 +200,9 @@ final class ProxyQuickControls extends Dialog {
             if (busy) return;
             String option = options.get(position).value();
             if (rule != null) {
-                pending = new AppRouting.Choice(option, false);
-                showAppSelection();
-                apply.setEnabled(!pending.equals(rule.current()));
-                adapter.notifyDataSetChanged();
+                AppRouting.Choice choice = new AppRouting.Choice(option, false);
+                if (choice.equals(rule.current())) dismiss();
+                else saveAppRule(choice, false);
                 return;
             }
             Controller.Group group = currentGroup();
@@ -208,7 +210,7 @@ final class ProxyQuickControls extends Dialog {
             if (group.automatic() || !option.equals(group.current())) load(() -> SelectorMemory.select(getContext(),group.name(), option));
         });
         int height = Math.min(260, getContext().getResources().getConfiguration().screenHeightDp / 3);
-        // Let the list shrink before the save action when the keyboard is visible.
+        // Keep any required confirmation visible above the keyboard.
         LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, dp(height), 1);
         listParams.topMargin = dp(8);
         panel.addView(list, listParams);
@@ -220,6 +222,7 @@ final class ProxyQuickControls extends Dialog {
     }
 
     @Override public void dismiss() {
+        main.removeCallbacks(closeFeedback);
         if (groupPicker != null) groupPicker.dismiss();
         super.dismiss();
     }
@@ -286,61 +289,159 @@ final class ProxyQuickControls extends Dialog {
     private void showAppRule(AppRouting.QuickRule loaded) {
         if (!isShowing()) return;
         rule = loaded;
-        pending = rule.current();
-        showAppSelection();
+        status.setText(rule.app().packageName() + "\n点选即保存，普通分流仅用于规则模式\n已设 · " + rule.current().label());
         searchContainer.setVisibility(View.VISIBLE);
         list.setVisibility(View.VISIBLE);
         filterNodes();
-        list.setSelection(Math.max(0, rule.choices().indexOf(pending) - 1));
-        apply.setVisibility(View.VISIBLE);
-        apply.setEnabled(false);
-        apply.setOnClickListener(view -> saveAppRule());
+        list.setSelection(Math.max(0, rule.choices().indexOf(rule.current()) - 1));
     }
 
-    private void showAppSelection() {
-        String prefix = pending.equals(rule.current()) ? "当前" : "已选";
-        status.setText(rule.app().packageName() + "\n规则模式下新连接生效\n" + prefix + " · " + pending.label());
+    private void restoreChoices(String message) {
+        busy = false;
+        status.setMaxLines(5);
+        status.setText(message);
+        search.setEnabled(true);
+        list.setEnabled(true);
     }
 
-    private void saveAppRule() {
-        if (busy || pending.equals(rule.current())) return;
+    private void saveAppRule(AppRouting.Choice choice, boolean allowRestart) {
+        if (busy || !isShowing()) return;
         busy = true;
-        apply.setEnabled(false);
+        apply.setVisibility(View.GONE);
         search.setEnabled(false);
         list.setEnabled(false);
-        status.setText("正在保存并应用…");
+        status.setText("正在保存 · " + choice.label());
         Context context = getContext();
-        AppRouting.Choice choice = pending;
         RoutingStore.WORKER.execute(() -> {
-            String message;
+            Instant cutoff = Instant.now();
+            RoutingStore.ApplyMethod method = null;
+            String warning = "";
             try {
-                message = switch (rule.save(context, choice)) {
-                    case SAVED -> "已保存，下次启动 TUN 时应用";
-                    case RESTARTED -> "已保存并重建 TUN，分流在规则模式下生效";
-                    default -> rule.app().label() + " 已保存为「" + choice.label() + "」，规则模式下新连接生效";
-                };
-            } catch (RoutingStore.SelectionRestoreFailure warning) {
-                message = warning.getMessage();
+                method = rule.save(context, choice, allowRestart);
+            } catch (RoutingStore.RestartRequired restart) {
+                main.post(() -> {
+                    if (!isShowing()) {
+                        Toast.makeText(context.getApplicationContext(), "尚未保存，请重新打开浮窗确认重启 TUN。", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    restoreChoices("尚未保存 · " + choice.label() + "\n需要重启 TUN，所有应用的连接将短暂中断。");
+                    apply.setText("保存并重启 TUN");
+                    apply.setOnClickListener(view -> saveAppRule(choice, true));
+                    apply.setVisibility(View.VISIBLE);
+                });
+                return;
+            } catch (RoutingStore.SelectionRestoreFailure error) {
+                warning = "\n" + error.getMessage();
             } catch (Exception error) {
                 main.post(() -> {
                     if (!isShowing()) {
                         Toast.makeText(context.getApplicationContext(), "应用分流保存失败，请重新打开浮窗", Toast.LENGTH_LONG).show();
                         return;
                     }
-                    busy = false;
-                    status.setText(error.getMessage() == null ? "保存失败，请重试。" : error.getMessage());
-                    search.setEnabled(true);
-                    list.setEnabled(true);
-                    apply.setEnabled(true);
+                    restoreChoices(error.getMessage() == null ? "保存失败，请重新点选出口。" : error.getMessage());
                 });
                 return;
             }
-            String feedback = message;
-            main.post(() -> {
-                if (isShowing()) dismiss();
-                Toast.makeText(context.getApplicationContext(), feedback, Toast.LENGTH_LONG).show();
-            });
             ProxyNotificationService.connectionChanged(context);
+            AppRouting.Effect effect = null;
+            if (method != RoutingStore.ApplyMethod.SAVED) {
+                main.post(() -> {
+                    if (!isShowing()) return;
+                    searchContainer.setVisibility(View.GONE);
+                    list.setVisibility(View.GONE);
+                    status.setText("已保存 · " + choice.label() + "\n正在核对模式和分流策略…");
+                });
+                var app = rule.app();
+                var entry = new AppRouting.Entry(app.label(), app.packageName(), choice.target(), true, false, false);
+                boolean allowRoot = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+                    .getBoolean(MainActivity.ROOT_INVENTORY, false);
+                effect = AppRouting.Effect.read(context, List.of(entry), allowRoot);
+            }
+            var result = effect == null ? new AppRouting.QuickResult(choice, method, null)
+                : new AppRouting.QuickResult(choice, method, effect.mode(), effect.notice());
+            String feedback = result.feedback() + warning;
+            main.post(() -> showSavedRule(result, feedback, cutoff));
+        });
+    }
+
+    private void showSavedRule(AppRouting.QuickResult result, String feedback, Instant cutoff) {
+        if (!isShowing()) {
+            Toast.makeText(getContext().getApplicationContext(), feedback, Toast.LENGTH_LONG).show();
+            return;
+        }
+        searchContainer.setVisibility(View.GONE);
+        list.setVisibility(View.GONE);
+        status.setMaxLines(8);
+        status.setText(feedback);
+        if (result.canDisconnect()) {
+            status.setText(feedback + "\n正在检查旧连接…");
+            Context context = getContext().getApplicationContext();
+            var app = rule.app();
+            var entry = new AppRouting.Entry(app.label(), app.packageName(), result.choice().target(), true, false, false);
+            RoutingStore.WORKER.execute(() -> {
+                boolean allowRoot = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+                    .getBoolean(MainActivity.ROOT_INVENTORY, false);
+                var found = LiveConnections.inspectDisconnect(Collections.singletonList(entry), context, allowRoot, cutoff);
+                main.post(() -> {
+                    if (!isShowing()) return;
+                    if (found.apps().isEmpty()) {
+                        status.setText(found.uncertain() ? feedback + "\n暂时无法确认旧连接。" : feedback);
+                        dismissAfterFeedback(false);
+                        return;
+                    }
+                    status.setText(feedback);
+                    apply.setText("断开此应用旧连接（" + found.apps().get(0).oldConnections() + "）");
+                    apply.setOnClickListener(view -> disconnectOld(app.packageName(), cutoff, feedback));
+                    apply.setVisibility(View.VISIBLE);
+                    dismissAfterFeedback(true);
+                });
+            });
+        } else if (result.autoDismiss()) dismissAfterFeedback(false);
+    }
+
+    private void dismissAfterFeedback(boolean actionable) {
+        int timeout = actionable ? 5000 : 2000;
+        AccessibilityManager accessibility = getContext().getSystemService(AccessibilityManager.class);
+        if (accessibility != null) {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                timeout = accessibility.getRecommendedTimeoutMillis(timeout, AccessibilityManager.FLAG_CONTENT_TEXT
+                    | (actionable ? AccessibilityManager.FLAG_CONTENT_CONTROLS : 0));
+            } else if (accessibility.isTouchExplorationEnabled()) return;
+        }
+        main.postDelayed(closeFeedback, timeout);
+    }
+
+    private void disconnectOld(String packageName, Instant cutoff, String feedback) {
+        main.removeCallbacks(closeFeedback);
+        apply.setEnabled(false);
+        apply.setText("正在断开旧连接…");
+        Context context = getContext().getApplicationContext();
+        RoutingStore.WORKER.execute(() -> {
+            String message;
+            boolean success = false;
+            try {
+                boolean allowRoot = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+                    .getBoolean(MainActivity.ROOT_INVENTORY, false);
+                int count = RoutingMutations.run(context, () ->
+                    LiveConnections.disconnectBefore(Collections.singleton(packageName), context, allowRoot, cutoff));
+                message = count > 0 ? "已断开 " + count + " 条旧连接。" : "未找到能确认属于此应用的旧连接。";
+                success = true;
+            } catch (Exception error) {
+                message = "未能确认全部断开。" + (error.getMessage() == null ? "请检查连接状态。" : error.getMessage());
+            } finally {
+                ProxyNotificationService.connectionChanged(context);
+            }
+            String outcome = message;
+            boolean completed = success;
+            main.post(() -> {
+                if (!isShowing()) {
+                    Toast.makeText(context, outcome, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                status.setText(feedback + "\n" + outcome);
+                apply.setVisibility(View.GONE);
+                if (completed) dismissAfterFeedback(false);
+            });
         });
     }
 
@@ -381,8 +482,10 @@ final class ProxyQuickControls extends Dialog {
                     selectedGroup = result == null || result.groups().isEmpty() ? null : result.groups().get(0).name();
                 }
                 busy = false;
+                String group = result != null && result.groups().size() == 1
+                    ? SubscriptionMix.label(result.groups().get(0).name()) + " · " : "";
                 status.setText(!message.isEmpty() ? message : modePanel ? "当前：" + result.mode().label + "模式"
-                    : result.mode() == Controller.Mode.DIRECT ? "当前为直连模式" : "当前出口 · " + result.node());
+                    : group + (result.mode() == Controller.Mode.DIRECT ? "当前为直连模式" : "当前出口 · " + result.node()));
                 if (result == null) status.setOnClickListener(view -> load(null));
                 renderControls();
             });
@@ -426,6 +529,9 @@ final class ProxyQuickControls extends Dialog {
             return;
         }
         Controller.Group group = currentGroup();
+        boolean single = group != null && snapshot.groups().size() == 1;
+        groupRow.setVisibility(single && !group.automatic() ? View.GONE : View.VISIBLE);
+        groupButton.setVisibility(single ? View.GONE : View.VISIBLE);
         groupButton.setText(group == null ? "暂无可选代理组" : SubscriptionMix.label(group.name()) + "  ▾");
         groupButton.setEnabled(!busy && group != null);
         automatic.setVisibility(group != null && group.automatic() ? View.VISIBLE : View.GONE);

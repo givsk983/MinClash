@@ -11,6 +11,39 @@ import java.util.Set;
 import org.yaml.snakeyaml.Yaml;
 
 public final class AppRoutingCheck {
+    private static void checkRoutingEffect() {
+        var ordinary = new AppRouting.Entry("普通应用", "example.normal", "", true, false, true);
+        var game = new AppRouting.Entry("游戏", "example.game", "", true, false, true);
+        var guarded = new AppRouting.Entry("共享身份", "example.shared", "", true, false, true);
+        var protection = List.of(new ProtectionPolicy.App("example.guarded", 10123, "Safe"));
+        var ids = Map.of("example.normal", new LiveConnections.AppIdentity(10124, true),
+            "example.game", new LiveConnections.AppIdentity(10125, true),
+            "example.shared", new LiveConnections.AppIdentity(10123, false));
+        var games = Set.of("example.game", "example.shared");
+        var mixed = AppRouting.Effect.classify(Controller.Mode.RULE, List.of(ordinary, game, guarded), protection, ids, games);
+        require(mixed.ordinary().equals(List.of(ordinary)) && mixed.feedback().contains("防泄漏")
+            && mixed.feedback().contains("系统路由"), "mixed saves exclude overridden apps from disconnect");
+        var bypass = ordinary.withChoice(new AppRouting.Choice("", true));
+        require(AppRouting.Effect.classify(Controller.Mode.RULE, List.of(bypass), List.of(), Map.of(), Set.of())
+            .feedback().contains("绕过 TUN"), "use the saved choice, not the original bypass flag");
+        var direct = new AppRouting.Choice("DIRECT", false);
+        for (var app : List.of(guarded, game)) {
+            var effect = AppRouting.Effect.classify(Controller.Mode.RULE, List.of(app), protection, ids, games);
+            var result = new AppRouting.QuickResult(direct, RoutingStore.ApplyMethod.RELOADED, effect.mode(), effect.notice());
+            require(effect.ordinary().isEmpty() && !result.canDisconnect() && !result.autoDismiss()
+                && !result.feedback().contains("新连接生效"), "overridden rules cannot promise a new outlet");
+            require(result.feedback().contains(app == game ? "系统路由" : "Safe"), "protection takes priority over game routing");
+        }
+        var unverified = AppRouting.Effect.classify(Controller.Mode.RULE, List.of(guarded), protection, Map.of(), games);
+        require(unverified.ordinary().isEmpty() && unverified.feedback().contains("无法核对"), "unknown UID is not ordinary");
+        for (var mode : Controller.Mode.values()) {
+            var saved = AppRouting.Effect.classify(mode, List.of(ordinary), List.of(), Map.of(), Set.of());
+            require(saved.feedback().contains(mode.label + "模式"), "mode is shown even without old connections");
+        }
+        require(AppRouting.Effect.classify(null, List.of(ordinary), List.of(), Map.of(), Set.of())
+            .feedback().contains("无法确认"), "failed mode query never implies effective routing");
+    }
+
     private static final String SOURCE = """
         mode: rule
         find-process-mode: off
@@ -379,6 +412,33 @@ public final class AppRoutingCheck {
         AppRouting.QuickRule rule = AppRouting.QuickRule.open(app, state);
         require(rule.choices().equals(AppRouting.choices(Profile.routingTargets(base), false))
             && rule.current().target().equals("US"), "overlay uses the active app's choices and saved group");
+        var direct = new AppRouting.Choice("DIRECT", false);
+        for (var method : RoutingStore.ApplyMethod.values()) {
+            for (var mode : Controller.Mode.values()) {
+                var saved = new AppRouting.QuickResult(direct, method, mode);
+                require(saved.canDisconnect() == (method == RoutingStore.ApplyMethod.RELOADED && mode == Controller.Mode.RULE),
+                    "only a rule-mode hot reload can offer a disconnect");
+                require(saved.autoDismiss() == (method == RoutingStore.ApplyMethod.SAVED || mode == Controller.Mode.RULE),
+                    "dismiss successful saves but keep inactive mode guidance visible");
+            }
+        }
+        var reloaded = RoutingStore.ApplyMethod.RELOADED;
+        var ruleMode = new AppRouting.QuickResult(direct, reloaded, Controller.Mode.RULE);
+        require(ruleMode.feedback().contains("已保存 · 直连") && ruleMode.feedback().contains("仅对新连接"),
+            "overlay distinguishes saved target from existing connections");
+        for (var mode : List.of(Controller.Mode.GLOBAL, Controller.Mode.DIRECT)) {
+            var inactive = new AppRouting.QuickResult(new AppRouting.Choice("", false), reloaded, mode);
+            require(inactive.feedback().contains("跟随订阅规则") && inactive.feedback().contains(mode.label + "模式")
+                && inactive.feedback().contains("未生效"), "non-rule mode must not claim active app routing");
+        }
+        var unknown = new AppRouting.QuickResult(direct, reloaded, null);
+        require(!unknown.canDisconnect() && !unknown.autoDismiss() && unknown.feedback().contains("无法确认"),
+            "failed mode query preserves save result");
+        var warning = new AppRouting.QuickResult(direct, null, Controller.Mode.RULE);
+        require(!warning.autoDismiss() && !warning.canDisconnect(), "keep selection restore warnings open");
+        var offline = new AppRouting.QuickResult(direct, RoutingStore.ApplyMethod.SAVED, null);
+        require(offline.autoDismiss() && offline.feedback().contains("下次启动"), "offline save waits for startup");
+        checkRoutingEffect();
         var change = rule.edit(new AppRouting.Choice("OpenAI", false));
         RoutingStore.State concurrent = state.withApplications(Map.of(pkg, "US", "com.example.other", "DIRECT"));
         RoutingStore.State result = RoutingStore.mergeAppEdits(active, concurrent, change);

@@ -136,6 +136,16 @@ choose_uid() {
 }
 if [ -f client.sh ]; then
     . ./client.sh
+    (
+        export stage="$here/client-stage" MODDIR="$mod" ACTIVE_PROP="$mod/module.prop"
+        mkdir "$stage"
+        cp split.zip "$stage/module.zip"
+        sh CHECK_STAGE.sh
+        [ -z "$(sh MANAGER_STATUS.sh)" ] || exit 1
+        touch "$pending/.unknown"
+        if sh CHECK_STAGE.sh >/dev/null; then exit 1; fi
+        rm "$pending/.unknown"
+    )
     client_stage old
 fi
 echo 'Starting old module'
@@ -148,6 +158,11 @@ abort() { echo "$*" >&2; exit 1; }
 ui_print() { echo "$*"; }
 export MODPATH=$pending BOOTMODE=true
 ( . "$pending/customize.sh" )
+if [ -f client.sh ]; then
+    if stage="$here/client-stage" sh CHECK_STAGE.sh >/dev/null; then exit 1; fi
+    MODDIR="$mod" ACTIVE_PROP="$mod/module.prop" sh MANAGER_STATUS.sh | grep -qx 'pending=1.3.3-test'
+    echo 'PASS: client distinguishes incomplete extraction and staged update'
+fi
 # Reproduce KernelSU's staging behavior, then replace the staged package.
 cp "$pending/module.prop" "$mod/module.prop"
 touch "$mod/update"

@@ -2,6 +2,7 @@ package io.minclash.app;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.json.JSONObject;
@@ -76,6 +77,17 @@ public final class LiveConnectionsCheck {
         Map<String, LiveConnections.AppIdentity> shared = Map.of("com.example.app", new LiveConnections.AppIdentity(12345, false));
         require(LiveConnections.olderConnectionIds(beforeAndAfter, shared, cutoff).equals(Map.of("com.example.app", owned)),
             "shared UID requires a matching process and the current profile's UID");
+        Instant saved = cutoff.plusMillis(350);
+        require(LiveConnections.olderConnectionIds(beforeAndAfter, shared, saved).equals(Map.of("com.example.app", owned)),
+            "a whole-second start in the save second could belong to a new connection");
+        JSONObject precise = new JSONObject(beforeAndAfter.toString());
+        precise.getJSONArray("connections").getJSONObject(3).put("start", saved.minusNanos(1).toString());
+        require(LiveConnections.olderConnectionIds(precise, shared, saved).equals(Map.of("com.example.app",
+            Set.of("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000004"))),
+            "a precise start before the save in the same second is an old connection");
+        precise.getJSONArray("connections").getJSONObject(3).put("start", saved.toString());
+        require(LiveConnections.olderConnectionIds(precise, shared, saved).equals(Map.of("com.example.app", owned)),
+            "a precise start at the save time is not an old connection");
         JSONObject uniqueSnapshot = new JSONObject(beforeAndAfter.toString());
         uniqueSnapshot.getJSONArray("connections").remove(7); // The UID is shared in the batch fixture below.
         Map<String, LiveConnections.AppIdentity> single = Map.of("com.example.app", new LiveConnections.AppIdentity(12345, true));
@@ -92,26 +104,36 @@ public final class LiveConnectionsCheck {
             "com.example.shared", Set.of("00000000-0000-0000-0000-000000000007"),
             "com.example.game", Set.of("00000000-0000-0000-0000-000000000006"))),
             "a single batch excludes unselected, new, ambiguous, and invalid connections");
-        require(LiveConnections.runningApps("""
-              UID NAME
-                0 init
-              12345 com.example.app:worker
-              12345 com.example.sharedDifferent
-              112345 com.example.shared
-              12346 custom.process.name
-              12347 com.example.other
-              12348x com.example.idle
-            """, selected).equals(Set.of("com.example.app", "com.example.game")),
-            "running status uses matching process names or unique UIDs and excludes a different Android profile");
-        try {
-            LiveConnections.runningApps("permission denied", selected);
-            throw new AssertionError("unavailable process status must remain unknown");
-        } catch (IOException expected) { }
+        var app = new AppRouting.Entry("App", "com.example.app", "", true, false, true);
+        var game = new AppRouting.Entry("Game", "com.example.game", "", true, false, true);
+        var idle = new AppRouting.Entry("Idle", "com.example.idle", "", true, false, true);
+        var items = List.of(app, game, idle);
+        var multiple = LiveConnections.inspectDisconnect(items, selected, beforeAndAfter, saved);
+        require(multiple.apps().equals(List.of(new LiveConnections.DisconnectApp(app, 1),
+            new LiveConnections.DisconnectApp(game, 1))), "offer only changed apps with confirmed old connections");
+        var one = LiveConnections.inspectDisconnect(List.of(idle, game), selected, beforeAndAfter, saved);
+        require(one.apps().equals(List.of(new LiveConnections.DisconnectApp(game, 1))), "one eligible app needs no list");
+        var empty = new JSONObject("{\"connections\":null}");
+        var none = LiveConnections.inspectDisconnect(items, selected, empty, saved);
+        require(none.apps().isEmpty() && !none.uncertain(), "empty snapshot is a known zero");
+        require(LiveConnections.inspectDisconnect(items, shared, empty, saved).uncertain(), "unresolved identity is unknown");
+        JSONObject ambiguous = new JSONObject("""
+            {"connections":[{"id":"00000000-0000-0000-0000-000000000002","start":"2026-11-18T10:00:00Z",
+            "metadata":{"uid":12345}}]}
+            """);
+        var unresolved = LiveConnections.inspectDisconnect(List.of(app), shared, ambiguous, saved);
+        require(unresolved.apps().isEmpty() && unresolved.uncertain(), "ambiguous shared UID is not a known zero");
+        ambiguous.getJSONArray("connections").getJSONObject(0).put("start", cutoff.toString());
+        var sameSecond = LiveConnections.inspectDisconnect(List.of(app), single, ambiguous, saved);
+        require(sameSecond.apps().isEmpty() && sameSecond.uncertain(), "ambiguous start time is not a known zero");
+        ambiguous.getJSONArray("connections").getJSONObject(0).put("start", saved.plusSeconds(1).toString());
+        var newer = LiveConnections.inspectDisconnect(List.of(app), single, ambiguous, saved);
+        require(newer.apps().isEmpty() && !newer.uncertain(), "new connections alone never prompt disconnection");
         try {
             LiveConnections.describe(new JSONObject("{\"connections\":{}}"), "com.example.app", -1);
             throw new AssertionError("invalid snapshot accepted");
         } catch (IOException expected) { }
-        System.out.println("PASS: live connection attribution, batched old connections, and Android process status.");
+        System.out.println("PASS: live connection attribution, old connection filtering and uncertain snapshots.");
     }
 
     private static void require(boolean condition, String name) {

@@ -25,6 +25,13 @@ public final class TcpKeepAliveCheck {
             && invalid.support() == TcpKeepAlive.Support.UNKNOWN && !invalid.summary(true).contains("secret"), "invalid state is never a command or UI text");
         require(!TcpKeepAlive.parse("keepalive_mode=aggressive\n").available(), "capability must be advertised explicitly");
         require(parse("balanced", "balanced", "unknown").active() == TcpKeepAlive.Mode.OFF, "unverified active state is never shown as enabled");
+        String running = "state=running\nenabled=1\nhealth=1\ncore_running=1\ntun4=1\ntun6=1\ncontroller_ready=1\n";
+        String tcp = "keepalive=1\nkeepalive_mode=balanced\n";
+        String rtc = "webrtc_filter=1\nwebrtc_configured=1\n";
+        require(Module.parseStatus(running + tcp + rtc).pendingConnectionSettings().equals("TCP 保活、WebRTC"), "one combined notice");
+        require(Module.parseStatus(running + tcp + rtc + "keepalive_supported=0\n").pendingConnectionSettings().equals("WebRTC"), "ignore unsupported TCP");
+        require(Module.parseStatus(running + tcp + rtc + "webrtc_active=1\n").pendingConnectionSettings().equals("TCP 保活"), "ignore already applied WebRTC");
+        require(Module.parseStatus("state=stopped\nenabled=1\n" + tcp + rtc).pendingConnectionSettings().isEmpty(), "no reconnect while stopped");
         System.out.println("PASS: legacy capability gating, default off, three intensities, pending apply and unsupported device fallback.");
     }
     private static TcpKeepAlive.Status parse(String mode, String active, String supported) {

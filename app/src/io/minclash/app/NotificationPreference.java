@@ -1,11 +1,12 @@
 package io.minclash.app;
 
 import java.io.File;
-import java.io.FileInputStream;
+import java.io.InputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
 
 /** One UI writer, uncached readers in both processes. Publish only a fully synced value. */
@@ -25,13 +26,14 @@ final class NotificationPreference {
 
     boolean enabled(boolean legacy) throws IOException {
         synchronized (LOCK) {
-            try (FileInputStream input = new FileInputStream(file)) {
+            // NIO readers allow the writer to replace the published file on Windows too.
+            try (InputStream input = Files.newInputStream(file.toPath())) {
                 int value = input.read();
                 if ((value != '0' && value != '1') || input.read() != -1) {
                     throw new IOException("Invalid notification preference");
                 }
                 return value == '1';
-            } catch (FileNotFoundException missing) {
+            } catch (NoSuchFileException | FileNotFoundException missing) {
                 if (file.exists()) throw missing;
                 return legacy;
             }

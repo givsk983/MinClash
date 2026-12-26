@@ -1,8 +1,11 @@
 # Only a provisioned disposable Android lab may stage through the manager.
-[ "${BOOTMODE:-false}" = true ] && [ "$MODPATH" = /data/adb/modules_update/minclash ] ||
+[ "${BOOTMODE:-false}" = true ] && [ -n "${MODPATH:-}" ] &&
+    [ ! -L "${MODPATH%/}" ] && [ ! -L /data/adb/modules_update ] &&
+    [ "$(cd -P "$MODPATH" && pwd -P)" = /data/adb/modules_update/minclash ] ||
     abort "MinClash: install the split ZIP in a running Android manager using modules_update/minclash."
 (
     set -eu
+    MODPATH=/data/adb/modules_update/minclash
     reject() { ui_print "MinClash: $*"; exit 1; }
     cd /data/adb/minclash || exit 1
     . "$MODPATH/bootstrap/paths.sh" || exit 1

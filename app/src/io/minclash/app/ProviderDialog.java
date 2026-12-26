@@ -46,7 +46,7 @@ final class ProviderDialog {
         dialog = new AlertDialog.Builder(activity)
             .setCustomTitle(BottomSheetHelper.sheetHeader(activity, "规则集与节点提供者", "查看和更新当前配置的提供者"))
             .setView(scroll)
-            .setNegativeButton("关闭", null).setPositiveButton("刷新状态", null).create();
+            .setNegativeButton("关闭", null).setPositiveButton("重新读取", null).create();
         dialog.show();
         BottomSheetHelper.asBottomSheet(dialog);
         refresh = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -58,7 +58,7 @@ final class ProviderDialog {
 
     private void load(MihomoProviders.Provider updating) {
         String expected = snapshot == null ? "" : snapshot.profileDigest();
-        refresh.setEnabled(false);
+        refresh.setVisibility(View.GONE);
         rowButtons.forEach(button -> button.setEnabled(false));
         status.setVisibility(View.VISIBLE);
         status.setText(updating == null ? "正在读取内核状态…" : "正在更新「" + updating.name() + "」…");
@@ -98,7 +98,8 @@ final class ProviderDialog {
 
     private void finish(Snapshot loaded, String message) {
         if (activity.isDestroyed() || !dialog.isShowing()) return;
-        refresh.setEnabled(true);
+        refresh.setVisibility(loaded == null || loaded.sections().stream().anyMatch(Section::failed)
+            ? View.VISIBLE : View.GONE);
         rowButtons.forEach(button -> button.setEnabled(true));
         if (loaded != null) {
             snapshot = loaded;

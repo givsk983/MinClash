@@ -25,6 +25,9 @@ final class AppRouting {
         Entry(String label, String packageName, String target, boolean installed, boolean system, boolean launchable) {
             this(label, packageName, target, installed, system, launchable, false);
         }
+        Entry withChoice(Choice choice) {
+            return new Entry(label, packageName, choice.target(), installed, system, launchable, choice.bypassed());
+        }
         boolean assigned() { return bypassed || !target.isEmpty(); }
         boolean userFacing() { return !system || launchable || assigned(); }
     }
@@ -106,6 +109,106 @@ final class AppRouting {
         }
     }
 
+    // A saved rule is not proof of an observed connection. Only ordinary rule-mode
+    // apps can benefit from closing old connections after a hot reload.
+    record Effect(Controller.Mode mode, List<Entry> ordinary, String notice) {
+        String feedback() {
+            if (ordinary.isEmpty()) return notice;
+            String prefix = notice.isEmpty() ? "" : notice + "\n";
+            String subject = notice.isEmpty() ? "应用分流" : "其余应用的分流";
+            if (mode == null) return prefix + "暂时无法确认当前模式。";
+            if (mode != Controller.Mode.RULE)
+                return prefix + "当前为" + mode.label + "模式，" + subject + "未生效。请切换至规则模式。";
+            return prefix + subject + "在规则模式下仅对新连接生效。";
+        }
+
+        static Effect read(Context context, List<Entry> apps, boolean allowRoot) {
+            Controller.Mode mode = null;
+            try {
+                Module.Status status = Module.status();
+                if (!status.running()) return new Effect(null, List.of(), "TUN 未就绪，请检查连接状态。");
+                try { mode = Controller.mode(true); }
+                catch (Exception unavailable) { /* Still report overriding policies. */ }
+                if (status.runtime.protectionDegraded())
+                    return new Effect(mode, List.of(), "防泄漏规则待恢复，暂时无法确认分流状态。");
+                List<ProtectionPolicy.App> protectedApps = status.protectionArmed
+                    ? ProtectionPolicy.parse(new JSONObject(Module.readProtectionPolicy(status)).getJSONObject("policy")).apps
+                    : List.of();
+                Map<String, LiveConnections.AppIdentity> identities = protectedApps.isEmpty() ? Map.of()
+                    : LiveConnections.resolveApps(apps.stream().map(Entry::packageName)
+                        .collect(java.util.stream.Collectors.toList()), context, allowRoot);
+                Set<String> games = new HashSet<>();
+                if (status.gameActive && android.os.Process.myUid() < 100000) {
+                    for (String name : Module.run(Module.Command.GAME_GET, null).split("\\R"))
+                        if (!name.isEmpty()) games.add(name);
+                    if (games.isEmpty() || !status.gameConfigured)
+                        return new Effect(mode, List.of(), "游戏加速兼容状态有变化，请重连后核对。");
+                }
+                return classify(mode, apps, protectedApps, identities, games);
+            } catch (Exception unavailable) {
+                return new Effect(mode, List.of(), "无法确认当前分流策略，请检查 TUN 和保护设置。");
+            }
+        }
+
+        static Effect classify(Controller.Mode mode, List<Entry> apps, List<ProtectionPolicy.App> protectedApps,
+                               Map<String, LiveConnections.AppIdentity> identities, Set<String> games) {
+            List<Entry> ordinary = new ArrayList<>();
+            int guarded = 0, system = 0, bypass = 0, unknown = 0;
+            String target = "";
+            for (Entry app : apps) {
+                String name = app.packageName();
+                var id = identities.get(name);
+                if (!protectedApps.isEmpty() && id == null) {
+                    unknown++;
+                    continue;
+                }
+                ProtectionPolicy.App match = null;
+                for (var policy : protectedApps) {
+                    if (policy.uid() == id.uid()) { match = policy; break; }
+                }
+                if (match != null) {
+                    guarded++;
+                    target = match.target();
+                } else if (games.contains(name)) system++;
+                else if (app.bypassed()) bypass++;
+                else ordinary.add(app);
+            }
+            List<String> notes = new ArrayList<>();
+            if (guarded > 0) notes.add(apps.size() == 1
+                ? "防泄漏优先，使用保护出口「" + SubscriptionMix.targetLabel(target) + "」，不可用时阻断。"
+                : guarded + " 个应用优先执行防泄漏策略。");
+            if (system > 0) notes.add((apps.size() == 1 ? "" : system + " 个应用") + "由游戏加速兼容接管，使用系统路由。");
+            if (bypass > 0) notes.add(bypass + " 个应用已绕过 TUN。");
+            if (unknown > 0) notes.add(unknown + " 个应用无法核对保护身份。");
+            return new Effect(mode, List.copyOf(ordinary), String.join("\n", notes));
+        }
+    }
+
+    record QuickResult(Choice choice, RoutingStore.ApplyMethod method, Controller.Mode mode, String notice) {
+        QuickResult(Choice choice, RoutingStore.ApplyMethod method, Controller.Mode mode) {
+            this(choice, method, mode, "");
+        }
+
+        boolean canDisconnect() {
+            return notice.isEmpty() && method == RoutingStore.ApplyMethod.RELOADED && mode == Controller.Mode.RULE;
+        }
+
+        boolean autoDismiss() {
+            return notice.isEmpty() && (method == RoutingStore.ApplyMethod.SAVED || method != null && mode == Controller.Mode.RULE);
+        }
+
+        String feedback() {
+            String saved = "已保存 · " + choice.label() + "\n";
+            if (method == RoutingStore.ApplyMethod.SAVED) return saved + "TUN 未运行，下次启动并使用规则模式时生效。";
+            if (!notice.isEmpty()) return saved + notice;
+            if (mode == null) return saved + "无法确认当前模式，请检查 TUN 和代理模式。";
+            if (mode != Controller.Mode.RULE) return saved + "当前为" + mode.label + "模式，应用分流未生效。切换到规则模式后，新连接才会使用此规则。";
+            return saved + (method == RoutingStore.ApplyMethod.RESTARTED
+                ? "规则模式 · TUN 已重建，重连后使用此规则。"
+                : "规则模式 · 仅对新连接生效，旧连接可能仍走原出口。");
+        }
+    }
+
     // Pin both the package and the active profile while the user searches the overlay.
     record QuickRule(ForegroundApp.App app, RoutingStore.State state, List<Choice> choices) {
         static QuickRule open(ForegroundApp.App app, RoutingStore.State state) throws IOException {
@@ -124,8 +227,8 @@ final class AppRouting {
             return Map.of(app.packageName(), choice);
         }
 
-        RoutingStore.ApplyMethod save(Context context, Choice choice) throws Exception {
-            return new RoutingStore(context).saveAppRouting(new RoutingStore.SavedProfile(state, -1), edit(choice), false);
+        RoutingStore.ApplyMethod save(Context context, Choice choice, boolean allowRestart) throws Exception {
+            return new RoutingStore(context).saveAppRouting(new RoutingStore.SavedProfile(state, -1), edit(choice), false, allowRestart);
         }
     }
 

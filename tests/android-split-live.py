@@ -64,7 +64,7 @@ fi
                             str(ROOT / "build/classes"), "-d", temp,
                             str(ROOT / "tests/SplitClientScripts.java")], check=True)
             subprocess.run(["java", "-cp", os.pathsep.join((temp, str(ROOT / "build/classes"))), "io.minclash.app.SplitClientScripts", temp], check=True)
-            for name in ("resolve.sh", "live.sh", "fallback.sh"):
+            for name in ("resolve.sh", "live.sh", "fallback.sh", "CHECK_STAGE.sh", "MANAGER_STATUS.sh"):
                 bundle[name] = (Path(temp) / name).read_bytes()
         bundle["client.sh"] = (ROOT / "tests/split-client-check.sh").read_bytes().replace(b"\r\n", b"\n")
     if migration:

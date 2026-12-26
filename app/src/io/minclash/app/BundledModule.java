@@ -27,6 +27,28 @@ final class BundledModule {
         }
         Info(String version, int versionCode, int revision) { this(version, versionCode, revision, false); }
         boolean splitTest() { return split && version.endsWith("-test"); }
+        int installRevision(boolean standalone) { return split && standalone ? runtimeRevision : revision; }
+
+        boolean canStageSplit(Module.Status s, boolean standalone) {
+            if (!split || s == null || splitTest() && !s.migrationLab || s.split != null || s.hasPendingModule()) return false;
+            if (!s.installed()) return true;
+            if (!s.enabled || standalone != s.appManaged || s.functionalRevision() > installRevision(standalone)) return false;
+            if (standalone && !splitTest()) {
+                if (s.revision == runtimeRevision) return !s.mixed;
+                // Published standalone runtimes update in place without a manager migration.
+                if (s.revision >= 45) return s.runtime.rustStandalone();
+            }
+            return s.runtime.rustStandalone() && (s.revision == 40 || s.revision >= 42 && s.revision <= 44);
+        }
+
+        boolean offersUpdate(Module.Status s) {
+            if (!valid() || s == null || !s.installed() || splitTest()) return false;
+            if (split) {
+                if (!canStageSplit(s, s.appManaged)) return false;
+                if (s.appManaged) return true; // Includes same-revision capability upgrades.
+            }
+            return s.updateAvailable(revision);
+        }
         boolean valid() { return !version.isEmpty() && versionCode > 0 && revision > 0; }
         String label() { return version + (rustOnly ? " · Rust 单内核" : ""); }
         String revisionChange(int current) {
@@ -68,12 +90,16 @@ final class BundledModule {
     }
 
     private static String standaloneScript(Context context) throws IOException {
-        try (InputStream input = context.getResources().openRawResource(R.raw.skroot_install);
+        return script(context.getResources().openRawResource(R.raw.skroot_install));
+    }
+
+    private static String script(InputStream source) throws IOException {
+        try (InputStream input = source;
              java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];
             int count;
             while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
-            return bytes.toString("UTF-8");
+            return bytes.toString("UTF-8").replace("\r\n", "\n");
         }
     }
 
@@ -100,6 +126,38 @@ final class BundledModule {
             return data;
         }
     }
+
+    // The manager owns modules_update. Only retry an unfinished extraction of
+    // this verified ZIP. Never remove a directory or trust its own manifest.
+    static final String CHECK_STAGE = """
+        p=/data/adb/modules_update/minclash
+        retryable() (
+            [ ! -L /data/adb/modules_update ] && [ ! -L "$p" ] || exit 1
+            [ -e "$p" ] || exit 0
+            [ -d "$p" ] && [ "$(stat -c %u "$p")" = 0 ] || exit 1
+            [ ! -e "$p/install-id" ] && [ ! -L "$p/install-id" ] || exit 1
+            unzip -p "$stage/module.zip" bootstrap/files.sha256 > "$stage/files" || exit 1
+            cd "$p" || exit 1
+            for file in * .[!.]* ..?* bootstrap/* bootstrap/.[!.]* bootstrap/..?* payload/* payload/.[!.]* payload/..?*; do
+                [ ! -L "$file" ] || exit 1
+                [ -e "$file" ] || continue
+                case "$file" in
+                    bootstrap|payload) [ -d "$file" ] || exit 1; continue ;;
+                    *[!a-zA-Z0-9_./-]*|install-id|disable|remove) exit 1 ;;
+                esac
+                [ -f "$file" ] && [ "$(stat -c %h "$file")" = 1 ] || exit 1
+                if [ "$file" = bootstrap/files.sha256 ]; then
+                    cmp -s "$file" "$stage/files" || exit 1
+                else
+                    sum=$(sha256sum "./$file") || exit 1
+                    grep -Fqx "${sum%% *}  $file" "$stage/files" || exit 1
+                fi
+            done
+            # A concurrent manager may have completed staging during hashing.
+            [ ! -e "$p/install-id" ] && [ ! -L "$p/install-id" ]
+        )
+        retryable || { echo '检测到待生效更新或无法核实的暂存文件，请在 Root 管理器中核对。已保留原文件。'; exit 1; }
+        """;
 
     static void install(Context context, boolean standalone) throws Exception {
         File archive = File.createTempFile("minclash-module-", ".zip", context.getCacheDir());
@@ -142,38 +200,20 @@ final class BundledModule {
                 return;
             }
             String action = (split ? (parseInfo(properties).splitTest() ? LAB_CHECK : "[ ! -L /data/adb/minclash ]") + " || exit 1; "
-                + "[ ! -e /data/adb/modules_update/minclash ] && [ ! -L /data/adb/modules_update/minclash ] || exit 1; "
                 : "") + "umask 077; "
                 + "[ ! -f /data/adb/minclash/standalone/.app-managed ] || { echo '请先移除独立安装。'; exit 1; }; "
                 + "stage=$(mktemp -d /data/local/tmp/minclash-install.XXXXXX) || exit 1; "
                 + "trap 'rm -rf \"$stage\"' EXIT; "
                 + "cp " + quote(archive.getAbsolutePath()) + " \"$stage/module.zip\" || exit 1; "
                 + "sum=$(sha256sum \"$stage/module.zip\") || exit 1; [ \"${sum%% *}\" = " + expected + " ] || exit 1; "
-                + "if [ -x /data/adb/ksu/bin/ksud ]; then "
-                + "/data/adb/ksu/bin/ksud module install \"$stage/module.zip\"; "
-                + "elif [ -x /data/adb/apd ]; then "
-                + "/data/adb/apd module install \"$stage/module.zip\"; "
-                + "elif [ -x /data/adb/ap/bin/apd ]; then "
-                + "/data/adb/ap/bin/apd module install \"$stage/module.zip\"; "
-                + "elif command -v apd >/dev/null 2>&1; then "
-                + "apd module install \"$stage/module.zip\"; "
-                + "elif command -v magisk >/dev/null 2>&1; then "
-                + "magisk --install-module \"$stage/module.zip\"; "
-                + "else echo '未找到模块安装服务。SKRoot 用户可选择独立安装，或导出 ZIP 交给兼容的管理器安装。'; exit 1; fi";
+                + "mc_probe_only=1; "
+                + script(context.getAssets().open("root-env.sh")) + "\n"
+                + script(context.getResources().openRawResource(R.raw.manager_install)) + "\n"
+                + "marker=" + (split ? (parseInfo(properties).splitTest() ? "split-only-test" : "split-production") : "")
+                + "; candidate=" + (split ? parseInfo(properties).runtimeId() : "") + "; "
+                + (split ? CHECK_STAGE : "")
+                + "mc_install || exit 1";
             Module.runRoot(action, null, null, 180);
-            if (split) {
-                Module.runRoot("""
-                    p=/data/adb/modules_update/minclash
-                    id=$(cat "$p/install-id") || exit 1
-                    case "$id" in *[!0-9a-f]*) exit 1 ;; esac
-                    [ "${#id}" = 64 ] && [ -f "$p/split-only-test" ] &&
-                        { [ "$(cat /data/adb/minclash/runtime/latest-install)" = "$id" ] ||
-                          [ "$(cut -d ' ' -f1 /data/adb/minclash/runtime/next-install)" = "$id" ]; } &&
-                        grep -qx "transaction=$id" "/data/adb/minclash/runtime/prepare-$id" &&
-                        grep -qx "candidate=$1" "/data/adb/minclash/runtime/prepare-$id" ||
-                        { echo '暂存身份未确认，请在管理器核对后再重启。'; exit 1; }
-                    """.replace("split-only-test", parseInfo(properties).splitTest() ? "split-only-test" : "split-production").replace("$1", properties.getProperty("runtimeSha256")), null, null, 15);
-            }
         } finally {
             archive.delete();
         }

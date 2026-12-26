@@ -23,6 +23,7 @@ import android.view.Display;
 import android.view.WindowManager;
 import android.widget.RemoteViews;
 import android.widget.Toast;
+import io.minclash.app.NotificationLifetime.AppOutletSample;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,7 +37,7 @@ public final class ProxyNotificationService extends Service {
     private static final long SAMPLE_INTERVAL = 3000;
     private static final long CONNECTION_INTERVAL = 9000;
     private static final long IDLE_POLL_INTERVAL = 30_000;
-    private volatile boolean refreshConnection;
+    private boolean refreshConnection;
 
     static void connectionChanged(Context context) {
         if (!isRunning(context)) return;
@@ -66,7 +67,6 @@ public final class ProxyNotificationService extends Service {
 
     private record Sample(Connection connection, String app, String node, Speed speed, boolean overlayAllowed) {}
     private record CounterSample(Module.TunCounters counters, long time) {}
-    private record AppOutletSample(String packageName, String node, long time) {}
     private String coreSession = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -93,6 +93,7 @@ public final class ProxyNotificationService extends Service {
     private Connection sampledConnection;
     private long connectionTime;
     private AppOutletSample sampledOutlet;
+    private boolean recheckOutlet;
     private CounterSample previousCounters;
     private Module.TunCounters pollCounters;
     private boolean compactOverview;
@@ -253,6 +254,9 @@ public final class ProxyNotificationService extends Service {
         if (destroyed) return;
         if (!canShow(this)) { stopSelf(); return; }
         if (!refreshGate.request()) return;
+        // Consume on the main thread so an in-flight sample cannot clear a newer request.
+        boolean refresh = refreshConnection;
+        refreshConnection = false;
         worker.execute(() -> {
             if (!enabled(this)) {
                 main.post(() -> {
@@ -262,10 +266,15 @@ public final class ProxyNotificationService extends Service {
                 });
                 return;
             }
-            Sample sample = sample();
+            Sample sample = sample(refresh);
             main.post(() -> {
                 if (worker.isShutdown()) return;
                 boolean followUp = refreshGate.finish();
+                if (followUp || refreshConnection) {
+                    main.removeCallbacks(poll);
+                    main.post(poll);
+                    return;
+                }
                 boolean interactive = getSystemService(PowerManager.class).isInteractive();
                 boolean inactive = sample.connection().inactive();
                 if (!sample.overlayAllowed() || inactive || !interactive) closePanel();
@@ -274,17 +283,15 @@ public final class ProxyNotificationService extends Service {
                 boolean permissionChanged = sample.overlayAllowed() != current.overlayAllowed();
                 boolean connectionChanged = !sample.connection().equals(current.connection());
                 if (permissionChanged) overlayFailed = false;
-                // Speeds, foreground app names and their outlets can change every sample.
-                // Limit reposts while keeping actual status and control changes responsive.
-                boolean updateContent = !sample.equals(current) && lifetime.canUpdate(permissionChanged || connectionChanged, now);
+                boolean updateContent = !sample.equals(current) && lifetime.canUpdate(
+                    permissionChanged || connectionChanged, current.node(), sample.node(), now);
                 boolean refreshRanking = !inactive && lifetime.shouldRefreshRanking(interactive, now);
                 if (updateContent || refreshRanking) {
                     if (refreshRanking) refreshRankingTime(now);
                     current = sample;
                     publishNotification();
                 }
-                if (followUp) { main.removeCallbacks(poll); main.post(poll); }
-                else schedulePoll();
+                schedulePoll();
             });
         });
     }
@@ -297,11 +304,12 @@ public final class ProxyNotificationService extends Service {
 
     private int outletGeneration = -1;
 
-    private Sample sample() {
+    private Sample sample(boolean refresh) {
         int generation = RoutingStore.generation(this);
         if (generation != outletGeneration) {
             try {
                 new RoutingStore(this).read();
+                refresh = true;
                 outletGeneration = generation;
             } catch (Exception ignored) { }
         }
@@ -313,13 +321,15 @@ public final class ProxyNotificationService extends Service {
             catch (RuntimeException error) { app = ForegroundApp.UNKNOWN; }
         }
         pollCounters = null;
-        if (refreshConnection || sampledConnection == null || now - connectionTime >= CONNECTION_INTERVAL) {
-            refreshConnection = false;
+        AppOutletSample previous = sampledOutlet;
+        if (recheckOutlet) sampledOutlet = null;
+        if (refresh || sampledConnection == null || now - connectionTime >= CONNECTION_INTERVAL) {
             sampledOutlet = null;
             sampledConnection = readConnection(interactive, app.packageName());
             connectionTime = SystemClock.elapsedRealtime();
         }
         String node = sampleAppOutlet(app.packageName());
+        recheckOutlet = sampledOutlet != null && sampledOutlet.shouldRecheck(refresh, previous);
         Speed speed = sampleSpeed(interactive && sampledConnection.running());
         return new Sample(sampledConnection, app.label(), node, speed, Settings.canDrawOverlays(this));
     }

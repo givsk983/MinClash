@@ -24,7 +24,8 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
             if (key.endsWith("_id") && !value.matches("[0-9a-f]{64}")
                     && !(key.equals("transaction_id") && value.equals("-"))) invalid = true;
         }
-        if (fields.isEmpty()) return null;
+        // Standalone cores also report system_dns, independently of the install layout.
+        if (fields.isEmpty() || fields.size() == 1 && fields.containsKey("system_dns")) return null;
         String phase = fields.getOrDefault("update_phase", "repair");
         if (invalid || fields.containsKey("split_live") && fields.containsKey("split_lab") || !"split-v1".equals(fields.get("layout"))
                 || !Set.of("stable", "prepared", "switching", "verifying", "confirmed", "rollback", "repair").contains(phase))

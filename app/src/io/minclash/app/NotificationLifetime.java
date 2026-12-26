@@ -16,8 +16,18 @@ final class NotificationLifetime {
     void posted(long now) { lastPosted = now; }
     void refreshedRanking(long now) { lastRankingRefresh = now; }
 
-    boolean canUpdate(boolean immediate, long now) {
-        return immediate || now - lastPosted >= CONTENT_UPDATE_INTERVAL;
+    boolean canUpdate(boolean immediate, String displayedNode, String sampledNode, long now) {
+        return immediate || !displayedNode.equals(sampledNode) || now - lastPosted >= CONTENT_UPDATE_INTERVAL;
+    }
+
+    record AppOutletSample(String packageName, String node, long time) {
+        // A save can precede the first new connection. Retry on the next normal poll
+        // even if an old connection was still visible, then resume the usual cache.
+        boolean shouldRecheck(boolean refresh, AppOutletSample previous) {
+            if (refresh) return true;
+            return node.isEmpty() && (previous == null || !packageName.equals(previous.packageName())
+                || !previous.node().isEmpty());
+        }
     }
 
     boolean shouldRefreshRanking(boolean interactive, long now) {

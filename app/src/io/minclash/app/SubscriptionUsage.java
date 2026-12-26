@@ -49,10 +49,16 @@ record SubscriptionUsage(long upload, long download, long total, long expire, lo
         return expire < 0 ? "服务商未提供到期时间" : new java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
             .format(new java.util.Date(expire * 1000)) + " 到期";
     }
+    boolean needsRefresh(long now) {
+        return checkedAt == 0 || checkedAt > now || now - checkedAt >= 86_400_000;
+    }
+    boolean hasMetadata() {
+        return upload >= 0 || download >= 0 || total >= 0 || expire >= 0;
+    }
     String freshness(long now) {
         if (checkedAt == 0) return "尚未读取服务商用量";
         return "服务商快照 · " + new java.text.SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
-            .format(new java.util.Date(checkedAt)) + (now - checkedAt >= 86_400_000 ? "（较旧）" : "");
+            .format(new java.util.Date(checkedAt)) + (needsRefresh(now) ? "（较旧）" : "");
     }
     String summary() {
         if (checkedAt == 0) return "用量和到期时间尚未读取";

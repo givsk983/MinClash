@@ -21,14 +21,37 @@ final class SplitActions {
         CANCEL("取消已准备的更新", "保留当前版本，不再试用候选组件。"),
         ROLLBACK("准备回退", "校验上一版本并准备在下次启动时使用。"),
         RESTORE("修复运行状态", "检查恢复副本并清理异常会话，可能会停止 TUN。"),
-        QUERY("查询上次任务", "");
+        QUERY("重试查询任务", "");
         final String title, detail;
         Action(String title, String detail) { this.title = title; this.detail = detail; }
     }
 
+    static final int QUERY_LIMIT = 3;
+    record Controls(Action primary, List<Action> more, boolean hasTask) {}
+
+    static Controls controls(Module.Status status, BundledModule.Info bundle, boolean receipt,
+                             boolean pending, int failures) {
+        var actions = options(status, bundle, receipt);
+        boolean hasTask = actions.remove(Action.QUERY);
+        boolean retryQuery = hasTask && failures >= QUERY_LIMIT;
+        if (pending) return new Controls(retryQuery ? Action.QUERY : null, List.of(), hasTask);
+        for (Action action : List.of(Action.RESTORE, Action.RETRY, Action.UPDATE, Action.APPLY)) {
+            if (actions.remove(action)) {
+                if (retryQuery) actions.add(Action.QUERY);
+                return new Controls(action, actions, hasTask);
+            }
+        }
+        return new Controls(retryQuery ? Action.QUERY : null, actions, hasTask);
+    }
+
+    static boolean compatible(Module.Status status, BundledModule.Info bundle) {
+        return status != null && status.split != null && status.split.lab() && bundle.split()
+            && bundle.splitTest() != status.split.production();
+    }
+
     static List<Action> options(Module.Status status, BundledModule.Info bundle, boolean receipt) {
         var list = new ArrayList<Action>();
-        if (status == null || status.split == null || !status.split.lab() || !bundle.split() || bundle.splitTest() == status.split.production()) return list;
+        if (!compatible(status, bundle)) return list;
         SplitStatus s = status.split;
         if (receipt) list.add(Action.QUERY);
         if (!status.pendingVersion.isEmpty() || status.appManaged || !s.transaction().matches("[0-9a-f]{64}")

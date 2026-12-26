@@ -31,6 +31,7 @@ final class SettingsNavigation {
     private final ScrollView scroll;
     private final LinearLayout root;
     private final LinearLayout index;
+    final LinearLayout connectionNotice;
     private final EditText search;
     private final TextView empty;
     private final Map<LinearLayout, TextView> headings = new LinkedHashMap<>();
@@ -69,6 +70,8 @@ final class SettingsNavigation {
         ui.add(titles, subtitle, 5);
         headerRow.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         ui.add(root, headerRow, 0);
+        connectionNotice = ui.column();
+        ui.add(root, connectionNotice, 0);
 
         index = ui.column();
         index.setFocusableInTouchMode(true);
@@ -263,6 +266,8 @@ final class SettingsNavigation {
         Runnable build = pageBuilders.remove(selected);
         if (build != null) build.run();
         boolean home = selected.isEmpty();
+        connectionNotice.setVisibility(home || selected.equals("keepalive") || selected.equals("webrtc")
+            ? View.VISIBLE : View.GONE);
         index.setVisibility(home ? View.VISIBLE : View.GONE);
         back.setVisibility(home ? View.GONE : View.VISIBLE);
         title.setText(home ? "设置" : pages.get(selected).title());

@@ -37,7 +37,7 @@ public final class ProtectionActivity extends ThemedActivity {
         boolean busy, inventoryChanged, advanced;
         java.util.Set<String> bypassed = java.util.Set.of();
         long lastRead;
-        String error = "", inventoryError = "";
+        String error = "", readError = "", inventoryError = "";
         ProtectionActivity activity;
         final Handler main = new Handler(Looper.getMainLooper());
         void render() { if (activity != null && !activity.isFinishing()) activity.render(); }
@@ -182,11 +182,12 @@ public final class ProtectionActivity extends ThemedActivity {
         ui.add(content, ui.label("为应用指定代理；代理不可用或 TUN 停止时，所选应用会暂停联网，直到代理恢复或你关闭保护。",
             13, AppUi.MUTED, false), 10);
 
-        if (!model.error.isEmpty()) {
+        if (!model.error.isEmpty() || !model.readError.isEmpty()) {
             LinearLayout errCard = ui.column();
             errCard.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
             errCard.setBackground(ui.surface(AppUi.AMBER_SOFT, 14));
-            ui.add(errCard, ui.label(model.error, 13, AppUi.AMBER, false), 0);
+            if (!model.error.isEmpty()) ui.add(errCard, ui.label(model.error, 13, AppUi.AMBER, false), 0);
+            if (!model.readError.isEmpty()) ui.add(errCard, ui.label(model.readError, 13, AppUi.AMBER, false), 0);
             ui.add(content, errCard, 12);
         }
 
@@ -195,6 +196,7 @@ public final class ProtectionActivity extends ThemedActivity {
         }
 
         if (model.status == null) {
+            if (model.busy) return;
             LinearLayout card = ui.card(20);
             action(card, "重新读取", true, false, () -> refresh(false), 0);
             ui.add(content, card, 14);
@@ -217,6 +219,7 @@ public final class ProtectionActivity extends ThemedActivity {
             ui.add(content, warn, 12);
         }
         if (model.remote == null || model.draft == null) {
+            if (model.busy) return;
             LinearLayout card = ui.card(20);
             note(card, "暂时无法读取保护设置，请重试。之前开启的保护可能仍在限制联网；需要恢复正常使用时，可选择关闭全部保护。", 0);
             action(card, "重新读取", true, false, () -> refresh(false), 12);
@@ -368,15 +371,17 @@ public final class ProtectionActivity extends ThemedActivity {
         ui.add(content, advCard, 14);
 
         LinearLayout footerRow = new LinearLayout(this);
-        Button refreshBtn = ui.button("刷新状态");
-        refreshBtn.setEnabled(!model.busy);
-        refreshBtn.setOnClickListener(v -> { model.inventory.invalidate(); refresh(false); });
+        boolean retry = !model.busy && (!model.inventoryError.isEmpty() || !model.readError.isEmpty() || !model.error.isEmpty());
+        if (retry) {
+            Button refreshBtn = ui.button("重新读取");
+            refreshBtn.setOnClickListener(v -> { model.inventory.invalidate(); refresh(false); });
+            footerRow.addView(refreshBtn, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         Button helpBtn = ui.button("使用说明");
         helpBtn.setEnabled(!model.busy);
         helpBtn.setOnClickListener(v -> showHelp());
-        footerRow.addView(refreshBtn, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams helpParams = new LinearLayout.LayoutParams(0, -2, 1);
-        helpParams.setMarginStart(ui.dp(10));
+        if (retry) helpParams.setMarginStart(ui.dp(10));
         footerRow.addView(helpBtn, helpParams);
         ui.add(content, footerRow, 14);
 
@@ -606,6 +611,7 @@ public final class ProtectionActivity extends ThemedActivity {
         final Model m = model;
         final Context context = getApplicationContext();
         m.busy = true;
+        m.readError = "";
         render();
         RoutingStore.WORKER.execute(() -> {
             try {
@@ -660,7 +666,7 @@ public final class ProtectionActivity extends ThemedActivity {
                     if (m.inventoryChanged && m.activity != null) { m.inventoryChanged = false; m.activity.refresh(false); }
                 });
             } catch (Exception e) {
-                m.main.post(() -> { m.error = "读取失败：" + e.getMessage(); m.busy = false; m.render(); });
+                m.main.post(() -> { m.readError = "读取失败：" + e.getMessage(); m.busy = false; m.render(); });
             }
         });
     }

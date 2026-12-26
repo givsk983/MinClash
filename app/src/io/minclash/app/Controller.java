@@ -74,7 +74,7 @@ final class Controller {
         return mode(false);
     }
 
-    private static Mode mode(boolean probe) throws Exception {
+    static Mode mode(boolean probe) throws Exception {
         JSONObject config = new JSONObject(probe ? probe("/configs") : request("GET", "/configs", ""));
         return Mode.valueOf(config.getString("mode").toUpperCase(Locale.ROOT));
     }

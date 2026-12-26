@@ -643,7 +643,7 @@ $uplink" in
 
 start() {
     local requested=${3:-auto} backend=go
-    enabled || fail 'Enable the MinClash module in Magisk first.'
+    enabled || fail '请先在 Root 管理器中启用 MinClash 并取消卸载。'
     [ -s "$PROFILE" ] || fail 'Import a Mihomo YAML profile first.'
     [ -c /dev/tun ] || [ -c /dev/net/tun ] || fail 'The Android kernel did not expose a TUN device.'
     [ -x "$IP" ] || fail 'The Android ip command is unavailable.'
@@ -705,7 +705,7 @@ stop() {
 }
 
 check_profile() {
-    enabled || fail 'Enable the MinClash module in Magisk first.'
+    enabled || fail '请先在 Root 管理器中启用 MinClash 并取消卸载。'
     local operation="$1" candidate expected requested validation result=0 profile_hash session policy started=0 ended=0 elapsed line
     local validator="$CORE" validation_home="$DATA"
     if [ "$operation" != validate ]; then

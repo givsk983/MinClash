@@ -128,41 +128,102 @@ case "$1" in
     prepare|takeover) ;;
     *) . "$boot/offline.sh"; exit 0 ;;
 esac
+placeholder() {
+    [ -d "$1" ] && [ ! -L "$1" ] && available "$1" || return 1
+    extra=$(find "$1" -mindepth 1 ! -name module.prop ! -name update ! -name skip_mount -print) || return 1
+    [ -z "$extra" ] || return 1
+    for marker in update skip_mount; do
+        absent "$1/$marker" || { regular "$1/$marker" && [ ! -s "$1/$marker" ]; } || return 1
+    done
+    absent "$1/module.prop" && return 0
+    regular "$1/module.prop" || return 1
+    cmp -s "$1/module.prop" "$mod/module.prop" && return 0
+    # Exact published split descriptors 1.3.3 through 1.3.6. These are
+    # only metadata. check_install and released_manifest still verify state.
+    case "$(file_digest "$1/module.prop")" in
+        baed5cdd0830df2562155afc602d9a66e1ce1d95128c565474f94c103ed1c7f1|\
+        44e1951582d24b6555d82812a28d90b70734bac5946288404c9fa8cfecdf2d97|\
+        6d87e16fe1027809f347fe456d349c7849de2be51f4de4e70c3a50dd0fe05de2|\
+        779aa575894f662b25c1ef7dfb08c94bc356a213e0e445ccb66d4f97356e766e) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+# A removed bootstrap cannot clean up PID files on the next boot. Accept
+# only complete save_pid records that provably belong to another boot.
+absent_or_prior_boot() (
+    absent "$1" && exit 0
+    regular "$1" && [ "$(stat -c %s "$1")" -le 96 ] || exit 1
+    read -r pid stamp recorded backend < "$1" || exit 1
+    case "$pid" in ''|0*|*[!0-9]*) exit 1 ;; esac
+    case "$stamp" in ''|*[!0-9]*) exit 1 ;; esac
+    case "$backend" in ''|rust|go) ;; *) exit 1 ;; esac
+    printf '%s %s %s%s\n' "$pid" "$stamp" "$recorded" "${backend:+ $backend}" | cmp -s - "$1" || exit 1
+    read -r running < /proc/sys/kernel/random/boot_id || exit 1
+    uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+    printf '%s\n' "$running" | grep -Eqx "$uuid" || exit 1
+    printf '%s\n' "$recorded" | grep -Eqx "$uuid" || exit 1
+    [ "$recorded" != "$running" ]
+)
 check_install() {
-    regular "$1/install-id"
-    tx=$(cat "$1/install-id")
-    digest "$tx"
+    reason="I01 latest-install 缺失或无效"
     regular "$rt/latest-install"
     current=$(cat "$rt/latest-install")
     digest "$current"
+    if [ "$1" = - ]; then
+        tx=$current
+    else
+        reason="I02 原模块 install-id 缺失或无效"
+        regular "$1/install-id"
+        tx=$(cat "$1/install-id")
+        digest "$tx"
+    fi
+    reason="I03 install-id 与最新安装记录不符"
     if [ "$current" != "$tx" ]; then
         [ "$operation" = takeover ] && regular "$rt/next-install" || exit 1
         read -r next prior snapshot_hash < "$rt/next-install"
         [ "$next" = "$tx" ] && [ "$prior" = "$current" ] && digest "$snapshot_hash" || exit 1
     fi
+    reason="I04 缺少有效的 prepare 安装记录"
     prepared=$rt/prepare-$tx
     regular "$prepared"
+    if [ "$1" = - ]; then
+        reason="I05 prepare 中的 candidate 无效"
+        original=$(sed -n 's/^candidate=//p' "$prepared")
+        digest "$original"
+    else
+        original=$2
+    fi
+    reason="I06 prepare 中的恢复版本不受支持"
     a=$(sed -n 's/^good=//p' "$rt/prepare-$tx")
     case "$a" in
         -|"$(file_digest "$boot/a.sha256")"|"$(file_digest "$boot/a40.sha256")"|"$(file_digest "$boot/a42.sha256")"|"$(file_digest "$boot/a43.sha256")") ;;
         *) exit 1 ;;
     esac
-    record | cmp - "$rt/prepare-$tx"
+    reason="I07 prepare 内容与安装记录不符"
+    record prepared "$original" | cmp - "$prepared"
 }
 # Authenticate the active package independently of the incoming runtime.
 # Managers may already have mirrored the incoming module.prop.
-check_active() (
-    b=$original
-    check_install "$active"
-    cd "$active"
+check_active() {
+    reason="A03 原模块标记缺失或无效"
+    regular "$active/split-only-test"
+    reason="A04 原模块 files.sha256 缺失或无效"
+    regular "$active/bootstrap/files.sha256"
+    reason="A05 原模块 runtime.sha256 缺失或无效"
+    regular "$active/bootstrap/runtime.sha256"
+    original=$(cut -d ' ' -f1 "$active/bootstrap/runtime.sha256")
+    digest "$original"
+    check_install "$active" "$original"
     for name in bootstrap/runtime.sha256 bootstrap/b.sha256 module.prop; do
-        regular "$name"
-        if [ "$name" = module.prop ] && cmp -s module.prop "$mod/module.prop"; then continue; fi
-        grep -Fqx "$(file_digest "$name")  $name" bootstrap/files.sha256
+        reason="A06 原模块 $name 校验失败"
+        regular "$active/$name"
+        if [ "$name" = module.prop ] && cmp -s "$active/module.prop" "$mod/module.prop"; then continue; fi
+        grep -Fqx "$(file_digest "$active/$name")  $name" "$active/bootstrap/files.sha256"
     done
-    grep -qx layout=split-v1 module.prop
-    grep -qx bootstrapApi=1 module.prop
-)
+    reason="A07 原模块布局或 bootstrapApi 不兼容"
+    grep -qx layout=split-v1 "$active/module.prop"
+    grep -qx bootstrapApi=1 "$active/module.prop"
+}
 check_pointers() {
     for key in "$good" "$(field previous)" "$candidate"; do
         if [ "$key" != - ]; then verify_key "$key" || exit 1; fi
@@ -186,28 +247,39 @@ if [ "$1" = prepare ]; then
             switching|verifying) reason="Runtime trial in progress. Finish verification or restore in MinClash first."; exit 1 ;;
             *) exit 1 ;;
         esac
-        reason="Active split installation or identity invalid. Enable the original module and check its installation records."
-        available "$active" && [ ! -L "$active" ] && [ ! -L "$active/bootstrap" ] || exit 1
-        regular "$active/split-only-test"
-        regular "$active/bootstrap/files.sha256"
-        regular "$active/bootstrap/runtime.sha256"
-        original=$(cut -d ' ' -f1 "$active/bootstrap/runtime.sha256")
-        digest "$original"
-        check_active
-        prior=$(cat "$active/install-id")
-        reason="Runtime or rollback verification failed. Check installed components and protection policy in MinClash."
+        reason="A01 原模块目录或 bootstrap 路径异常"
+        [ ! -L "$active" ] && [ ! -L "$active/bootstrap" ] || exit 1
+        reason="A02 请先启用原模块并取消卸载"
+        available "$active"
+        if absent "$active" || placeholder "$active"; then
+            reason="R01 core.pid 或 daemon.pid 属于本次开机或记录异常，请先停止服务并检查运行状态"
+            absent_or_prior_boot "$data/core.pid" && absent_or_prior_boot "$data/daemon.pid" || exit 1
+            check_install -
+            original_manifest=$boot/b.sha256
+            if [ "$original" != "$b" ]; then
+                reason="R02 无法验证原安装版本的发布清单"
+                original_manifest=$tmp/released.sha256
+                released_manifest "$original" > "$original_manifest"
+            fi
+        else
+            check_active
+            original_manifest=$active/bootstrap/b.sha256
+        fi
+        prior=$tx
+        reason="R03 原版本清单冲突或无法保存"
         # The old built-in B will lose its bootstrap manifest on promotion.
         if [ "$original" != "$b" ]; then
             if absent "$rt/$original.sha256"; then
-                cp "$active/bootstrap/b.sha256" "$tmp/original"
+                cp "$original_manifest" "$tmp/original"
                 mv "$tmp/original" "$rt/$original.sha256"
             else
                 regular "$rt/$original.sha256"
-                cmp "$active/bootstrap/b.sha256" "$rt/$original.sha256"
+                cmp "$original_manifest" "$rt/$original.sha256"
             fi
         else
-            cmp "$active/bootstrap/b.sha256" "$boot/b.sha256"
+            cmp "$original_manifest" "$boot/b.sha256"
         fi
+        reason="Runtime or rollback verification failed. Check installed components and protection policy in MinClash."
         check_pointers
         if [ "$candidate" != - ] && [ "$candidate" != "$b" ] &&
             { [ "$candidate" != "$original" ] || [ "$(field transaction)" != "$prior" ]; }; then
@@ -225,10 +297,7 @@ if [ "$1" = prepare ]; then
         a=$good
     elif absent "$old"; then
         a=-
-    elif [ "$lab" = 1 ] && [ -d "$old" ] && [ ! -L "$old" ] && available "$old" &&
-        extra=$(find "$old" -mindepth 1 ! -name module.prop ! -name update -print) && [ -z "$extra" ] &&
-        { absent "$old/module.prop" || { regular "$old/module.prop" && cmp -s "$old/module.prop" "$mod/module.prop"; }; } &&
-        { absent "$old/update" || regular "$old/update"; }; then
+    elif [ "$lab" = 1 ] && placeholder "$old"; then
         # Empty manager placeholder, including a repeated pre-reboot install.
         a=-
     else
@@ -283,10 +352,24 @@ if [ "$1" = prepare ]; then
         [ "$size" -le 2097152 ]
         for key in "$a" "$b"; do
             [ "$key" != - ] || continue
-            { echo "$size"; cat "$data/config.yaml"; } |
-                /system/bin/sh "$rt/versions/$key/control.sh" validate 8>&- >/dev/null
+            # SukiSU Nova can create the active directory only after prepare.
+            # Released runtimes map absolute versions/* paths to that directory.
+            # Run only the offline validator locally when it doesn't exist yet.
+            reason="A02 请先启用模块并取消卸载"
+            available "$mod" && available "$active" && [ ! -L "$active" ] || exit 1
+            reason="V01 已保存的配置校验失败，请查看上方错误。"
+            { echo "$size"; cat "$data/config.yaml"; } | (
+                if absent "$active"; then
+                    cd "$rt/versions/$key" || exit 1
+                    /system/bin/sh ./control.sh validate
+                else
+                    /system/bin/sh "$rt/versions/$key/control.sh" validate
+                fi
+            ) 8>&- >/dev/null
         done
     fi
+    reason="A02 请先启用模块并取消卸载"
+    available "$mod" && available "$active" && [ ! -L "$active" ] || exit 1
     reason="Cannot save installation record. Check free space and retry."
     if [ "$upgrade" = 1 ]; then a=-; fi
     tx=$(file_digest /proc/sys/kernel/random/uuid)
@@ -308,7 +391,7 @@ if [ "$1" = prepare ]; then
     rm "$mod/payload/runtime.zip"
     if [ "$lab" = 1 ]; then sync; fi
 else
-    check_install "$mod"
+    check_install "$mod" "$b"
     state=$rt/state
     if ! absent "$state"; then
         regular "$state" && read_state || exit 1

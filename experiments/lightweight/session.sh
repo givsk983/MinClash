@@ -139,12 +139,25 @@ confirm() {
     exit 0
 }
 check_trial() {
-    enabled && [ "$generation" = "$(generation_now)" ] || restore interrupted
-    if health "$candidate"; then confirm; fi
-    if has state=waiting_network; then
-        if [ "$(field result)" != offline ]; then commit verifying "$candidate" offline; fi
-        exit 0
-    fi
+    trial_result=$(field result)
+    ticks=0
+    while :; do
+        enabled && [ "$generation" = "$(generation_now)" ] || restore interrupted
+        if health "$candidate"; then confirm; fi
+        if has state=waiting_network; then
+            if [ "$trial_result" != offline ]; then commit verifying "$candidate" offline; fi
+            exit 0
+        fi
+        # On resume only a supervisor leaving waiting_network can still be starting.
+        if [ "$1" = resume ]; then
+            [ "$trial_result" = offline ] && has state=starting || restore interrupted
+        fi
+        ticks=$((ticks+1))
+        [ "$ticks" -lt 60 ] || break
+        sleep 0.25
+    done
+    if [ "$1" = resume ]; then restore interrupted; fi
+    restore invalid
 }
 case "$op" in
     boot|start) rm -f "$rt/stop-request" "$rt/supervised-boot" ;;
@@ -169,7 +182,7 @@ case "$phase" in
             intent=stop
             if absent "$data/boot-off" && [ -s "$data/config.yaml" ]; then intent=start; fi
         elif [ "$phase" = verifying ] && [ "$op" != restore ] && verify_key "$candidate"; then
-            check_trial
+            check_trial resume
         fi
         restore interrupted ;;
     repair)
@@ -228,10 +241,4 @@ enabled && [ "$generation" = "$(generation_now)" ] || restore interrupted
 call "$candidate" start || restore invalid
 commit verifying "$candidate" none
 progress verifying
-ticks=0
-while [ "$ticks" -lt 60 ]; do
-    check_trial
-    ticks=$((ticks+1))
-    sleep 0.25
-done
-restore invalid
+check_trial start

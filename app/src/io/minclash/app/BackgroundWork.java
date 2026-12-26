@@ -13,7 +13,8 @@ final class BackgroundWork {
     final RetainedTask<Void> subscriptionSave = new RetainedTask<>();
     final RetainedTask<Void> updateDownload = new RetainedTask<>();
     final RetainedTask<Object> backup = new RetainedTask<>();
-    final RetainedTask<UsageResult> usage = new RetainedTask<>();
+    final RetainedTask<Void> usage = new RetainedTask<>();
+    String usageAddress;
     final RetainedTask<DiagnosticReport> diagnostics = new RetainedTask<>();
     record ProfilePreview(SubscriptionPreview changes, RoutingStore.State copyFrom, List<String> missingProtectionTargets,
                           String profileNotice, boolean cachedSubscription) {}
@@ -21,7 +22,6 @@ final class BackgroundWork {
     MainActivity.ProfileRulesTarget routingTarget;
     SubscriptionPreview editedPreview;
     boolean copiedPreviewRules;
-    record UsageResult(SubscriptionCatalog.Entry entry, SubscriptionUsage value) {}
     byte[] pendingExport;
     boolean backupRestoring;
     record BackupExport(byte[] bytes) {}

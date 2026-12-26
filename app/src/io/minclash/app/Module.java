@@ -176,6 +176,13 @@ final class Module {
         boolean active() { return phase().active; }
         boolean running() { return phase() == Phase.RUNNING; }
 
+        String pendingConnectionSettings() {
+            if (!running()) return "";
+            boolean tcp = keepAlive.needsRestart(true);
+            boolean rtc = webRtc.needsRestart(true);
+            return tcp && rtc ? "TCP 保活、WebRTC" : tcp ? "TCP 保活" : rtc ? "WebRTC" : "";
+        }
+
         boolean supportsBypass() { return installed() && split == null && !runtime.rustStandalone(); }
         boolean supportsPrivateDns() {
             return mixed && split != null && split.privateDns() && !split.repair()
@@ -482,18 +489,35 @@ final class Module {
         return run(status.functionalRevision() >= 10 ? Command.PROTECTION_POLICY : Command.PROTECTION_GET, null);
     }
 
+    // A mirrored descriptor alone does not mean that a bootstrap exists.
+    // The installer independently authenticates the descriptor and runtime.
+    static final String MANAGER_STATUS = """
+        p=/data/adb/modules_update/minclash
+        if [ -f "$p/module.prop" ] && { [ -e "$p/install-id" ] || [ -L "$p/install-id" ] ||
+            ! grep -qx layout=split-v1 "$p/module.prop"; }; then
+            sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "$p/module.prop"
+        fi
+        if [ "$MODDIR" = /data/adb/modules/minclash ] && [ ! -L "$MODDIR" ] &&
+            [ ! -e "$MODDIR/control.sh" ] && [ ! -L "$MODDIR/control.sh" ] &&
+            [ -f "$ACTIVE_PROP" ] && [ ! -L "$ACTIVE_PROP" ] &&
+            grep -qx id=minclash "$ACTIVE_PROP" && grep -qx layout=split-v1 "$ACTIVE_PROP" &&
+            extra=$(find "$MODDIR" -mindepth 1 ! -name module.prop ! -name update ! -name skip_mount -print) &&
+            [ -z "$extra" ]; then
+            echo state=missing
+            exit 0
+        fi
+        """;
+
     static String run(Command command, byte[] payload) throws Exception {
         String script = "$MODDIR/control.sh";
         String metadata = command == Command.STATUS || command == Command.STATUS_NOTIFICATION
             ? BundledModule.LAB_CHECK + " && echo migration_lab=1; "
+                + MANAGER_STATUS
                 + "grep -E '^(version|revision|layout|bootstrapApi)=' $ACTIVE_PROP 2>/dev/null; "
                 + "if [ -f $MODDIR/.app-managed ] && [ -f $MODDIR/runtime.prop ]; then "
                 + "sed -n 's/^capabilities=/runtime_capabilities=/p' $MODDIR/runtime.prop; fi; "
                 + "if [ -f $MODDIR/rust-standalone ]; then echo rust_standalone=1; "
                 + "elif [ -f $MODDIR/rust-trial.sh ] && [ -x $MODDIR/bin/mihomo ]; then echo dual_core=1; fi; "
-                + "if [ -f /data/adb/modules_update/minclash/module.prop ]; then "
-                + "sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "
-                + "/data/adb/modules_update/minclash/module.prop; fi; "
                 + "if [ ! -f " + script + " ]; then if grep -q '^layout=' $MODDIR/module.prop 2>/dev/null; then echo state=stopped; echo update_phase=repair; else echo state=missing; fi; exit 0; fi; "
             : "if [ ! -f " + script + " ]; then echo MINCLASH_NO_MODULE; exit 72; fi; ";
         String action = MODULE_DIR + metadata
@@ -644,6 +668,8 @@ final class Module {
                         : new ProfileFailure(false, ProfileDiagnostics.diagnose(log, false));
             }
         }
+        // Published runtimes keep their original signed-off manifests.
+        result = result.replace("Enable the MinClash module in Magisk first.", "请先在 Root 管理器中启用 MinClash 并取消卸载。");
         return new IOException(result.length() > 1600 ? result.substring(result.length() - 1600) : result);
     }
 

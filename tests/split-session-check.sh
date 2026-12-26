@@ -39,6 +39,8 @@ simulate() {
         status)
             if [ ! -e "$data/live" ]; then echo state=stopped
             elif [ -e "$data/offline" ]; then echo state=waiting_network
+            elif [ -e "$data/starting" ]; then rm "$data/starting"; echo state=starting
+            elif [ -e "$data/failed" ]; then rm "$data/failed"; echo state=error
             else printf 'state=running\ncore_running=1\ncore_session=boot:42:stamp\ntun4=1\ncontroller_ready=1\n'; fi ;;
     esac
 }
@@ -47,9 +49,12 @@ prepare() {
     printf 'format=1\nphase=prepared\nselected=%s\ngood=%s\nprevious=-\ncandidate=%s\nfailed=-\ntransaction=%s\nboot=-\nsession=-\ngeneration=-\nintent=stop\nresult=none\n' "$a" "$a" "$b" "$tx" > "$state"
     simulate "$rt/versions/$a/control.sh" start
 }
-prepare
-sed -i 's/^selected=.*/selected=-/; s/^good=.*/good=-/' "$state"
-rm "$data/live" "$data/core.pid"
+prepare_first() {
+    prepare
+    sed -i 's/^selected=.*/selected=-/; s/^good=.*/good=-/' "$state"
+    rm "$data/live" "$data/core.pid"
+}
+prepare_first
 trial start
 grep -qx phase=confirmed "$state"
 grep -qx "good=$b" "$state"
@@ -76,6 +81,22 @@ trial watch
 grep -qx phase=confirmed "$state"
 echo 'PASS: live apply, failed start rollback, offline resume'
 
+for setup in prepare prepare_first; do
+    "$setup"
+    touch "$data/offline"
+    trial start
+    trial watch
+    grep -qx phase=verifying "$state"
+    grep -qx result=offline "$state"
+    rm "$data/offline"
+    touch "$data/starting"
+    trial watch
+    grep -qx phase=confirmed "$state"
+    grep -qx "good=$b" "$state"
+    grep -qx "$b" "$data/live"
+done
+echo 'PASS: offline resume through starting on upgrade and first install'
+
 rm "$data/live"
 trial watch
 grep -qx "$b" "$data/live"
@@ -88,3 +109,14 @@ echo other-boot > "$work/boot-id"
 if trial watch; then exit 1; fi
 [ ! -e "$data/live" ]
 echo 'PASS: lost supervisor, manual stop, prior boot'
+
+prepare
+touch "$data/offline"
+trial start
+rm "$data/offline"
+touch "$data/failed"
+trial watch
+grep -qx phase=rollback "$state"
+grep -qx "failed=$b" "$state"
+grep -qx "$a" "$data/live"
+echo 'PASS: explicit failure on offline resume rolls back immediately'

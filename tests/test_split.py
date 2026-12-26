@@ -55,6 +55,35 @@ class SplitCheck(unittest.TestCase):
         with self.assertRaises(ValueError):
             pkg.verify_outer(outer, pkg.digest(outer))
 
+    def test_removed_bootstrap_manifests(self):
+        paths = pkg.production_script("paths.sh")
+        files = self.files | {"module.prop": pkg.COMPONENT}
+        new, _ = pkg.build_production(pkg.pack(files), b"dex\n035")
+        incoming = pkg.verify_outer(new, pkg.digest(new), True)
+        for patch_number in range(4):
+            directory = build.ROOT / f"dist/release-4.6.{patch_number}"
+            with self.subTest(release=directory.name):
+                archive = next(directory.glob("*-rust-split.zip"), None)
+                if not archive:
+                    self.skipTest("local split release unavailable")
+                with ZipFile(archive) as outer:
+                    payload = outer.read("payload/runtime.zip")
+                    self.assertIn(pkg.digest(outer.read("module.prop")).encode(), incoming["bootstrap/deploy.sh"])
+                    for suffix in ("", "40", "42", "43"):
+                        name = f"bootstrap/a{suffix}.sha256"
+                        self.assertEqual(outer.read(name), incoming[name])
+                    with ZipFile(io.BytesIO(payload)) as runtime:
+                        metadata = runtime.read("runtime.prop")
+                    # The old bootstrap may be gone. Validate every file the
+                    # reconstructed manifest will cover, including control.sh.
+                    verified = pkg.verify_runtime(payload, pkg.digest(payload), metadata)
+                    manifest = verified["runtime.sha256"]
+                    checksum = pkg.digest(manifest)
+                    self.assertIn(f"{pkg.digest(payload)}) hash={checksum} ;;".encode(), paths)
+                    lines = manifest.splitlines(keepends=True) + [f"{checksum}  runtime.sha256\n".encode()]
+                    self.assertEqual(b"".join(sorted(lines, key=lambda line: line.split()[1])),
+                                     outer.read("bootstrap/b.sha256"))
+
     def test_release_recovery_files(self):
         baseline = build.ROOT / "dist/release-4.5.9/MinClash-Root-arm64-v1.3.2-rust.zip"
         if not baseline.is_file():

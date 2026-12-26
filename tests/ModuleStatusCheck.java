@@ -4,6 +4,8 @@ import java.io.IOException;
 
 public final class ModuleStatusCheck {
     public static void main(String[] args) throws Exception {
+        require(Module.commandFailure(Module.Command.START, "Enable the MinClash module in Magisk first.")
+            .getMessage().contains("Root 管理器"), "manager-neutral error for published runtimes");
         Module.Status active = Module.parseStatus("version=0.0.1\nstate=running\nprofile=1\nboot=1\nenabled=1\ncontrol=1\n");
         require(active.installed() && active.state.equals("running") && active.profile && active.boot
             && active.enabled && active.control && active.version.equals("0.0.1"), "active module");
@@ -109,6 +111,24 @@ public final class ModuleStatusCheck {
             .equals(java.util.List.of(SplitActions.Action.QUERY)), "pending install blocks changes");
         require(SplitActions.options(Module.parseStatus(sameRevision + "enabled=1\nsplit_lab=1\n"), lab, false)
             .equals(java.util.List.of(SplitActions.Action.CANCEL)), "stopped TUN cannot be started by apply");
+        var settled = SplitActions.controls(supported, prod, true, false, 0);
+        require(settled.hasTask() && settled.primary() == null && settled.more().isEmpty(),
+            "a healthy current installation has task details but no redundant actions");
+        require(SplitActions.controls(supported, next, true, false, 0).primary() == SplitActions.Action.UPDATE,
+            "runtime upgrade is directly accessible");
+        var checking = SplitActions.controls(supported, next, true, true, 2);
+        require(checking.hasTask() && checking.primary() == null && checking.more().isEmpty(),
+            "automatic task polling blocks other actions and manual queries");
+        var missing = SplitActions.controls(supported, next, true, true, 3);
+        require(missing.primary() == SplitActions.Action.QUERY && missing.more().isEmpty(),
+            "repeated receipt failures offer query only, never resubmission");
+        var fix = SplitActions.controls(repairable, lab, true, false, 3);
+        require(fix.primary() == SplitActions.Action.RESTORE && fix.more().equals(java.util.List.of(SplitActions.Action.QUERY))
+            && SplitActions.controls(firstFailure, lab, false, false, 0).primary() == SplitActions.Action.RETRY,
+            "repair and first-install retry stay reachable with optional task lookup");
+        var preparedControls = SplitActions.controls(Module.parseStatus(sameRevision + "enabled=1\nsplit_lab=1\n"), lab, false, false, 0);
+        require(preparedControls.primary() == null && preparedControls.more().equals(java.util.List.of(SplitActions.Action.CANCEL)),
+            "cancel stays secondary when waiting for TUN start");
         String revisions = "update_phase=verifying\nruntime_revision=44\nrunning_revision=43\n";
         require(Module.parseStatus(split + revisions + "state=running\ncore_running=1\n").functionalRevision() == 43
             && Module.parseStatus(split + revisions + "state=stopped\n").functionalRevision() == 44,
@@ -121,6 +141,7 @@ public final class ModuleStatusCheck {
         Module.Status standalone = Module.parseStatus("state=stopped\nversion=1.2.5\nrevision=36\napp_managed=1\nboot=1\nenabled=1\n");
         require(standalone.appManaged && standalone.boot && !standalone.protection
             && !standalone.updateAvailable(36) && standalone.updateAvailable(37), "SKRoot standalone capabilities");
+        checkStandaloneUpdates();
         require(!active.appManaged && !fresh.appManaged, "legacy and missing modules stay manager-owned");
         require(!active.protection && Module.parseStatus("state=stopped\nrevision=9\nprotection=1\n").protection,
             "protection requires explicit capability, not app or module version text");
@@ -233,6 +254,42 @@ public final class ModuleStatusCheck {
             catch (IOException expected) { }
         }
         System.out.println("PASS: module status, legacy compatibility, independent revisions, real updates and no downgrade.");
+    }
+
+    private static void checkStandaloneUpdates() throws IOException {
+        var release = new BundledModule.Info("1.3.3", 55, 45, true, true, "1.3.7", 49, "c".repeat(64));
+        var test = new BundledModule.Info("1.3.7-test", 59, 49, true, true, "1.3.7", 49, "d".repeat(64));
+        String base = "state=stopped\nenabled=1\nrust_standalone=1\n";
+        String sk = base + "app_managed=1\nruntime_capabilities=rust,multi-subscription\n";
+        for (int revision = 45; revision <= 48; revision++) {
+            String value = "revision=" + revision + "\n";
+            var installed = Module.parseStatus(sk + value);
+            require(release.canStageSplit(installed, true) && release.offersUpdate(installed)
+                && !release.canStageSplit(installed, false) && !release.canStageSplit(Module.parseStatus(base + value), false),
+                "only standalone can update in place from r" + revision);
+        }
+        var live = Module.parseStatus(sk.replace("stopped", "running") + "revision=48\ncore_running=1\nsystem_dns=off\n");
+        require(live.split == null && live.functionalRevision() == 48 && live.mixed && release.offersUpdate(live),
+            "system DNS status alone does not imply split layout");
+        require(Module.parseStatus(sk + "system_dns=off\nruntime_revision=48\n").split.repair(),
+            "incomplete split metadata still requires repair");
+        require(!release.canStageSplit(Module.parseStatus(sk + "revision=49\n"), true)
+            && release.offersUpdate(Module.parseStatus(base + "app_managed=1\nrevision=49\n")),
+            "same revision only upgrades a missing capability");
+        var olderRuntime = new BundledModule.Info("1.3.7", 59, 49, true, true, "1.3.5", 47, "c".repeat(64));
+        require(!olderRuntime.canStageSplit(live, true) && !olderRuntime.offersUpdate(live),
+            "a newer bootstrap cannot downgrade a standalone runtime");
+        require(!release.canStageSplit(Module.parseStatus(sk + "revision=48\npending=next\n"), true)
+            && !release.canStageSplit(Module.parseStatus(sk.replace("enabled=1", "enabled=0") + "revision=48\n"), true)
+            && !release.canStageSplit(Module.parseStatus(sk.replace("rust_standalone=1", "") + "revision=48\n"), true)
+            && !release.canStageSplit(Module.parseStatus(base + "revision=44\n"), true),
+            "pending, disabled, non-Rust and manager installations block standalone updates");
+        require(release.canStageSplit(Module.parseStatus(base + "revision=44\n"), false)
+            && !release.canStageSplit(Module.parseStatus(base + "revision=41\n"), false)
+            && !test.canStageSplit(Module.parseStatus(sk + "revision=44\n"), true)
+            && test.canStageSplit(Module.parseStatus(sk + "revision=44\nmigration_lab=1\n"), true)
+            && !test.canStageSplit(Module.parseStatus(sk + "revision=48\nmigration_lab=1\n"), true),
+            "legacy manager migration and test package restrictions are preserved");
     }
 
     private static void require(boolean condition, String name) {

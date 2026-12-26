@@ -25,15 +25,16 @@ esac
 '''
 
 
-def fixture(path, stage, legacy=None):
+def fixture(path, stage, legacy=None, *, published=False):
     with ZipFile(path) as z:
         outer = {name: z.read(name) for name in z.namelist()}
     assert outer.pop("bootstrap/files.sha256") == pkg.manifest(outer)
     with ZipFile(io.BytesIO(outer["payload/runtime.zip"])) as z:
         inner = {name: z.read(name) for name in z.namelist()}
     assert outer["bootstrap/b.sha256"] == pkg.manifest(inner)
-    inner.update({"control.sh": control, "bin/protection": helper,
-                  "bin/live-profile": b"#!/usr/bin/env bash\necho 1\n"})
+    if not published:
+        inner.update({"control.sh": control, "bin/protection": helper,
+                      "bin/live-profile": b"#!/usr/bin/env bash\necho 1\n"})
     if legacy:
         with ZipFile(legacy) as z:
             recovery = {name: z.read(name) for name in pkg.LEGACY}
@@ -50,8 +51,10 @@ def fixture(path, stage, legacy=None):
         outer["bootstrap/a.sha256"] = pkg.manifest(recovery)
     outer["bootstrap/protection"] = helper
     outer["bootstrap/b.sha256"] = pkg.manifest(inner)
-    outer["payload/runtime.zip"] = pkg.pack(inner)
+    if not published:
+        outer["payload/runtime.zip"] = pkg.pack(inner)
     outer["bootstrap/runtime.sha256"] = pkg.manifest({"payload/runtime.zip": outer["payload/runtime.zip"]})
+    paths = outer["bootstrap/paths.sh"]
     outer["bootstrap/paths.sh"] = b"""live=1
 data=$TEST_DATA
 rt=$data/runtime
@@ -61,9 +64,33 @@ old=$active
 flock() { [ ! -e "$data/busy" ]; }
 sync() { :; }
 """
+    if b"released_manifest()" in paths:
+        outer["bootstrap/paths.sh"] += paths[paths.index(b"released_manifest()"):]
+    if published:
+        # Exercise the packaged manager check with the actual validator path.
+        # Stand in for the ARM64 parser only after that check succeeds.
+        entry = inner["control.sh"]
+        guard = entry[entry.index(b"MANAGER=$MODDIR"):entry.index(b"\n", entry.index(b"enabled()"))]
+        guard = guard.replace(b"/data/adb/modules/minclash", b"$TEST_DATA/active")
+        guard = guard.replace(b"/data/adb/minclash", b"$TEST_DATA")
+        outer["bootstrap/paths.sh"] += b'''
+bash() (
+    [ "$2" = validate ] && [ -f "$1" ] || exit 1
+    MODDIR=${1%/*}
+''' + guard + b'''
+    enabled || { echo 'Enable the MinClash module in Magisk first.' >&2; exit 1; }
+    read -r size
+    [ "$size" = 11 ] && [ "$(cat)" = 'mode: rule' ] || exit 1
+    cat "$MODDIR/.owned" >> "$TEST_DATA/validated"
+)
+'''
     for name in ("bootstrap/deploy.sh", "control.sh"):
         script = outer[name].replace(b"/system/bin/sh", b"bash").replace(b"/data/adb/minclash", b"$TEST_DATA")
+        if published:  # Keep the real ZIP identity and manifest, stub ARM64 probes on the host.
+            script = script.replace(b"$(bin/live-profile --protocol)", b"1")
+            script = script.replace(b'bin/protection "$data" policy', b'cat "$data/protection.json"')
         script = script.replace(b"/proc/sys/kernel/random/uuid", b'"$data/uuid"')
+        script = script.replace(b"/proc/sys/kernel/random/boot_id", b'"$data/boot-id"')
         if os.name == "nt":  # MSYS derives permission bits from file contents.
             script = script.replace(b'[ "$(stat -c %a "$name")" = "$mode" ]', b':')
         outer[name] = script
@@ -127,7 +154,25 @@ def legacy_migration(path):
         print("PASS legacy migration", flush=True)
 
 
-def scenario(old, stable):
+def nova_first_install():
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        stage = work / "pending"
+        key = fixture(new, stage, published=True)
+        (work / "uuid").write_bytes(os.urandom(32))
+        (work / "protection.json").write_bytes(b'{"policy":{"strictDns":true}}')
+        (work / "config.yaml").write_bytes(b"mode: rule\n")
+        run(work, "pending/bootstrap/deploy.sh", "prepare")
+        assert not (work / "active").exists()
+        assert (work / "validated").read_text() == key
+        stage.rename(work / "active")
+        run(work, "active/bootstrap/deploy.sh", "takeover")
+        assert "candidate=" + key in (work / "runtime/state").read_text()
+        assert (work / "config.yaml").read_bytes() == b"mode: rule\n"
+        print("PASS Nova saved configuration without active directory or runtime state", flush=True)
+
+
+def scenario(old, stable, orphan=False):
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
         work = Path(tmp)
         stage, active = work / "pending", work / "active"
@@ -135,7 +180,7 @@ def scenario(old, stable):
         state = rt / "state"
         policy = work / "protection.json"
         policy.write_bytes(b'{"policy":{"strictDns":true}}')
-        key = fixture(old, stage)
+        key = fixture(old, stage, published=orphan)
         if old == new:
             active.mkdir()
             shutil.copy(stage / "module.prop", active)
@@ -149,7 +194,8 @@ def scenario(old, stable):
         if not stable:
             if old != new:
                 run(work, "active/control.sh", "protection-get", error="")
-            first_policy(work, key)
+            if not orphan:
+                first_policy(work, key)
         if stable:
             state.write_bytes(state.read_bytes().replace(b"phase=prepared", b"phase=confirmed")
                               .replace(b"selected=-", b"selected=" + key.encode())
@@ -158,9 +204,50 @@ def scenario(old, stable):
         saved = state.read_bytes()
         latest = (rt / "latest-install").read_bytes()
         (work / "config.yaml").write_bytes(b"mode: rule\n")
-        incoming = fixture(new, stage)
+        incoming = fixture(new, stage, published=orphan)
         (work / "uuid").write_bytes(os.urandom(32))
-        if not stable:
+        if orphan:
+            active.rename(work / "removed")
+            boot = b"3c2f2095-2830-45bc-bc6a-29deed33be21"
+            prior = b"6cb5920e-0fd1-4fb6-8dbd-b44f21835970"
+            (work / "boot-id").write_bytes(boot + b"\n")
+            if not stable:
+                (work / "config.yaml").write_bytes(b"invalid\n")
+                run(work, "pending/bootstrap/deploy.sh", "prepare", error="V01")
+                assert not (stage / "install-id").exists() and not (rt / "next-install").exists()
+                (work / "config.yaml").write_bytes(b"mode: rule\n")
+            if stable:
+                active.mkdir()
+                shutil.copy(work / "removed/module.prop", active)
+                (active / "update").touch()
+                (active / "skip_mount").touch()
+                (active / "module.prop").write_bytes((active / "module.prop").read_bytes() + b"modified")
+                run(work, "pending/bootstrap/deploy.sh", "prepare", error="A03")
+                shutil.copy(work / "removed/module.prop", active)
+                for marker, code in ((active / "disable", "A02"), (active / "remove", "A02"),
+                                     (work / "daemon.pid", "R01"), (active / "extra", "A03")):
+                    marker.touch()
+                    run(work, "pending/bootstrap/deploy.sh", "prepare", error=code)
+                    marker.unlink()
+                manifest = rt / "versions" / key / "runtime.sha256"
+                content = manifest.read_bytes()
+                manifest.write_bytes(content + b"modified")
+                run(work, "pending/bootstrap/deploy.sh", "prepare", error="R02")
+                manifest.write_bytes(content)
+                assert not (rt / "next-install").exists()
+            for name, suffix in (("core.pid", b""), ("daemon.pid", b" rust")):
+                pid = work / name
+                stale = b"345 678 " + prior + suffix + b"\n"
+                for invalid in (stale.replace(prior, boot), stale.replace(prior, b"bad"),
+                                stale + b"extra\n", stale.rstrip()):
+                    pid.write_bytes(invalid)
+                    run(work, "pending/bootstrap/deploy.sh", "prepare", error="R01")
+                    assert not (stage / "install-id").exists() and not (rt / "next-install").exists()
+                pid.write_bytes(stale)
+            (work / "boot-id").write_bytes(b"invalid\n")
+            run(work, "pending/bootstrap/deploy.sh", "prepare", error="R01")
+            (work / "boot-id").write_bytes(boot + b"\n")
+        elif not stable:
             shutil.copy(stage / "module.prop", active)
         if old == new:
             (work / "busy").touch()
@@ -175,20 +262,32 @@ def scenario(old, stable):
             runtime.write_bytes(control)
         run(work, "pending/bootstrap/deploy.sh", "prepare")
         assert state.read_bytes() == saved and (rt / "latest-install").read_bytes() == latest
-        active.rename(work / "original")
+        if active.exists():
+            active.rename(work / "original")
+        if orphan:
+            assert (work / "core.pid").read_bytes() == b"345 678 " + prior + b"\n"
+            assert (work / "daemon.pid").read_bytes() == b"345 678 " + prior + b" rust\n"
+            expected = (work / "removed/bootstrap/b.sha256").read_bytes()
+            assert (rt / (key + ".sha256")).read_bytes() == expected
+            assert (work / "validated").read_text() == (key if stable else "") + incoming
         stage.rename(active)
         run(work, "active/bootstrap/deploy.sh", "takeover")
         assert (rt / "latest-install").read_bytes() == (active / "install-id").read_bytes()
         assert "candidate=" + incoming in state.read_text()
         assert "good=" + (key if stable else "-") + "\n" in state.read_text()
         assert (work / "config.yaml").read_bytes() == b"mode: rule\n"
-        if not stable:
+        if not stable and not orphan:
             for cmd in ("protection-policy", "protection-get"):
                 assert run(work, "active/control.sh", cmd) == policy.read_text()
         assert policy.read_bytes() == b'{"policy":{"strictDns":true}}'
-        print("PASS", old.name, "confirmed" if stable else "first-use", flush=True)
+        print("PASS", old.name, "confirmed" if stable else "first-use", "orphan" if orphan else "active", flush=True)
 
 
+nova_first_install()
+for release in ("4.6.3", "4.6.2", "4.6.1", "4.6.0"):
+    path = next((ROOT / "dist" / ("release-" + release)).glob("*rust-split.zip"), None)
+    if path:
+        scenario(path, release in ("4.6.3", "4.6.1"), orphan=True)
 legacy = next((ROOT / "dist/release-4.5.9").glob("*-rust.zip"), None)
 if legacy:
     legacy_migration(legacy)

@@ -92,7 +92,7 @@ public final class ConnectionsActivity extends ThemedActivity {
         });
         identifyButton = ui.button("识别应用");
         identifyButton.setOnClickListener(view -> identify());
-        for (Button button : new Button[] {refreshButton, automaticButton, identifyButton}) {
+        for (Button button : new Button[] {automaticButton, identifyButton, refreshButton}) {
             button.setTextSize(12);
             button.setMinHeight(ui.dp(42));
             button.setMinimumHeight(ui.dp(42));
@@ -290,6 +290,7 @@ public final class ConnectionsActivity extends ThemedActivity {
     }
 
     private void renderControls() {
+        refreshButton.setVisibility(automatic && !stale && !notReady ? View.GONE : View.VISIBLE);
         refreshButton.setEnabled(!refresh.changing());
         refreshButton.setText(refresh.reading() ? "刷新中…" : "刷新");
         identifyButton.setEnabled(!refresh.changing());
@@ -326,7 +327,7 @@ public final class ConnectionsActivity extends ThemedActivity {
         downloaded.setText(snapshot == null ? "—" : SubscriptionUsage.bytes(snapshot.download()));
         matches.setText(snapshot == null ? "" : "匹配 " + matched + " 条 · 显示 " + shown.size() + " 条" + (snapshot.total() > 5000 ? " · 仅处理前 5000 条" : ""));
         empty.setText(snapshot == null ? notReady ? "尚未连接\n启动 TUN 后可查看活动连接" : stale ? "暂时无法读取\n点“刷新”重新尝试" : "正在读取连接…"
-            : all.isEmpty() ? "暂无活动连接\n让应用产生流量后刷新" : "没有匹配的连接\n试试更换筛选条件或清空搜索");
+            : all.isEmpty() ? "暂无活动连接\n让应用产生流量后再查看" : "没有匹配的连接\n试试更换筛选条件或清空搜索");
         int version = ++filterVersion;
         if (anchor != null) for (int i = 0; i < shown.size(); i++) if (shown.get(i).key().equals(anchor)) {
             int position = i;

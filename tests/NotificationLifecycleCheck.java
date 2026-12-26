@@ -18,6 +18,7 @@ public final class NotificationLifecycleCheck {
         try { durablePreference(); } finally { NotificationPreference.IO.shutdownNow(); }
         sessionLifetime();
         notificationUpdates();
+        outletRefresh();
         rankingRefresh();
         System.out.println("PASS: legacy opt-in, atomic cross-process preference, restart/stop grace, content and ranking refresh.");
     }
@@ -100,11 +101,25 @@ public final class NotificationLifecycleCheck {
     private static void notificationUpdates() {
         NotificationLifetime session = new NotificationLifetime();
         session.posted(100);
-        require(!session.canUpdate(false, 3100) && !session.canUpdate(false, 9099), "display changes wait for the update interval");
-        require(session.canUpdate(false, 9100), "gradual changes become visible after the interval");
-        require(session.canUpdate(true, 3100), "connection and quick controls changes can post immediately");
+        require(!session.canUpdate(false, "A", "A", 3100) && !session.canUpdate(false, "A", "A", 9099), "display changes wait for the update interval");
+        require(session.canUpdate(false, "A", "A", 9100), "gradual changes become visible after the interval");
+        require(session.canUpdate(true, "A", "A", 3100), "connection and quick controls changes can post immediately");
+        require(session.canUpdate(false, "A", "B", 3100), "app outlet changes bypass the speed limit");
+        require(session.canUpdate(false, "默认 · A", "A", 3100), "first live connection replaces fallback promptly");
         session.posted(3100);
-        require(!session.canUpdate(false, 9100) && session.canUpdate(false, 12100), "the interval follows the last actual post");
+        require(!session.canUpdate(false, "A", "A", 9100) && session.canUpdate(false, "A", "A", 12100), "the interval follows the last actual post");
+    }
+
+    private static void outletRefresh() {
+        var active = new NotificationLifetime.AppOutletSample("app", "A", 100);
+        var empty = new NotificationLifetime.AppOutletSample("app", "", 3100);
+        var other = new NotificationLifetime.AppOutletSample("other", "", 6100);
+        require(active.shouldRecheck(true, active), "refresh may still see pre-save connections");
+        require(!active.shouldRecheck(false, active), "normal traffic uses the outlet cache");
+        require(empty.shouldRecheck(false, null) && empty.shouldRecheck(false, active), "first empty sample gets a retry");
+        require(!empty.shouldRecheck(false, empty), "an idle app cannot cause continuous retries");
+        require(other.shouldRecheck(false, empty), "retry is scoped to the foreground app");
+        require(empty.shouldRecheck(true, empty), "explicit refresh re-arms the retry");
     }
 
     private static void rankingRefresh() {

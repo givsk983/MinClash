@@ -231,6 +231,7 @@ def build_apk(yaml_jar, apache_license, module_archive, keystore, release, outpu
         for name in compiled.namelist():
             target.writestr(name, compiled.read(name))
         target.write(apache_license, "assets/licenses/snakeyaml-LICENSE.txt", zipfile.ZIP_DEFLATED)
+        target.write(ROOT / "module/root-env.sh", "assets/root-env.sh", zipfile.ZIP_DEFLATED)
         module_archive.add_to(target)
 
     aligned = BUILD / "aligned.apk"

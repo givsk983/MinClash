@@ -12,6 +12,15 @@ import org.yaml.snakeyaml.Yaml;
 
 public final class LiveRoutingCheck {
     public static void main(String[] args) throws Exception {
+        quickRuleRoundTrip();
+        try {
+            RoutingStore.requireRestartApproval(true, false, false, false);
+            throw new AssertionError("full apply needs approval before staging");
+        } catch (RoutingStore.RestartRequired expected) { }
+        RoutingStore.requireRestartApproval(true, true, false, false);
+        RoutingStore.requireRestartApproval(false, false, false, false);
+        RoutingStore.requireRestartApproval(true, false, true, false);
+        RoutingStore.requireRestartApproval(true, false, false, true);
         byte[] source = Profile.normalize("mode: rule\nrules: ['MATCH,DIRECT']\n".getBytes(StandardCharsets.UTF_8));
         RoutingStore.State previous = new RoutingStore.State(source, Map.of(), "subscription");
         RoutingStore.State changed = previous.withApplications(Map.of("com.example.app", "DIRECT"));
@@ -91,6 +100,42 @@ public final class LiveRoutingCheck {
         try { RoutingStore.applyLive(recovery); throw new AssertionError("recovery failure hidden"); }
         catch (IOException expected) { require(expected.getMessage().contains("恢复也未完成"), "failed recovery is never called success"); }
         System.out.println("PASS: rules-only eligibility, legacy/external edit isolation, runtime mode/identification, framed payloads, apply/commit rollback and selection warnings.");
+    }
+
+    private static void quickRuleRoundTrip() throws Exception {
+        var app = new ForegroundApp.App("com.example.browser", "Browser");
+        var status = Module.parseStatus("state=running\nenabled=1\ncontrol=1\nvalidate=1\nhealth=1\n"
+            + "core_running=1\ntun4=1\ncontroller_ready=1\nrust_standalone=1\nrevision=48\n"
+            + "layout=split-v1\nbootstrapApi=1\nsplit_live=1\nupdate_phase=confirmed\n"
+            + "runtime_revision=48\nrunning_revision=48\nsystem_dns=off\n");
+        byte[] source = Profile.normalize("""
+            mode: rule
+            proxies: [{name: test, type: socks5, server: 127.0.0.1, port: 1080}]
+            proxy-groups: [{name: 出口, type: select, proxies: [test]}]
+            rules: ['MATCH,DIRECT']
+            """.getBytes(StandardCharsets.UTF_8));
+        var state = new RoutingStore.State(source, Map.of("com.example.other", "DIRECT"), "https://example.invalid/sub");
+        for (String target : List.of("出口", "DIRECT", "")) {
+            var quick = AppRouting.QuickRule.open(app, state);
+            var choice = new AppRouting.Choice(target, false);
+            var profile = new RoutingStore.SavedProfile(state, -1);
+            var changed = RoutingStore.mergeAppEdits(profile, state, quick.edit(choice));
+            var manual = new AppRouting.Draft(profile);
+            manual.stage(app.packageName(), choice);
+            byte[] merged = RoutingStore.render(changed, TunSettings.DEFAULT, status);
+            require(Arrays.equals(merged, RoutingStore.render(RoutingStore.mergeAppEdits(profile, state, manual.edits),
+                TunSettings.DEFAULT, status)), "quick and full editors generate the same Rust profile");
+            require(RoutingStore.canReload(status, state, changed, RoutingStore.render(state, TunSettings.DEFAULT, status)),
+                "a quick rule can be hot reloaded");
+            var live = Profile.forLiveReload(merged, "rule", true);
+            Map<?, ?> yaml = new Yaml().load(new String(live, StandardCharsets.UTF_8));
+            List<?> rules = (List<?>) yaml.get("rules");
+            require(rules.contains("PROCESS-NAME,com.example.other,DIRECT")
+                && (target.isEmpty() ? rules.size() == 2 : rules.get(0).equals("PROCESS-NAME," + app.packageName() + "," + target)),
+                "the live rule changes only for the pinned package");
+            state = RoutingStore.decodeState(new org.json.JSONObject(RoutingStore.encodeState(changed).toString()));
+            require(AppRouting.QuickRule.open(app, state).current().equals(choice), "reopened overlay reads the saved choice");
+        }
     }
 
     private static final class Fake implements RoutingStore.LiveChange {

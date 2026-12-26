@@ -27,8 +27,8 @@ final class LiveConnections {
 
     record View(String details, boolean offerIdentification) {}
     record AppIdentity(int uid, boolean uniqueUid) {}
-    enum ProcessState { RUNNING, NO_PROCESS, UNKNOWN }
-    record DisconnectApp(AppRouting.Entry app, ProcessState process, int oldConnections) {}
+    record DisconnectApp(AppRouting.Entry app, int oldConnections) {}
+    record Inspection(List<DisconnectApp> apps, boolean uncertain) {}
 
     private record AppOwners(Map<String, AppIdentity> apps, Map<Integer, String> uniqueUids) {
         AppOwners(Map<String, AppIdentity> apps) {
@@ -70,29 +70,31 @@ final class LiveConnections {
         return owners != null && owners.length == 1 && owners[0].equals(packageName);
     }
 
-    static List<DisconnectApp> inspectDisconnect(List<AppRouting.Entry> apps, Context context, boolean allowRoot, Instant cutoff) {
-        Map<String, AppIdentity> identities = resolveApps(apps.stream().map(AppRouting.Entry::packageName)
-            .collect(java.util.stream.Collectors.toList()), context, allowRoot);
-        Set<String> running = null;
+    static Inspection inspectDisconnect(List<AppRouting.Entry> apps, Context context, boolean allowRoot, Instant cutoff) {
         try {
-            running = runningApps(Module.runRoot("exec /system/bin/ps -A -o UID,NAME", Module.Command.API, null, 5), identities);
-        } catch (Exception unavailable) { /* An unavailable process list does not imply apps are stopped. */ }
-        Map<String, Set<String>> old = null;
-        try { old = olderConnectionIds(Controller.connections(), identities, cutoff); }
-        catch (Exception unavailable) { /* Connection and process status are independent. */ }
-        List<DisconnectApp> result = new ArrayList<>(apps.size());
-        for (AppRouting.Entry app : apps) {
-            String name = app.packageName();
-            boolean identified = identities.containsKey(name);
-            ProcessState state = running == null || !identified ? ProcessState.UNKNOWN
-                : running.contains(name) ? ProcessState.RUNNING : ProcessState.NO_PROCESS;
-            int count = old == null || !identified ? -1 : old.getOrDefault(name, Set.of()).size();
-            result.add(new DisconnectApp(app, state, count));
+            Map<String, AppIdentity> identities = resolveApps(apps.stream().map(AppRouting.Entry::packageName)
+                .collect(java.util.stream.Collectors.toList()), context, allowRoot);
+            return inspectDisconnect(apps, identities, Controller.connections(), cutoff);
+        } catch (Exception unavailable) {
+            return new Inspection(List.of(), true);
         }
-        return result;
     }
 
-    private static Map<String, AppIdentity> resolveApps(Collection<String> names, Context context, boolean allowRoot) {
+    static Inspection inspectDisconnect(List<AppRouting.Entry> apps, Map<String, AppIdentity> identities,
+                                        JSONObject snapshot, Instant cutoff) throws IOException {
+        OldConnections old = scan(snapshot, identities, cutoff);
+        List<DisconnectApp> result = new ArrayList<>();
+        boolean uncertain = old.uncertain();
+        for (AppRouting.Entry app : apps) {
+            String name = app.packageName();
+            if (!identities.containsKey(name)) uncertain = true;
+            Set<String> ids = old.ids().get(name);
+            if (ids != null) result.add(new DisconnectApp(app, ids.size()));
+        }
+        return new Inspection(result, uncertain);
+    }
+
+    static Map<String, AppIdentity> resolveApps(Collection<String> names, Context context, boolean allowRoot) {
         PackageManager packages = context.getPackageManager();
         Map<String, AppIdentity> result = new LinkedHashMap<>();
         Set<String> unresolved = new LinkedHashSet<>();
@@ -122,29 +124,6 @@ final class LiveConnections {
             } catch (Exception unavailable) { /* Keep the resolved package identities usable. */ }
         }
         return result;
-    }
-
-    static Set<String> runningApps(String output, Map<String, AppIdentity> apps) throws IOException {
-        AppOwners owners = new AppOwners(apps);
-        Set<String> running = new HashSet<>();
-        boolean header = false, readProcess = false;
-        for (String line : output.split("\\R")) {
-            String[] fields = line.trim().split("\\s+", 2);
-            if (fields.length != 2) continue;
-            if (!header) {
-                header = fields[0].equals("UID") && fields[1].equals("NAME");
-                continue;
-            }
-            int uid;
-            try { uid = Integer.parseInt(fields[0]); }
-            catch (NumberFormatException invalid) { continue; }
-            if (uid < 0) continue;
-            readProcess = true;
-            String owner = owners.match(uid, fields[1]);
-            if (owner != null) running.add(owner);
-        }
-        if (!readProcess) throw new IOException("无法读取 Android 进程状态。");
-        return running;
     }
 
     static int disconnectBefore(Collection<String> selected, Context context, boolean allowRoot, Instant cutoff) throws Exception {
@@ -198,27 +177,48 @@ final class LiveConnections {
 
     static Map<String, Set<String>> olderConnectionIds(JSONObject snapshot, Map<String, AppIdentity> apps, Instant cutoff)
             throws IOException {
+        return scan(snapshot, apps, cutoff).ids();
+    }
+
+    private record OldConnections(Map<String, Set<String>> ids, boolean uncertain) {}
+
+    private static OldConnections scan(JSONObject snapshot, Map<String, AppIdentity> apps, Instant cutoff) throws IOException {
         AppOwners owners = new AppOwners(apps);
+        Set<Integer> selectedUids = new HashSet<>();
+        for (AppIdentity app : apps.values()) selectedUids.add(app.uid());
+        boolean uncertain = false;
         Map<String, Set<String>> ids = new LinkedHashMap<>();
         JSONArray connections = connections(snapshot);
         for (int i = 0; connections != null && i < connections.length(); i++) {
             JSONObject connection = connections.optJSONObject(i);
-            if (connection == null) continue;
-            JSONObject metadata = connection.optJSONObject("metadata");
-            if (metadata == null) continue;
+            JSONObject metadata = connection == null ? null : connection.optJSONObject("metadata");
+            if (metadata == null) {
+                uncertain = true;
+                continue;
+            }
             long uid = ConnectionSnapshot.number(metadata, "uid");
-            if (uid <= 0 || uid > Integer.MAX_VALUE) continue;
+            if (uid <= 0 || uid > Integer.MAX_VALUE) {
+                uncertain = true;
+                continue;
+            }
+            if (!selectedUids.contains((int) uid)) continue;
             String owner = owners.match((int) uid, value(metadata, "process"));
-            if (owner == null) continue;
             String id = value(connection, "id");
-            if (!ConnectionSnapshot.validId(id)) continue;
             try {
-                if (Instant.parse(value(connection, "start")).isBefore(cutoff)) {
-                    ids.computeIfAbsent(owner, ignored -> new LinkedHashSet<>()).add(id);
+                Instant start = Instant.parse(value(connection, "start"));
+                // Meow truncates starts to seconds. A connection in the save second
+                // may have opened after the rule changed.
+                if (start.getNano() == 0 && start.getEpochSecond() == cutoff.getEpochSecond()) {
+                    uncertain = true;
+                    continue;
                 }
-            } catch (DateTimeParseException ignored) { }
+                if (start.isBefore(cutoff)) {
+                    if (owner == null || !ConnectionSnapshot.validId(id)) uncertain = true;
+                    else ids.computeIfAbsent(owner, ignored -> new LinkedHashSet<>()).add(id);
+                }
+            } catch (DateTimeParseException ignored) { uncertain = true; }
         }
-        return ids;
+        return new OldConnections(ids, uncertain);
     }
 
     private static JSONArray connections(JSONObject snapshot) throws IOException {

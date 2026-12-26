@@ -434,12 +434,26 @@ final class RoutingStore {
     }
 
     ApplyMethod saveAppRouting(SavedProfile expected, Map<String, AppRouting.Choice> edits, boolean recreateTun) throws Exception {
+        return saveAppRouting(expected, edits, recreateTun, false);
+    }
+
+    static final class RestartRequired extends IOException {
+        RestartRequired() { super("此次切换需要重连 TUN，当前连接将短暂中断。"); }
+    }
+
+    static void requireRestartApproval(boolean reconnect, boolean reload, boolean deferred, boolean allowRestart)
+            throws RestartRequired {
+        if (reconnect && !reload && !deferred && !allowRestart) throw new RestartRequired();
+    }
+
+    ApplyMethod saveAppRouting(SavedProfile expected, Map<String, AppRouting.Choice> edits, boolean recreateTun,
+                               boolean allowRestart) throws Exception {
         return RoutingMutations.run(context, () -> {
             RoutingMutations.recoverPending(context);
             JSONObject saved = readObject();
             SavedProfile latest = requireSameProfile(saved, expected);
             State changed = mergeAppEdits(expected, latest.state(), edits);
-            if (latest.active()) return apply(changed, recreateTun);
+            if (latest.active()) return apply(changed, recreateTun, allowRestart);
             render(changed, TunSettings.DEFAULT, Module.status());
             checkExperimentalAccess(changed);
             return saveInactive(saved, latest, changed);
@@ -826,10 +840,14 @@ final class RoutingStore {
     }
 
     ApplyMethod apply(State state, boolean recreateTun) throws Exception {
+        return apply(state, recreateTun, true);
+    }
+
+    private ApplyMethod apply(State state, boolean recreateTun, boolean allowRestart) throws Exception {
         return RoutingMutations.run(context, () -> {
             BackupStore.requireResolved(context);
             recoverPending();
-            return apply(null, state, recreateTun, null, null);
+            return apply(null, state, recreateTun, null, null, null, allowRestart);
         });
     }
 
@@ -915,7 +933,7 @@ final class RoutingStore {
 
     private ApplyMethod apply(byte[] generated, State state, boolean recreateTun, List<State> backupProfiles,
                               TunChange tunChange) throws Exception {
-        return apply(generated,state,recreateTun,backupProfiles,tunChange,null);
+        return apply(generated,state,recreateTun,backupProfiles,tunChange,null,true);
     }
 
     void updateAuxiliary(String address, byte[] source, int generation) throws Exception {
@@ -936,7 +954,7 @@ final class RoutingStore {
                 restoreSnapshot(encodeProfiles(current,encodeInactiveProfiles(current,inactive),tunSettings(readObject())));
                 return null;
             }
-            return apply(null,next,false,null,null,inactive);
+            return apply(null,next,false,null,null,inactive,true);
         });
     }
 
@@ -958,7 +976,7 @@ final class RoutingStore {
     }
 
     private ApplyMethod apply(byte[] generated, State state, boolean recreateTun, List<State> backupProfiles,
-                              TunChange tunChange, List<State> replacements) throws Exception {
+                              TunChange tunChange, List<State> replacements, boolean allowRestart) throws Exception {
         boolean restoringBackup = backupProfiles != null;
         Module.Status before = Module.status();
         if (restoringBackup && before.phase() != Module.Phase.STOPPED) throw new IOException("请先停止 TUN。");
@@ -1055,6 +1073,7 @@ final class RoutingStore {
             for (var group : remembered) if (!live.contains(group.name())) nextSelections.add(group);
         }
         boolean reload = canReload(before, saved, state, previous, recreateTun, oldTun);
+        requireRestartApproval(reconnect, reload, deferred, allowRestart);
         ProfileApplyJournal.Pending pending = state == null || restoringBackup ? null : new ProfileApplyJournal.Pending(
             ProfileApplyJournal.digest(previous), ProfileApplyJournal.digest(merged), ProfileApplyJournal.digest(snapshot()),
             nextRouting, java.util.UUID.randomUUID().toString().replace("-", ""));

@@ -76,7 +76,7 @@ public final class MainActivity extends ThemedActivity {
     private static final int REQUEST_WEBRTC_APP_LIST = 10;
     private static final int REQUEST_GAME_APP_LIST = 11;
     static final String NOTIFICATION_CONTROL = "notification_control";
-    private static final String ROOT_INVENTORY = "root_app_inventory";
+    static final String ROOT_INVENTORY = "root_app_inventory";
 
     private static final ExecutorService worker = RoutingStore.WORKER;
     private final ExecutorService networkWorker = Executors.newFixedThreadPool(NetworkCheck.values().length + 2);
@@ -108,9 +108,11 @@ public final class MainActivity extends ThemedActivity {
     private ConnectionHeroCard connectionHeroCard;
     private NetworkCheckCard networkCheckCard;
     private TextView messageText;
+    private LinearLayout messagePanel, messageActions;
     private final Runnable dismissMessage = () -> {
         messageText.setText("");
-        messageText.setVisibility(View.GONE);
+        messageActions.removeAllViews();
+        messagePanel.setVisibility(View.GONE);
     };
     private Button importButton;
     private Button localProfilesButton;
@@ -205,16 +207,19 @@ public final class MainActivity extends ThemedActivity {
     private Switch keepAliveSwitch;
     private TextView keepAliveSummary;
     private Button keepAliveLevelButton;
-    private Button keepAliveApplyButton;
+    private LinearLayout pendingSettingsCard;
+    private TextView pendingSettingsTitle;
+    private Button reconnectSettingsButton;
     private Switch webRtcSwitch;
     private TextView webRtcSummary;
-    private Button webRtcApplyButton;
     private Button webRtcRulesButton;
     private record AppFilterRules(Set<String> packages, List<AppRouting.Entry> installed, Map<String, String> gameHints) {
         boolean game() { return gameHints != null; }
     }
     private Button notificationButton;
-    private Button backgroundPermissionButton;
+    private LinearLayout notificationPermissions;
+    private TextView notificationPermissionSummary;
+    private Button notificationAccessButton;
     private Button overlayPermissionButton;
     private Button foregroundAppButton;
     private Button backupExportButton;
@@ -222,9 +227,9 @@ public final class MainActivity extends ThemedActivity {
     private LinearLayout aboutPage;
     private ImageView aboutLogo;
     private Button installButton;
-    private Button standaloneButton;
-    private Button moduleNotesButton;
-    private Button exportButton;
+    private Button moduleMoreButton;
+    private AlertDialog moduleTaskDialog;
+    private SplitActions.Action submittingAction;
     private TextView moduleSummary;
     private TextView profileSummary;
     private TextView setupHint;
@@ -426,6 +431,14 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout preferences = page(content, 2);
         preferences.setPadding(dp(18), dp(14), dp(18), dp(24));
         settingsNavigation = new SettingsNavigation(this, preferences, (ScrollView) pages[2], this::updateSettingsBack);
+        pendingSettingsCard = card(settingsNavigation.connectionNotice, 14);
+        pendingSettingsCard.setVisibility(View.GONE);
+        pendingSettingsTitle = label("", 15, TEXT, true);
+        add(pendingSettingsCard, pendingSettingsTitle, 0);
+        add(pendingSettingsCard, label("下次启动 TUN 时自动生效。立即重连会短暂中断网络，可能影响下载和通话。", 13, MUTED, false), 6);
+        reconnectSettingsButton = button("立即重连并应用", false);
+        reconnectSettingsButton.setOnClickListener(view -> applyPendingConnectionSettings());
+        add(pendingSettingsCard, reconnectSettingsButton, 10);
         LinearLayout moduleSettings = settingsNavigation.group("模块与更新");
         LinearLayout modulePage = settingsNavigation.page(moduleSettings, "module", "内核与模块", "查看版本、更新与安装",
             R.drawable.ic_module, MINT, ACCENT_SOFT);
@@ -555,28 +568,22 @@ public final class MainActivity extends ThemedActivity {
         bindGroupPicker(groupPicker);
         add(notificationControls, groupPicker, 10);
         add(notificationControls, label("默认只修改当前应用的分流出口，需允许使用情况访问。开启后可切换代理组内的节点，影响使用该组的所有应用。", 12, MUTED, false), 2);
-        LinearLayout notificationPosition = card(notificationPage, 14);
-        add(notificationPosition, label("通知显示位置", 16, TEXT, true), 0);
-        add(notificationPosition, label("默认以较高优先级静音常驻。亮屏时约每分钟刷新一次排序时间。切换模式或节点会及时显示，排列顺序由系统决定。", 13, MUTED, false), 8);
-        Button notificationSettings = button("系统通知设置", false);
-        notificationSettings.setOnClickListener(view -> openControlNotificationSettings());
-        add(notificationPosition, notificationSettings, 12);
-        add(notificationPosition, label("已手动调整的通知设置会保留。若手机提供置顶或重要显示选项，可在这里开启。", 12, MUTED, false), 8);
-        LinearLayout notificationPermissions = card(notificationPage, 14);
-        add(notificationPermissions, label("快捷控制与后台权限", 16, TEXT, true), 0);
-        backgroundPermissionButton = button("后台运行设置", false);
-        backgroundPermissionButton.setOnClickListener(view -> showBackgroundRunHelp());
-        add(notificationPermissions, backgroundPermissionButton, 12);
+        notificationPermissions = card(notificationPage, 14);
+        add(notificationPermissions, label("快捷控制权限", 16, TEXT, true), 0);
+        notificationPermissionSummary = label("", 13, MUTED, false);
+        add(notificationPermissions, notificationPermissionSummary, 8);
+        notificationAccessButton = button("允许系统通知", false);
+        notificationAccessButton.setOnClickListener(view -> openControlNotificationSettings());
+        add(notificationPermissions, notificationAccessButton, 8);
         overlayPermissionButton = button("允许悬浮窗", false);
-        overlayPermissionButton.setOnClickListener(view -> showOverlayPermissionHelp(true));
+        overlayPermissionButton.setOnClickListener(view -> openOverlaySettings());
         add(notificationPermissions, overlayPermissionButton, 8);
         foregroundAppButton = button("授权显示当前应用", false);
-        foregroundAppButton.setOnClickListener(view -> {
-            try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
-            catch (android.content.ActivityNotFoundException error) { showMessage("此设备没有使用情况访问的设置入口。"); }
-        });
+        foregroundAppButton.setOnClickListener(view -> openUsageAccessSettings());
         add(notificationPermissions, foregroundAppButton, 8);
-        add(notificationPermissions, label("悬浮窗用于切换模式与节点。使用情况访问用于识别当前应用、显示实际出口和修改应用分流。划掉后台后通知消失时，请检查自启动与省电策略。", 12, MUTED, false), 10);
+        Button notificationMore = button("更多设置", false);
+        notificationMore.setOnClickListener(view -> showNotificationOptions());
+        add(notificationPage, notificationMore, 14);
 
         LinearLayout webRtc = card(webRtcPage, 0);
         webRtcSwitch = new Switch(this);
@@ -595,9 +602,6 @@ public final class MainActivity extends ThemedActivity {
             } else openWebRtcRules();
         });
         add(webRtc, webRtcRulesButton, 10);
-        webRtcApplyButton = button("重连 TUN 并应用", false);
-        webRtcApplyButton.setOnClickListener(view -> applyWebRtc());
-        add(webRtc, webRtcApplyButton, 10);
         add(webRtc, label("有些直播应用会通过点对点分享，把你正在观看的直播片段上传给其他观众，消耗上行流量。若某个直播应用观看时上传明显，可将它加入规则，再开启限制。",
             13, MUTED, false), 14);
         add(webRtc, label("只限制规则里选中的应用。要保留微信视频通话、屏幕共享或联机体验，让对应应用保持未勾选。",
@@ -630,56 +634,36 @@ public final class MainActivity extends ThemedActivity {
         add(keepAlive, keepAliveLevelButton, 12);
         keepAliveSummary = label("", 12, MUTED, false);
         add(keepAlive, keepAliveSummary, 8);
-        keepAliveApplyButton = button("重连 TUN 使设置生效", false);
-        keepAliveApplyButton.setOnClickListener(view -> {
-            AlertDialog confirm = new AlertDialog.Builder(this).setTitle("重连以应用保活设置")
-                .setMessage("将短暂断开当前连接，并尝试恢复原来的节点选择。下载、通话等可能受到影响。")
-                .setNegativeButton("稍后", null).setPositiveButton("立即重连", (dialog, which) ->
-                    mutate("保活设置已应用。", true, TcpKeepAlive::reconnect)).show();
-            BottomSheetHelper.styleAlert(confirm);
-        });
-        add(keepAlive, keepAliveApplyButton, 10);
 
         LinearLayout moduleCard = card(modulePage, 0);
         add(moduleCard, label("内核与模块", 16, TEXT, true), 0);
         moduleSummary = label("", 13, MUTED, false);
         add(moduleCard, moduleSummary, 8);
-        moduleNotesButton = button("查看模块更新内容", false);
-        moduleNotesButton.setOnClickListener(view -> showModuleReleaseNotes());
-        add(moduleCard, moduleNotesButton, 12);
         installButton = button("安装内置模块", true);
-        installButton.setOnClickListener(view -> {
-            if (status == null) execute("", Module::status);
-            else if (status.split != null) showSplitActions();
-            else confirmInstall(status.appManaged);
-        });
         add(moduleCard, installButton, 14);
-        Button updateGuide = button("轻量模块怎么更新？", false);
-        updateGuide.setOnClickListener(view -> showModuleUpdateGuide());
-        add(moduleCard, updateGuide, 10);
-        standaloneButton = button("SKRoot 独立安装", false);
-        standaloneButton.setOnClickListener(view -> {
-            if (status != null && status.appManaged) confirmStandaloneRemoval();
-            else confirmInstall(true);
-        });
-        add(moduleCard, standaloneButton, 10);
-        exportButton = button("导出模块安装包", false);
-        exportButton.setOnClickListener(view -> exportModule());
-        add(moduleCard, exportButton, 10);
+        moduleMoreButton = button("更多操作", false);
+        moduleMoreButton.setOnClickListener(view -> showModuleActions());
+        add(moduleCard, moduleMoreButton, 10);
 
         aboutPage = page(content, 3);
         updateLauncherIcon();
 
         messageText = label("", 13, TEXT, false);
         messageText.setPadding(dp(16), dp(12), dp(16), dp(12));
-        messageText.setBackground(ui.outlined(SURFACE_ELEVATED, 14, AMBER, dp(1)));
-        messageText.setElevation(dp(4));
+        messagePanel = column();
+        messagePanel.setBackground(ui.outlined(SURFACE_ELEVATED, 14, AMBER, dp(1)));
+        messagePanel.setElevation(dp(4));
+        messagePanel.addView(messageText, -1, -2);
+        messageActions = new LinearLayout(this);
+        // Keep "view" in place if the background scan adds a disconnect action.
+        messageActions.setWeightSum(2);
+        messagePanel.addView(messageActions, -1, -2);
         messageText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        messageText.setVisibility(View.GONE);
+        messagePanel.setVisibility(View.GONE);
         messageText.setOnClickListener(view -> { main.removeCallbacks(dismissMessage); dismissMessage.run(); });
         FrameLayout.LayoutParams toastParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         toastParams.setMargins(dp(16), 0, dp(16), dp(12));
-        content.addView(messageText, toastParams);
+        content.addView(messagePanel, toastParams);
 
         addNavigation(root);
         try { bundledModule = BundledModule.info(this); }
@@ -984,6 +968,25 @@ public final class MainActivity extends ThemedActivity {
         }
         AlertDialog shown = dialog.show();
         BottomSheetHelper.styleAlert(shown);
+    }
+
+    private void openUsageAccessSettings() {
+        try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+        catch (android.content.ActivityNotFoundException error) { showMessage("此设备没有使用情况访问的设置入口。"); }
+    }
+
+    private void showNotificationOptions() {
+        String[] options = {"系统通知设置与置顶", "后台运行设置", "检查悬浮窗权限", "当前应用显示权限"};
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("通知栏控制")
+            .setItems(options, (view, which) -> {
+                switch (which) {
+                    case 0 -> openControlNotificationSettings();
+                    case 1 -> showBackgroundRunHelp();
+                    case 2 -> showOverlayPermissionHelp(true);
+                    case 3 -> openUsageAccessSettings();
+                }
+            }).setNegativeButton("关闭", null).show();
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private void showBackgroundRunHelp() {
@@ -1304,8 +1307,8 @@ public final class MainActivity extends ThemedActivity {
         }
         // A background status check must not change the controls' enabled state.
         polling = true;
-        String task = bundledModule.split() && status.split != null && status.split.lab()
-            && splitQueryFailures < 3 && (splitReceipt == null || splitReceipt.status().equals("running"))
+        String task = SplitActions.compatible(status, bundledModule)
+            && splitQueryFailures < SplitActions.QUERY_LIMIT && (splitReceipt == null || splitReceipt.status().equals("running"))
             ? appPreferences().getString(SplitActions.LAST, "") : "";
         boolean fastRefresh = !task.isEmpty() || SystemClock.elapsedRealtime() < fastStatusUntil;
         boolean overview = selectedPage == 0;
@@ -1318,7 +1321,10 @@ public final class MainActivity extends ThemedActivity {
                         main.post(() -> { if (!isDestroyed()) acceptSplitReceipt(result); });
                     } catch (Exception missing) {
                         main.post(() -> {
-                            if (task.equals(appPreferences().getString(SplitActions.LAST, ""))) splitQueryFailures++;
+                            if (!isDestroyed() && task.equals(appPreferences().getString(SplitActions.LAST, ""))) {
+                                splitQueryFailures++;
+                                if (visible && splitQueryFailures >= SplitActions.QUERY_LIMIT) render();
+                            }
                         });
                     }
                 }
@@ -1364,7 +1370,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private long statusPollDelay() {
-        if (SystemClock.elapsedRealtime() < fastStatusUntil || bundledModule.split() && splitQueryFailures < 3
+        if (SystemClock.elapsedRealtime() < fastStatusUntil || SplitActions.compatible(status, bundledModule) && splitQueryFailures < SplitActions.QUERY_LIMIT
                 && appPreferences().getBoolean("split.pending", false)) return 1000;
         return switch (status.phase()) {
             case STARTING, RETRYING, DEGRADED -> 4000;
@@ -1536,6 +1542,7 @@ public final class MainActivity extends ThemedActivity {
             autoUpdateSwitch.setChecked(appPreferences().getBoolean(SubscriptionUpdateJob.ENABLED, false));
         }
         render();
+        deliverUsageResult();
         if (busy || backgroundDialog != null || managementDialog != null && managementDialog.isShowing()) return;
         if (restoreRouting) {
             restoreRouting = false;
@@ -1548,19 +1555,12 @@ public final class MainActivity extends ThemedActivity {
             worker.execute(this::refreshSubscriptionCatalog);
             showMessage("订阅已保存。");
         }
-        if (showBackgroundError(background.usage) || showBackgroundError(background.backup) || showBackgroundError(background.updateDownload) || showBackgroundError(background.preview)
+        if (showBackgroundError(background.backup) || showBackgroundError(background.updateDownload) || showBackgroundError(background.preview)
             || showBackgroundError(background.subscriptionSave) || showBackgroundError(background.updateCheck)) {
             render();
             return;
         }
         if (background.updateDownload.outcome() != null) background.updateDownload.clearResult();
-        if (background.usage.outcome() != null) {
-            BackgroundWork.UsageResult result = background.usage.outcome().value();
-            AlertDialog shown = usageDialog(result.entry(), result.value(), () -> dismissBackgroundResult(background.usage));
-            backgroundDialog = shown;
-            worker.execute(this::refreshSubscriptionCatalog);
-            return;
-        }
         if (background.backup.outcome() != null) {
             showBackupResult(background.backup.outcome().value());
             return;
@@ -1627,22 +1627,16 @@ public final class MainActivity extends ThemedActivity {
         trackManagement(shown);
     }
 
-    private boolean canStageSplit(Module.Status s, boolean standalone) {
-        if (s == null || bundledModule.splitTest() && !s.migrationLab || s.split != null || s.hasPendingModule()) return false;
-        if (!s.installed()) return true;
-        if (!s.enabled || standalone != s.appManaged) return false;
-        if (standalone && s.revision == bundledModule.runtimeRevision() && !bundledModule.splitTest()) return !s.mixed;
-        return s.runtime.rustStandalone() && (s.revision == 40 || s.revision >= 42 && s.revision <= 44);
-    }
-
     private void confirmInstall(boolean standalone) {
         boolean splitPackage = bundledModule.split();
-        if (splitPackage && !canStageSplit(status, standalone)) {
+        if (splitPackage && !bundledModule.canStageSplit(status, standalone)) {
             showMessage("请检查安装类型和待生效状态。");
             return;
         }
         boolean replacePending = status != null && status.pendingUpdateAvailable(bundledModule.revision());
-        boolean update = replacePending || status != null && status.updateAvailable(bundledModule.revision());
+        int targetRevision = bundledModule.installRevision(standalone);
+        boolean update = replacePending || status != null && (status.updateAvailable(targetRevision)
+            || splitPackage && standalone && status.installed());
         String installExplanation = standalone
             ? "适用于已授权 su -c 的 SKRoot Lite、Pro 和 Skroot-Next。直接安装到 /data/adb/minclash/standalone，保留配置，无需重启。请先停止 TUN 并关闭热点共享代理。独立模式可在解锁后自启，不支持应用防泄漏和严格 DNS。卸载 App 前请先在此移除独立安装。"
             : splitPackage ? "校验并准备轻量模块，保留当前配置和代理会话。下次重启后接管。可在管理器中取消待生效更新。"
@@ -1656,8 +1650,8 @@ public final class MainActivity extends ThemedActivity {
                 showMessage("正在安装内置模块，请稍候…");
                 mutate(standalone ? "独立安装完成，可直接使用。" : "模块安装完成，重启手机后生效。", () -> {
                     Module.Status before = Module.status();
-                    if (splitPackage && (!canStageSplit(before, standalone) || before.appManaged && !standalone)) throw new IOException("安装状态已变化。");
-                    if (before.split != null || before.functionalRevision() > bundledModule.revision()) {
+                    if (splitPackage && (!bundledModule.canStageSplit(before, standalone) || before.appManaged && !standalone)) throw new IOException("安装状态已变化。");
+                    if (before.split != null || before.functionalRevision() > targetRevision) {
                         throw new IOException("检测到更新的模块，请刷新模块状态。");
                     }
                     boolean replacing = before.hasPendingModule();
@@ -1671,7 +1665,7 @@ public final class MainActivity extends ThemedActivity {
                     BundledModule.install(this, standalone);
                     Module.Status after = Module.status();
                     if (standalone) {
-                        if (!after.appManaged || after.functionalRevision() != (splitPackage ? bundledModule.runtimeRevision() : bundledModule.revision()))
+                        if (!after.appManaged || after.functionalRevision() != targetRevision)
                             throw new IOException("无法确认独立安装状态，请刷新后查看。");
                         NotificationRestoreReceiver.setStandaloneBoot(this, after.boot);
                     }
@@ -1782,7 +1776,7 @@ public final class MainActivity extends ThemedActivity {
                 List<SubscriptionMix.Part> parts = new ArrayList<>();
                 for (int j=0;j<options.checked().length;j++) if (options.checked()[j]) {
                     var part = options.available().get(j);
-                    if (part.source().length==0) throw new IOException("请点击「"+part.name()+"」选择「单独更新」，再参与混用。");
+                    if (part.source().length==0) throw new IOException("请点击「"+part.name()+"」选择「更多 → 单独更新，不切换」，再参与混用。");
                     parts.add(part);
                 }
                 new RoutingStore(this).apply(options.primary().withMix(parts));
@@ -1884,12 +1878,10 @@ public final class MainActivity extends ThemedActivity {
         boolean active = entry.address().equals(subscriptions.activeAddress());
         boolean failed = SubscriptionUpdateStatus.load(appPreferences(), entry.address()).failed();
         String use = active ? (failed ? "重试更新订阅" : "更新订阅") : "切换到此订阅";
-        String download = failed ? "重试下载并切换" : "下载最新配置并切换";
         List<String> actions = new ArrayList<>();
         if (canPreviewProfile()) {
             actions.add(use);
-            if (!active) actions.add(download);
-            actions.add(active ? "参与混用" : "单独更新");
+            actions.add(active ? "参与混用" : "更多");
         }
         actions.add("管理 YAML 规则");
         actions.add("私人节点");
@@ -1903,7 +1895,7 @@ public final class MainActivity extends ThemedActivity {
                 switch (action) {
                     case "管理 YAML 规则" -> openYamlRules(target);
                     case "参与混用" -> openMix();
-                    case "单独更新" -> refreshAuxiliary(entry);
+                    case "更多" -> showMoreSubscriptionActions(entry, failed);
                     case "私人节点" -> openPrivateNodes(entry, target);
                     case "应用分流" -> openAppRouting(target);
                     case "流量与有效期" -> showUsage(entry);
@@ -1915,11 +1907,23 @@ public final class MainActivity extends ThemedActivity {
                         BottomSheetHelper.styleAlert(confirm);
                         trackManagement(confirm);
                     }
-                    default -> activateSubscription(entry, !active && !action.equals(download));
+                    default -> activateSubscription(entry, !active);
                 }
             }).setNegativeButton("返回", (dialog, which) -> showSubscriptions()).show();
         trackManagement(actionsDialog);
         BottomSheetHelper.asBottomSheet(actionsDialog);
+    }
+
+    private void showMoreSubscriptionActions(SubscriptionCatalog.Entry entry, boolean failed) {
+        String[] choices = {failed ? "重试下载并切换" : "下载最新配置并切换", "单独更新，不切换"};
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(entry.name())
+            .setItems(choices, (view, index) -> {
+                if (!canPreviewProfile()) { showMessage("当前无法更新订阅，请稍后重试。"); return; }
+                if (index == 0) activateSubscription(entry, false);
+                else refreshAuxiliary(entry);
+            }).setNegativeButton("返回", (view, which) -> showSubscriptionActions(entry)).show();
+        trackManagement(dialog);
+        BottomSheetHelper.asBottomSheet(dialog);
     }
 
     private void openPrivateNodes(SubscriptionCatalog.Entry entry, ProfileRulesTarget target) {
@@ -2057,67 +2061,129 @@ public final class MainActivity extends ThemedActivity {
         });
     }
 
-    private void showUsage(SubscriptionCatalog.Entry entry) {
-        trackManagement(usageDialog(entry, SubscriptionUsage.load(appPreferences(), entry.address()), null));
-    }
+    private record UsageSheet(SubscriptionCatalog.Entry entry, AlertDialog dialog, SubscriptionCard card,
+                              TextView transfer, TextView notice) {}
+    private UsageSheet usageSheet;
+    private UsageSheet queuedUsage;
 
-    private AlertDialog usageDialog(SubscriptionCatalog.Entry entry, SubscriptionUsage usage, Runnable dismiss) {
-        LinearLayout form = ui.column(); form.setPadding(dp(20), dp(6), dp(20), dp(8));
-        SubscriptionCard card = new SubscriptionCard(this, null, null, null);
-        boolean current = subscriptions != null && entry.address().equals(subscriptions.activeAddress());
-        card.bind(entry, usage, appPreferences(), System.currentTimeMillis(), false, current);
+    private void showUsage(SubscriptionCatalog.Entry entry) {
+        LinearLayout form = ui.column();
+        form.setPadding(dp(20), dp(6), dp(20), dp(8));
+        SubscriptionCard card = new SubscriptionCard(this);
         ui.add(form, card, 0);
-        Button retry = null;
-        if (SubscriptionUpdateStatus.load(appPreferences(), entry.address()).failed() && canPreviewProfile()) {
-            retry = ui.button(current ? "重试更新订阅" : "重试下载并切换");
-            ui.add(form, retry, 10);
-        }
-        TextView transfer = ui.label("上传  " + SubscriptionUsage.bytes(usage.upload())
-            + "\n下载  " + SubscriptionUsage.bytes(usage.download()), 13, TEXT, false);
+        TextView transfer = ui.label("", 13, TEXT, false);
         ui.tnum(transfer);
         ui.add(form, transfer, 14);
-        ui.add(form, ui.label(usage.checkedAt() == 0 ? "点击刷新读取服务商用量，不会切换订阅或应用配置。"
-            : "服务商返回的最近一次快照，不是实时流量。缺失字段明确标注；总额 0 不推断是否不限量。", 11, MUTED, false), 10);
-        ScrollView scroll = new ScrollView(this); scroll.addView(form);
+        TextView notice = ui.label("", 12, MUTED, false);
+        ui.add(form, notice, 10);
+        Button retryUpdate = null;
+        if (subscriptions != null && entry.address().equals(subscriptions.activeAddress()) && canPreviewProfile()
+            && SubscriptionUpdateStatus.load(appPreferences(), entry.address()).failed()) {
+            retryUpdate = ui.button("重试更新订阅");
+            ui.add(form, retryUpdate, 10);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setCustomTitle(BottomSheetHelper.sheetHeader(this, "流量与有效期", entry.name()))
             .setView(scroll)
-            .setNegativeButton("关闭", (view, which) -> { if (dismiss != null) dismiss.run(); })
-            .setOnCancelListener(view -> { if (dismiss != null) dismiss.run(); })
-            .setNeutralButton("显示与提醒", (view, which) -> { if (dismiss != null) dismiss.run(); showSubscriptionSettings(); })
-            .setPositiveButton("刷新用量", (view, which) -> { if (dismiss != null) dismiss.run(); refreshUsage(entry); }).show();
+            .setNegativeButton("关闭", null)
+            .setNeutralButton("显示与提醒", (view, which) -> showSubscriptionSettings())
+            .setPositiveButton("刷新用量", null).show();
         BottomSheetHelper.asBottomSheet(dialog);
-        if (retry != null) retry.setOnClickListener(view -> {
-            if (dismiss != null) dismiss.run();
+        UsageSheet sheet = new UsageSheet(entry, dialog, card, transfer, notice);
+        usageSheet = sheet;
+        trackManagement(dialog, () -> {
+            if (usageSheet == sheet) usageSheet = null;
+            if (queuedUsage == sheet) queuedUsage = null;
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> refreshUsage(sheet));
+        if (retryUpdate != null) retryUpdate.setOnClickListener(view -> {
             dialog.dismiss();
             activateSubscription(entry, false);
         });
-        return dialog;
+        SubscriptionUsage usage = SubscriptionUsage.load(appPreferences(), entry.address());
+        if (usage.needsRefresh(System.currentTimeMillis())) refreshUsage(sheet);
+        else bindUsage(sheet, usage, entry.address().equals(background.usageAddress), null);
     }
 
-    private void refreshUsage(SubscriptionCatalog.Entry entry) {
-                if (background.usage.running() || background.usage.outcome() != null) { showMessage("正在读取另一份订阅用量，请稍后重试。"); return; }
-                Context context = getApplicationContext();
-                DownloadRequest request = new DownloadRequest();
-                boolean started = background.usage.start(BackgroundWork.DOWNLOADS, () -> {
-                    try (request) {
-                    SubscriptionUsage usage = Subscription.usage(entry.address(), request);
-                    return worker.submit(() -> {
-                        request.seal();
-                        SharedPreferences prefs = context.getSharedPreferences("MainActivity", MODE_PRIVATE);
-                        SubscriptionCatalog catalog = new SubscriptionCatalog(prefs, new RoutingStore(context));
-                        if (catalog.load().entries().stream().noneMatch(saved -> saved.address().equals(entry.address()))) {
-                            throw new IOException("此订阅已被移除，未保存用量。");
-                        }
-                        SubscriptionUsage latest = usage.saveLatest(prefs, entry.address());
-                        SubscriptionReminders.reconcile(context, catalog.load());
-                        return new BackgroundWork.UsageResult(entry, latest);
-                    }).get();
+    private void bindUsage(UsageSheet sheet, SubscriptionUsage usage, boolean loading, String error) {
+        boolean current = subscriptions != null && sheet.entry().address().equals(subscriptions.activeAddress());
+        long now = System.currentTimeMillis();
+        sheet.card().bind(sheet.entry(), usage, appPreferences(), now, current);
+        sheet.transfer().setText("上传  " + SubscriptionUsage.bytes(usage.upload())
+            + "\n下载  " + SubscriptionUsage.bytes(usage.download()));
+        boolean missing = !usage.hasMetadata();
+        sheet.notice().setTextColor(error != null || !loading && missing ? AMBER : MUTED);
+        sheet.notice().setText(loading ? "正在读取服务商用量，不会切换或应用配置。"
+            : error != null ? error : missing ? "服务商未提供用量和有效期，请稍后重试或联系服务商。"
+            : "用量来自服务商最近一次快照。总额为 0 时无法判断是否不限量。");
+        Button retry = sheet.dialog().getButton(AlertDialog.BUTTON_POSITIVE);
+        retry.setEnabled(!loading);
+        retry.setText(loading ? "读取中…" : error != null || missing ? "重试读取" : "刷新用量");
+    }
+
+    private void refreshUsage(UsageSheet sheet) {
+        SubscriptionCatalog.Entry entry = sheet.entry();
+        SubscriptionUsage cached = SubscriptionUsage.load(appPreferences(), entry.address());
+        bindUsage(sheet, cached, true, null);
+        // Reopening a sheet joins its retained request. A different sheet waits for the slot.
+        if (background.usageAddress != null) {
+            if (!entry.address().equals(background.usageAddress)) {
+                queuedUsage = sheet;
+                sheet.notice().setText("正在读取另一份订阅，完成后将自动读取本页用量。");
+            }
+            return;
+        }
+        Context context = getApplicationContext();
+        DownloadRequest request = new DownloadRequest();
+        background.usageAddress = entry.address();
+        boolean started = background.usage.start(BackgroundWork.DOWNLOADS, () -> {
+            try (request) {
+                SubscriptionUsage usage = Subscription.usage(entry.address(), request);
+                RoutingStore.WORKER.submit(() -> {
+                    request.seal();
+                    SharedPreferences prefs = context.getSharedPreferences("MainActivity", MODE_PRIVATE);
+                    SubscriptionCatalog.Snapshot catalog = new SubscriptionCatalog(prefs, new RoutingStore(context)).load();
+                    if (catalog.entries().stream().noneMatch(saved -> saved.address().equals(entry.address()))) {
+                        throw new IOException("此订阅已被移除，未保存用量。");
                     }
-                }, request::cancel);
-                if (!started) request.close();
-                showMessage("正在读取服务商用量，不会切换或应用配置…");
-                render();
+                    usage.save(prefs, entry.address());
+                    SubscriptionReminders.reconcile(context, catalog);
+                    return null;
+                }).get();
+                return null;
+            }
+        }, request::cancel);
+        if (!started) {
+            request.close();
+            background.usageAddress = null;
+            bindUsage(sheet, cached, false, "用量读取未能启动，请稍后重试。");
+        }
+    }
+
+    private void deliverUsageResult() {
+        if (background.usageAddress == null || background.usage.running()) return;
+        String address = background.usageAddress;
+        var result = background.usage.outcome();
+        background.usage.clearResult();
+        background.usageAddress = null;
+        UsageSheet sheet = usageSheet;
+        if (sheet == null || managementDialog != sheet.dialog() || !sheet.dialog().isShowing()) return;
+        if (queuedUsage == sheet) {
+            queuedUsage = null;
+            refreshUsage(sheet);
+            return;
+        }
+        if (!address.equals(sheet.entry().address())) return;
+        String error = null;
+        if (result == null) error = "用量读取已取消。";
+        else if (result.error() != null) {
+            Exception failure = result.error();
+            error = "用量读取失败：" + (failure instanceof IOException && failure.getMessage() != null
+                ? failure.getMessage() : SubscriptionUpdateStatus.downloadFailure(failure));
+        }
+        bindUsage(sheet, SubscriptionUsage.load(appPreferences(), address), false, error);
     }
 
     private void cancelSubscriptionRequest(RetainedTask<?> task) {
@@ -3106,21 +3172,25 @@ public final class MainActivity extends ThemedActivity {
         });
     }
 
-    private void applyWebRtc() {
-        mutate("WebRTC 设置已应用。", true, () -> {
+    private void applyPendingConnectionSettings() {
+        if (busy || status == null || status.pendingConnectionSettings().isEmpty()) return;
+        String expected = status.pendingConnectionSettings();
+        mutate("已应用待生效的连接设置。", true, () -> {
             Module.Status before = Module.status();
-            if (!before.webRtc.available() || !before.running()) {
-                throw new IOException("请等待 TUN 就绪，或在下次启动时应用设置。");
+            if (!expected.equals(before.pendingConnectionSettings())) {
+                throw new IOException("连接状态或待应用的设置已变化，请核对后再重连。");
             }
-            if (!before.webRtc.needsRestart(true)) return before;
             try {
                 RoutingStore.reconnect(before);
             } catch (Exception error) {
-                throw new IOException("WebRTC 设置已保存，但重连或恢复节点选择未完成，请检查 TUN 状态与代理组。", error);
+                throw new IOException("设置已保存，但重连或恢复节点选择未完成，请检查 TUN 状态与代理组。", error);
             }
             Module.Status after = Module.status();
-            if (!after.running() || !after.webRtc.available() || after.webRtc.needsRestart(true)) {
-                throw new IOException("WebRTC 设置已保存，等待 TUN 就绪后应用。");
+            if (!after.running() || !after.pendingConnectionSettings().isEmpty()
+                    || before.webRtc.needsRestart(true) && !after.webRtc.available()
+                    || before.keepAlive.needsRestart(true) && (!after.keepAlive.available()
+                        || after.keepAlive.support() == TcpKeepAlive.Support.UNSUPPORTED)) {
+                throw new IOException("设置已保存，未能确认全部生效，请检查 TUN 状态和设备支持情况。");
             }
             return after;
         });
@@ -3690,50 +3760,67 @@ public final class MainActivity extends ThemedActivity {
         filter.run();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(cleanup || active && bypass ? View.VISIBLE : View.GONE);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (busy || !draft.dirty()) return;
-            Map<String, AppRouting.Choice> edits = new TreeMap<>(pending);
-            boolean recreateTun = draft.reapply;
-            List<AppRouting.Entry> changed = applications.stream()
-                .filter(app -> edits.containsKey(app.packageName())).collect(java.util.stream.Collectors.toList());
-            showMessage("");
-            saveHint.setText(active ? "正在保存并应用，请稍候…" : "正在保存应用分流…");
-            saveHint.setTextColor(MUTED);
-            saveHint.setVisibility(View.VISIBLE);
-            for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
-                dialog.getButton(which).setEnabled(false);
-            permission.setEnabled(false);
-            titleView.setEnabled(false);
-            categoryButton.setEnabled(false);
-            manageCategories.setEnabled(false);
-            mutate("", active, () -> {
-                java.time.Instant cutoff = java.time.Instant.now();
-                var method = new RoutingStore(this).saveAppRouting(expected, edits, recreateTun);
-                return new AppRoutingSaved(method, active, changed, cutoff);
-            }, error -> {
-                // A successful commit must not become a failed save because a later list refresh failed.
-                if (error == null || error instanceof RoutingStore.SelectionRestoreFailure) {
-                    background.routingDraft = null;
-                    dialog.dismiss();
-                    routingSnapshot = null;
-                    if (error != null) BottomSheetHelper.styleAlert(trackDialog(
-                        new AlertDialog.Builder(this).setTitle("分流已保存，请检查节点")
-                            .setMessage(error.getMessage()).setPositiveButton("知道了", null).show()));
-                } else {
-                    saveHint.setText((error.getMessage() == null ? "保存失败，请重试。" : error.getMessage())
-                        + "\n你的修改已保留在此窗口，点击「重试保存」即可。");
-                    saveHint.setTextColor(AMBER);
-                    saveHint.announceForAccessibility(saveHint.getText());
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText("重试保存");
-                    for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
-                        dialog.getButton(which).setEnabled(true);
-                    permission.setEnabled(true);
-                    titleView.setEnabled(true);
-                    categoryButton.setEnabled(true);
-                    manageCategories.setEnabled(true);
-                }
-            });
-        });
+        class RoutingSave {
+            void submit(boolean allowRestart) {
+                if (busy || !draft.dirty()) return;
+                Map<String, AppRouting.Choice> edits = new TreeMap<>(pending);
+                boolean recreateTun = draft.reapply;
+                List<AppRouting.Entry> changed = applications.stream()
+                    .filter(app -> edits.containsKey(app.packageName()))
+                    .map(app -> app.withChoice(edits.get(app.packageName())))
+                    .collect(java.util.stream.Collectors.toList());
+                showMessage("");
+                saveHint.setText(active ? "正在保存并应用，请稍候…" : "正在保存应用分流…");
+                saveHint.setTextColor(MUTED);
+                saveHint.setVisibility(View.VISIBLE);
+                for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
+                    dialog.getButton(which).setEnabled(false);
+                permission.setEnabled(false);
+                titleView.setEnabled(false);
+                categoryButton.setEnabled(false);
+                manageCategories.setEnabled(false);
+                mutate("", active, () -> {
+                    java.time.Instant cutoff = java.time.Instant.now();
+                    var method = new RoutingStore(MainActivity.this).saveAppRouting(expected, edits, recreateTun, allowRestart);
+                    return new AppRoutingSaved(method, active, changed, cutoff);
+                }, error -> {
+                    // A successful commit must not become a failed save because a later list refresh failed.
+                    if (error == null || error instanceof RoutingStore.SelectionRestoreFailure) {
+                        background.routingDraft = null;
+                        dialog.dismiss();
+                        routingSnapshot = null;
+                        if (error != null) BottomSheetHelper.styleAlert(trackDialog(
+                            new AlertDialog.Builder(MainActivity.this).setTitle("分流已保存，请检查节点")
+                                .setMessage(error.getMessage()).setPositiveButton("知道了", null).show()));
+                    } else {
+                        boolean restart = error instanceof RoutingStore.RestartRequired;
+                        saveHint.setText(restart ? "尚未保存。此次修改需要重建 TUN。" : (error.getMessage() == null ? "保存失败，请重试。" : error.getMessage())
+                            + "\n你的修改已保留在此窗口，点击「重试保存」即可。");
+                        saveHint.setTextColor(AMBER);
+                        saveHint.announceForAccessibility(saveHint.getText());
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText(restart ? "保存并应用" : "重试保存");
+                        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
+                            dialog.getButton(which).setEnabled(true);
+                        permission.setEnabled(true);
+                        titleView.setEnabled(true);
+                        categoryButton.setEnabled(true);
+                        manageCategories.setEnabled(true);
+                        if (restart && dialog.isShowing()) {
+                            AlertDialog confirm = new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("保存并重建 TUN？")
+                                .setMessage("此次修改无法热更新，所有应用的连接将短暂中断。取消后会保留当前修改。")
+                                .setNegativeButton("取消", null)
+                                .setPositiveButton("保存并重建", (d, which) -> {
+                                    if (dialog.isShowing() && edits.equals(pending) && recreateTun == draft.reapply) submit(true);
+                                }).show();
+                            BottomSheetHelper.styleAlert(trackDialog(confirm));
+                        }
+                    }
+                });
+            }
+        }
+        RoutingSave save = new RoutingSave();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> save.submit(false));
         Runnable closeList = () -> {
             background.routingDraft = null;
             dialog.dismiss();
@@ -4415,21 +4502,67 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showAppRoutingSaved(AppRoutingSaved saved) {
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("应用分流已保存")
-            .setMessage(saved.active() ? routingFeedback(saved.method()) : "切换到此配置时生效。").setNegativeButton("关闭", null);
-        if (!saved.apps().isEmpty() && saved.method() != RoutingStore.ApplyMethod.SAVED) {
-            dialog.setPositiveButton("查看当前连接", (view, which) ->
-                pickRoutingApp("选择要查看的应用", saved.apps(), this::showAppConnections));
+        if (!saved.active() || saved.method() == RoutingStore.ApplyMethod.SAVED) {
+            showMessage(saved.active() ? "应用分流" + routingFeedback(saved.method()) : "应用分流已保存，切换到此配置时生效。");
+            return;
         }
-        if (saved.method() == RoutingStore.ApplyMethod.RELOADED) {
-            List<AppRouting.Entry> installed = saved.apps().stream().filter(AppRouting.Entry::installed)
-                .collect(java.util.stream.Collectors.toList());
-            if (!installed.isEmpty()) dialog.setNeutralButton("断开旧连接", (view, which) ->
-                execute("", () -> new DisconnectApps(LiveConnections.inspectDisconnect(installed, this,
-                    appPreferences().getBoolean(ROOT_INVENTORY, false), saved.cutoff()), saved.cutoff())));
+        List<AppRouting.Entry> installed = saved.apps().stream().filter(AppRouting.Entry::installed)
+            .collect(java.util.stream.Collectors.toList());
+        if (installed.isEmpty()) {
+            showMessage("应用分流" + routingFeedback(saved.method()));
+            return;
         }
-        AlertDialog shown = dialog.show();
-        BottomSheetHelper.styleAlert(shown);
+        String savedText = switch (saved.method()) {
+            case RELOADED -> "应用分流已热更新。";
+            case RESTARTED -> "应用分流已保存并重建 TUN。";
+            default -> "应用分流已保存。";
+        };
+        showMessage(savedText + "正在核对模式和分流策略…");
+        main.removeCallbacks(dismissMessage);
+        Button inspect = messageAction("查看当前连接", () ->
+            pickRoutingApp("选择要查看的应用", installed, this::showAppConnections));
+        boolean allowRoot = appPreferences().getBoolean(ROOT_INVENTORY, false);
+        networkWorker.execute(() -> {
+            Context context = getApplicationContext();
+            var effect = AppRouting.Effect.read(context, installed, allowRoot);
+            boolean checkOld = saved.method() == RoutingStore.ApplyMethod.RELOADED
+                && effect.mode() == Controller.Mode.RULE && !effect.ordinary().isEmpty();
+            var inspection = checkOld
+                ? LiveConnections.inspectDisconnect(effect.ordinary(), context, allowRoot, saved.cutoff()) : null;
+            main.post(() -> {
+                if (isDestroyed() || inspect.getParent() != messageActions) return;
+                scheduleMessageDismiss();
+                if (!resumed || busy) {
+                    messageText.setText(savedText);
+                    return;
+                }
+                String text = savedText + effect.feedback();
+                if (inspection != null && !inspection.apps().isEmpty()) {
+                    var apps = inspection.apps();
+                    boolean single = apps.size() == 1;
+                    String target = single ? apps.get(0).app().label() + " 有 " + apps.get(0).oldConnections() + " 条旧连接"
+                        : apps.size() + " 个应用有旧连接";
+                    text += "\n" + target + "，断开后应用可能自动重连。";
+                    messageAction(single ? "断开旧连接" : "选择要断开的应用", () ->
+                        showDisconnectApps(new DisconnectApps(apps, saved.cutoff())));
+                } else if (inspection != null) {
+                    text += inspection.uncertain() ? "暂时无法确认旧连接。" : "没有旧连接。";
+                }
+                messageText.setText(text);
+            });
+        });
+    }
+
+    private Button messageAction(String title, Runnable action) {
+        Button button = ui.ghostButton(title);
+        button.setTextColor(MINT);
+        button.setOnClickListener(view -> {
+            if (busy || !resumed || view.getParent() != messageActions) return;
+            showMessage("");
+            action.run();
+        });
+        messageActions.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        return button;
     }
 
     private void pickRoutingApp(String title, List<AppRouting.Entry> apps, java.util.function.Consumer<AppRouting.Entry> action) {
@@ -4446,6 +4579,11 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showDisconnectApps(DisconnectApps screen) {
+        if (screen.apps().size() == 1) {
+            String name = screen.apps().get(0).app().packageName();
+            disconnectOldConnections(Collections.singletonList(name), screen.cutoff(), null);
+            return;
+        }
         LinearLayout heading = column();
         heading.setPadding(dp(20), 0, dp(20), dp(8));
         heading.addView(BottomSheetHelper.grabber(this), new LinearLayout.LayoutParams(-1, -2));
@@ -4453,15 +4591,8 @@ public final class MainActivity extends ThemedActivity {
         TextView notice = label("勾选要处理的应用。规则模式下，只断开保存前建立且能确认归属的连接。应用可能会自动重连。",
             12, MUTED, false);
         add(heading, notice, 8);
-        String[] rows = screen.apps().stream().map(row -> {
-            String process = switch (row.process()) {
-                case RUNNING -> "检测到进程";
-                case NO_PROCESS -> "未检测到进程";
-                case UNKNOWN -> "进程状态未知";
-            };
-            String connections = row.oldConnections() < 0 ? "旧连接未知" : row.oldConnections() + " 条旧连接";
-            return row.app().label() + "\n" + process + " · " + connections;
-        }).toArray(String[]::new);
+        String[] rows = screen.apps().stream().map(row -> row.app().label() + " · " + row.oldConnections()
+            + " 条旧连接\n" + row.app().packageName()).toArray(String[]::new);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setCustomTitle(heading)
             .setMultiChoiceItems(rows, null, null).setNeutralButton("全选", null)
@@ -4500,11 +4631,7 @@ public final class MainActivity extends ThemedActivity {
             selectAll.setEnabled(false);
             action.setEnabled(false);
             cancel.setEnabled(false);
-            mutate("", false, () -> {
-                int count = LiveConnections.disconnectBefore(targets, this, appPreferences().getBoolean(ROOT_INVENTORY, false), screen.cutoff());
-                ProxyNotificationService.connectionChanged(this);
-                return new AppConnectionsClosed(count);
-            }, error -> {
+            disconnectOldConnections(targets, screen.cutoff(), error -> {
                 if (error == null) {
                     dialog.dismiss();
                     return;
@@ -4517,6 +4644,18 @@ public final class MainActivity extends ThemedActivity {
                 cancel.setEnabled(true);
             });
         });
+    }
+
+    private void disconnectOldConnections(List<String> targets, java.time.Instant cutoff,
+                                          java.util.function.Consumer<Exception> completion) {
+        mutate("", false, () -> {
+            try {
+                return new AppConnectionsClosed(LiveConnections.disconnectBefore(targets, this,
+                    appPreferences().getBoolean(ROOT_INVENTORY, false), cutoff));
+            } finally {
+                ProxyNotificationService.connectionChanged(this);
+            }
+        }, completion);
     }
 
     private void showAppConnections(AppRouting.Entry app) {
@@ -4660,9 +4799,9 @@ public final class MainActivity extends ThemedActivity {
     private void showModuleUpdateGuide() {
         String guide = "只更新 App？覆盖安装新版 APK 即可，原模块会保留，无需重启手机。"
             + "\n\n已装轻量模块，想更新内核？"
-            + "\n1. 安装新版 APK，回到本页，点「管理运行组件」→「" + SplitActions.Action.UPDATE.title + "」，再点「确认」。"
+            + "\n1. 安装新版 APK，回到本页。若有更新，点「" + SplitActions.Action.UPDATE.title + "」，再点「确认」。"
             + "\n2. 准备完成后，当前连接不受影响。下次启动 TUN 时会验证新组件，无需重启手机。"
-            + "\n3. 想马上生效，可再点「管理运行组件」。如果有「" + SplitActions.Action.APPLY.title
+            + "\n3. 本页自动显示进度，可在「更多操作」查看任务详情。若有「" + SplitActions.Action.APPLY.title
             + "」，点它并确认，网络会短暂中断。"
             + "\n4. TUN 启动后，回到本页查看「运行组件」一行，核对运行中的修订号。"
             + "\n\n首次安装或从旧模块迁移？"
@@ -4672,27 +4811,83 @@ public final class MainActivity extends ThemedActivity {
             .setMessage(guide).setPositiveButton("知道了", null).show()));
     }
 
-    private void showSplitActions() {
-        var actions = SplitActions.options(status, bundledModule, appPreferences().contains(SplitActions.LAST));
-        if (appPreferences().getBoolean("split.pending", false)) actions.removeIf(a -> a != SplitActions.Action.QUERY);
-        if (actions.isEmpty()) return;
+    private SplitActions.Controls moduleControls() {
+        return SplitActions.controls(status, bundledModule, appPreferences().contains(SplitActions.LAST),
+            appPreferences().getBoolean("split.pending", false) || splitReceipt != null && splitReceipt.status().equals("running"),
+            splitQueryFailures);
+    }
+
+    private String taskSummary() {
+        if (submittingAction != null) return submittingAction == SplitActions.Action.QUERY
+            ? "正在查询任务进度…" : "正在提交任务 · " + submittingAction.title;
+        if (splitQueryFailures >= SplitActions.QUERY_LIMIT) return "无法确认任务进度，请重试查询。";
+        return splitReceipt == null ? "正在查询上次任务…" : splitReceipt.summary();
+    }
+
+    private String taskDetails() {
+        String id = appPreferences().getString(SplitActions.LAST, "");
+        return taskSummary() + "\n\n任务编号 " + id
+            + (splitReceipt == null ? "" : "\n执行编号 " + splitReceipt.attempt()
+                + "\n任务状态 " + splitReceipt.status() + " · " + splitReceipt.step()
+                + ("none".equals(splitReceipt.error()) ? "" : "\n错误 " + splitReceipt.error()))
+            + (status == null || status.split == null ? "" : "\n\n" + status.split.details(status.version));
+    }
+
+    private void showTaskDetails() {
+        moduleTaskDialog = new AlertDialog.Builder(this).setTitle("运行组件任务详情")
+            .setMessage(taskDetails()).setPositiveButton("关闭", null).show();
+        BottomSheetHelper.styleAlert(moduleTaskDialog);
+        trackManagement(moduleTaskDialog, () -> moduleTaskDialog = null);
+    }
+
+    private void showModuleActions() {
+        Map<String, Runnable> menu = new java.util.LinkedHashMap<>();
+        var controls = moduleControls();
+        if (controls.hasTask()) menu.put("任务详情", this::showTaskDetails);
+        for (var action : controls.more()) menu.put(action.title, () -> runSplitAction(action));
+        if (bundledModule.valid()) menu.put("查看模块更新内容", this::showModuleReleaseNotes);
+        menu.put("轻量模块怎么更新？", this::showModuleUpdateGuide);
+        if (status != null && !status.hasPendingModule() && status.split == null) {
+            if (status.appManaged) menu.put("移除 SKRoot 独立安装", this::confirmStandaloneRemoval);
+            if (!status.installed() && bundledModule.valid()
+                    && (!bundledModule.split() || bundledModule.canStageSplit(status, true)))
+                menu.put("SKRoot 独立安装", () -> confirmInstall(true));
+            if (status.installed() && bundledModule.valid() && !bundledModule.split()
+                    && status.functionalRevision() <= bundledModule.installRevision(status.appManaged)
+                    && !bundledModule.offersUpdate(status)) {
+                boolean standalone = status.appManaged;
+                menu.put("重新安装模块", () -> confirmInstall(standalone));
+            }
+        }
+        if (bundledModule.valid()) menu.put("导出模块安装包", this::exportModule);
+        String[] labels = menu.keySet().toArray(new String[0]);
+        BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle("更多操作")
+            .setItems(labels, (dialog, index) -> menu.get(labels[index]).run())
+            .setNegativeButton("关闭", null).show()));
+    }
+
+    private void runSplitAction(SplitActions.Action action) {
+        var controls = moduleControls();
+        if (busy || action != controls.primary() && !controls.more().contains(action)) {
+            showMessage("运行状态已变化，请重新选择。");
+            return;
+        }
         SplitStatus snapshot = status.split;
-        String[] labels = new String[actions.size()];
-        for (int i = 0; i < labels.length; i++) labels[i] = actions.get(i).title;
-        BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle("运行组件管理")
-            .setItems(labels, (dialog, index) -> {
-                var action = actions.get(index);
-                Runnable submit = () -> {
-                    splitQueryFailures = 0;
-                    splitReceipt = null;
-                    execute("", true, () -> SplitActions.run(getApplicationContext(),
-                        appPreferences(), action, snapshot, bundledModule));
-                };
-                if (action == SplitActions.Action.QUERY) submit.run();
-                else BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle(action.title)
-                    .setMessage(action.detail + "\n\n" + snapshot.summary())
-                    .setNegativeButton("取消", null).setPositiveButton("确认", (d, w) -> submit.run()).show()));
-            }).setNegativeButton("关闭", null).show()));
+        Runnable submit = () -> {
+            if (busy) return;
+            splitQueryFailures = 0;
+            splitReceipt = null;
+            submittingAction = action;
+            execute("", true, () -> SplitActions.run(getApplicationContext(),
+                appPreferences(), action, snapshot, bundledModule), error -> {
+                    submittingAction = null;
+                    if (error != null) showMessage(error.getMessage() == null ? "任务提交失败，请检查模块状态。" : error.getMessage());
+                });
+        };
+        if (action == SplitActions.Action.QUERY) submit.run();
+        else BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle(action.title)
+            .setMessage(action.detail + "\n\n" + snapshot.summary())
+            .setNegativeButton("取消", null).setPositiveButton("确认", (d, w) -> submit.run()).show()));
     }
 
     private interface Operation { Object run() throws Exception; }
@@ -4780,7 +4975,6 @@ public final class MainActivity extends ThemedActivity {
                         if (result instanceof DnsSettingsScreen screen) showDnsSettings(screen);
                         if (result instanceof TunSettingsScreen screen) showTunSettings(screen);
                         if (result instanceof AppRoutingSaved saved) showAppRoutingSaved(saved);
-                        if (result instanceof DisconnectApps apps) showDisconnectApps(apps);
                         if (result instanceof AppConnectionsClosed closed)
                             showMessage(closed.count() == 0 ? "没有可确认的旧连接。" : "已处理 " + closed.count() + " 条旧连接。");
                         if (result instanceof PersonalRulesSaved saved) {
@@ -4860,7 +5054,7 @@ public final class MainActivity extends ThemedActivity {
             ProxyNotificationService.sync(this, cachedNotificationEnabled && enabled && isActive());
             NotificationRecovery.sync(this, status, cachedNotificationEnabled);
         }
-        messageText.setVisibility(messageText.length() == 0 ? View.GONE : View.VISIBLE);
+        messagePanel.setVisibility(messageText.length() == 0 ? View.GONE : View.VISIBLE);
         warmAppRouting();
     }
 
@@ -4876,12 +5070,12 @@ public final class MainActivity extends ThemedActivity {
         boolean pending = status != null && status.hasPendingModule();
         boolean pendingUpdate = pending && !bundledModule.split() && bundledModule.valid() && status.pendingUpdateAvailable(bundledModule.revision());
         boolean moduleUpdate = pending ? pendingUpdate
-            : installed && bundledModule.valid() && (!bundledModule.split() || !bundledModule.splitTest() && canStageSplit(status,status.appManaged)) && status.updateAvailable(bundledModule.revision());
+            : bundledModule.offersUpdate(status);
         renderConnection(installed, pending, enabled);
         String setup = installed && status.split != null && status.split.repair() ? status.split.summary()
             : pendingUpdate ? "可在重启前更新待生效模块至 " + bundledModule.version()
             : pending ? "模块 " + status.pendingVersion + " 已暂存，重启手机后生效"
-            : moduleUpdate ? "模块有功能更新 · " + bundledModule.version() + " · 查看模块" : "";
+            : moduleUpdate ? "模块有功能更新 · " + (bundledModule.split() && status.appManaged ? bundledModule.runtimeVersion() : bundledModule.version()) + " · 查看模块" : "";
         setupHint.setText(setup);
         setupHint.setVisibility(setup.isEmpty() ? View.GONE : View.VISIBLE);
         SubscriptionCatalog.Entry active = subscriptions == null ? null : subscriptions.active();
@@ -4956,7 +5150,7 @@ public final class MainActivity extends ThemedActivity {
         boolean pending = status != null && status.hasPendingModule();
         boolean pendingUpdate = pending && !bundledModule.split() && bundledModule.valid() && status.pendingUpdateAvailable(bundledModule.revision());
         boolean moduleUpdate = pending ? pendingUpdate
-            : installed && bundledModule.valid() && (!bundledModule.split() || !bundledModule.splitTest() && canStageSplit(status,status.appManaged)) && status.updateAvailable(bundledModule.revision());
+            : bundledModule.offersUpdate(status);
         boolean experimental = ExperimentalFeatures.enabled(this);
         boolean bypass = installed && status.supportsBypass();
         boolean protection = installed && status.supportsProtection();
@@ -4994,47 +5188,78 @@ public final class MainActivity extends ThemedActivity {
         settingsNavigation.visible("dns-settings", installed && status.profile);
         settingsNavigation.enabled("proxy-dns", canPreviewProfile());
         settingsNavigation.enabled("dns-settings", canPreviewProfile());
-        boolean newerInstalled = installed && status.functionalRevision() > bundledModule.revision();
         boolean standalone = installed && status.appManaged;
-        moduleSummary.setText((standalone ? "SKRoot 独立模式 · 内置模块 " : "内置模块 ") + (bundledModule.valid() ? bundledModule.label() : "信息不可用")
-            + (status == null ? "\n请授权 Root 并检测当前模块状态。"
-            : pending ? "\n待生效模块 " + status.pendingVersion
-                + (pendingUpdate ? "。可先更新至 " + bundledModule.version() + "，再重启手机。" : "，重启手机后生效。")
-            : installed ? "\n当前模块 " + (status.version.isEmpty() ? "版本未知" : status.version)
-                + (moduleUpdate ? "\n" + bundledModule.revisionChange(status.functionalRevision()) + "，可按需安装。"
-                    : "\n现有模块可继续使用，无需重装。")
-            : "\n无需另外下载，授权 Root 后即可安装。"));
-        installButton.setText(status == null ? "检测模块状态" : pendingUpdate ? "更新待生效模块"
-            : pending ? "等待重启" : newerInstalled ? "已安装更高修订版" : moduleUpdate ? "更新模块"
-            : installed ? "重新安装模块" : "安装内置模块");
-        installButton.setEnabled(!busy && !newerInstalled && (!pending || pendingUpdate) && bundledModule.valid());
-        if (installButton.isActivated() != (!installed || moduleUpdate)) styleButton(installButton, !installed || moduleUpdate);
-        if (installed && status.split != null) {
-            moduleSummary.setText(status.split.details(status.version)
-                + (pending ? "\n待生效模块 " + status.pendingVersion + " · 等待重启" : ""));
-            boolean actions = !SplitActions.options(status, bundledModule, appPreferences().contains(SplitActions.LAST)).isEmpty();
-            if (actions && splitQueryFailures >= 3) moduleSummary.append("\n暂时无法核实上次任务，请手动查询。");
-            else if (actions && splitReceipt != null) moduleSummary.append("\n" + splitReceipt.summary());
-            installButton.setText(actions ? appPreferences().getBoolean("split.pending", false)
-                ? "查询任务进度" : "管理运行组件" : "轻量模块 · 仅查看状态");
-            installButton.setEnabled(actions && !busy);
-        } else if (bundledModule.split() && status != null) {
-            moduleSummary.setText("隔离测试包 · 不可刷入手机" + (installed ? "\n当前模块 " + status.version : "")
-                + (pending ? "\n待生效模块 " + status.pendingVersion : ""));
-            boolean stage = canStageSplit(status, standalone);
-            if (!bundledModule.splitTest() || status.migrationLab) moduleSummary.setText(pending
-                ? "已暂存，等待重启。取消更新请使用原 Root 管理器。"
+        boolean newerInstalled = installed && status.functionalRevision() > bundledModule.installRevision(standalone);
+        String primary = null;
+        Runnable action = () -> confirmInstall(standalone);
+        String moduleHint;
+        if (status == null) {
+            moduleHint = "请授权 Root 并检测当前模块状态。";
+            moduleSummary.setText(moduleHint);
+            primary = "检测模块状态";
+            action = () -> execute("", Module::status);
+        } else if (status.split != null) {
+            var controls = moduleControls();
+            var selected = controls.primary();
+            moduleHint = status.split.summary();
+            moduleSummary.setText(status.split.details(status.version));
+            if (pending) {
+                moduleHint = "已提交安装 · 等待重启";
+                moduleSummary.append("\n待生效模块 " + status.pendingVersion + " · 等待重启");
+            } else if (selected == SplitActions.Action.UPDATE) {
+                moduleHint = "运行组件有更新 · " + bundledModule.runtimeVersion();
+                moduleSummary.append("\n" + moduleHint + " · 无需重启手机");
+            } else if (selected == SplitActions.Action.RETRY) {
+                moduleHint = "上次验证失败 · 可重试";
+            } else if (!status.enabled && !status.split.repair()) {
+                moduleHint = "请在 Root 管理器中启用模块";
+                moduleSummary.append("\n" + moduleHint);
+            }
+            if (submittingAction != null || controls.hasTask() && (splitQueryFailures >= SplitActions.QUERY_LIMIT
+                    || splitReceipt == null || !splitReceipt.status().equals("done"))) {
+                moduleSummary.append("\n" + taskSummary());
+                if (submittingAction != null || appPreferences().getBoolean("split.pending", false))
+                    moduleHint = taskSummary();
+            }
+            if (moduleTaskDialog != null) moduleTaskDialog.setMessage(taskDetails());
+            if (selected != null && submittingAction == null) {
+                primary = selected.title;
+                action = () -> runSplitAction(selected);
+            }
+        } else if (bundledModule.split()) {
+            boolean stage = bundledModule.canStageSplit(status, standalone);
+            moduleHint = bundledModule.splitTest() && !status.migrationLab ? "隔离测试包 · 不可刷入手机"
+                : pending ? "已暂存 " + status.pendingVersion + "，等待重启。取消更新请使用原 Root 管理器。"
+                : standalone && newerInstalled ? "已安装更高修订版的独立运行组件"
                 : standalone && status.mixed && status.functionalRevision() == bundledModule.runtimeRevision() ? "独立运行组件已是当前版本"
-                : stage ? (bundledModule.splitTest() ? "隔离测试 · " : "正式版 · ") + (standalone ? "独立运行组件" : "轻量模块")
-                : "当前安装不支持迁移，保留原模块。");
-            installButton.setText(stage ? (standalone ? "更新独立运行组件" : installed ? "准备迁移" : "准备安装") : "暂不可安装");
-            installButton.setEnabled(!busy && stage);
+                : !stage ? "当前安装不支持迁移，保留原模块。"
+                : standalone ? "独立运行组件有更新 · " + bundledModule.runtimeVersion()
+                : installed ? "可迁移至轻量模块" : "首次使用请安装内置模块";
+            moduleSummary.setText((standalone ? "SKRoot 独立模式 · " : "内置模块 ")
+                + (standalone ? bundledModule.runtimeVersion() : bundledModule.version())
+                + (installed ? "\n当前模块 " + status.version : "") + "\n" + moduleHint);
+            if (stage) primary = standalone ? "更新独立运行组件" : installed ? "准备迁移" : "准备安装";
+        } else {
+            moduleHint = pendingUpdate ? "待生效模块可更新"
+                : pending ? "已提交安装 · 等待重启" : moduleUpdate ? "有功能更新 · 可按需安装"
+                : installed ? "当前 " + status.version + " · 可继续使用" : "首次使用请安装内置模块";
+            moduleSummary.setText((standalone ? "SKRoot 独立模式 · 内置模块 " : "内置模块 ") + (bundledModule.valid() ? bundledModule.label() : "信息不可用")
+                + (pending ? "\n待生效模块 " + status.pendingVersion
+                    + (pendingUpdate ? "。可先更新至 " + bundledModule.version() + "，再重启手机。" : "，重启手机后生效。")
+                : installed ? "\n当前模块 " + (status.version.isEmpty() ? "版本未知" : status.version)
+                    + (moduleUpdate ? "\n" + bundledModule.revisionChange(status.functionalRevision()) + "，可按需安装。"
+                        : "\n现有模块可继续使用，无需重装。")
+                : "\n无需另外下载，授权 Root 后即可安装。"));
+            if (bundledModule.valid() && !newerInstalled && (!pending || pendingUpdate))
+                primary = pendingUpdate ? "更新待生效模块" : moduleUpdate ? "更新模块" : installed ? null : "安装内置模块";
         }
-        standaloneButton.setVisibility(status != null && !pending && (!installed || standalone) ? View.VISIBLE : View.GONE);
-        standaloneButton.setText(standalone ? "移除 SKRoot 独立安装" : "SKRoot 独立安装");
-        standaloneButton.setEnabled(!busy && (standalone || (!bundledModule.split() || canStageSplit(status, true)) && bundledModule.valid()));
-        moduleNotesButton.setEnabled(bundledModule.valid());
-        exportButton.setEnabled(!busy && bundledModule.valid());
+        installButton.setVisibility(primary == null ? View.GONE : View.VISIBLE);
+        installButton.setEnabled(!busy && primary != null);
+        installButton.setText(primary);
+        Runnable selectedAction = action;
+        installButton.setOnClickListener(view -> selectedAction.run());
+        moduleMoreButton.setEnabled(!busy);
+        settingsNavigation.summary("module", moduleHint);
         renderBackupButtons();
         updatingSwitch = true;
         bootSwitch.setText(standalone ? "开机解锁后自动启动" : "开机自动启动");
@@ -5056,8 +5281,10 @@ public final class MainActivity extends ThemedActivity {
         keepAliveLevelButton.setText("保活强度：" + selectedKeepAliveLevel().label);
         keepAliveLevelButton.setEnabled(!busy && keepAliveAvailable);
         keepAliveSummary.setText(installed ? status.keepAlive.summary(running) : "安装支持此功能的模块并重启后可用，默认关闭。");
-        keepAliveApplyButton.setVisibility(installed && status.keepAlive.needsRestart(running) ? View.VISIBLE : View.GONE);
-        keepAliveApplyButton.setEnabled(!busy && keepAliveAvailable && running);
+        String changes = installed ? status.pendingConnectionSettings() : "";
+        pendingSettingsCard.setVisibility(changes.isEmpty() ? View.GONE : View.VISIBLE);
+        pendingSettingsTitle.setText(changes + " 待生效");
+        reconnectSettingsButton.setEnabled(!busy && !changes.isEmpty());
         boolean webRtcAvailable = installed && status.webRtc.available();
         boolean webRtcRules = webRtcAvailable && status.webRtc.rules();
         boolean webRtcPending = webRtcAvailable && status.webRtc.needsRestart(running);
@@ -5065,8 +5292,6 @@ public final class MainActivity extends ThemedActivity {
         webRtcSwitch.setEnabled(!busy && enabled && webRtcAvailable && (webRtcRules || status.webRtc.configured()));
         webRtcRulesButton.setEnabled(!busy && enabled && webRtcRules);
         webRtcRulesButton.setText(webRtcRules ? "应用规则 · " + status.webRtc.ruleCount() + " 个" : "应用规则");
-        webRtcApplyButton.setVisibility(webRtcPending ? View.VISIBLE : View.GONE);
-        webRtcApplyButton.setEnabled(!busy && webRtcPending);
         updatingSwitch = false;
         String webRtcState = !webRtcAvailable ? "需要支持应用规则的模块"
             : !enabled ? "模块已禁用"
@@ -5075,7 +5300,7 @@ public final class MainActivity extends ThemedActivity {
             : !status.webRtc.configured() ? "已关闭"
             : status.webRtc.ruleCount() == 0 ? "已开启 · 尚未添加应用"
             : running ? "限制已生效" : "已开启 · 等待 TUN 就绪";
-        webRtcSummary.setText(webRtcPending ? "规则有更改待应用。重连会短暂中断网络，TUN 下次启动也会应用。"
+        webRtcSummary.setText(webRtcPending ? "规则已保存，等待应用。"
             : !webRtcRules && installed ? (webRtcAvailable && status.webRtc.configured() ? "旧版仍会全局限制，可在此关闭。" : "")
                 + "更新内置模块并重启手机后可按应用限制。"
             : webRtcRules && status.webRtc.legacy() ? "旧版全局限制已停用，请添加应用后开启。"
@@ -5089,8 +5314,13 @@ public final class MainActivity extends ThemedActivity {
             cachedReminderCanShow = SubscriptionPreferences.enabled(appPreferences()) && SubscriptionReminders.canShow(this);
         }
         notificationButton.setText(!notificationReady ? "正在读取通知设置…" : notification ? "关闭通知栏控制" : "开启通知栏控制");
-        overlayPermissionButton.setText(cachedOverlayAllowed ? "检查悬浮窗权限" : "允许悬浮窗");
-        foregroundAppButton.setText(cachedForegroundAllowed ? "当前应用显示权限" : "授权显示当前应用");
+        notificationPermissions.setVisibility(notification ? View.VISIBLE : View.GONE);
+        notificationAccessButton.setVisibility(cachedNotificationCanShow ? View.GONE : View.VISIBLE);
+        overlayPermissionButton.setVisibility(cachedOverlayAllowed ? View.GONE : View.VISIBLE);
+        foregroundAppButton.setVisibility(cachedForegroundAllowed ? View.GONE : View.VISIBLE);
+        notificationPermissionSummary.setText((cachedNotificationCanShow ? "系统通知已允许" : "系统通知未允许")
+            + (cachedOverlayAllowed ? "\n悬浮窗已允许" : "\n允许悬浮窗后可快捷切换模式和出口")
+            + (cachedForegroundAllowed ? "\n当前应用识别已授权" : "\n允许使用情况访问后可识别当前应用并修改分流"));
         settingsNavigation.summary("notification", notification ? cachedNotificationCanShow
             ? "已开启 · 连接、网速与快捷切换" : "已开启 · 系统通知权限未允许" : "未开启 · 连接、网速与快捷切换");
         settingsNavigation.summary("subscription", (SubscriptionPreferences.DUAL.equals(SubscriptionPreferences.style(appPreferences())) ? "流量与有效期并列" : "额度优先")
@@ -5104,11 +5334,6 @@ public final class MainActivity extends ThemedActivity {
             : status.keepAlive.needsRestart(running) ? "有更改待应用 · 下次启动生效"
             : status.keepAlive.configured() == TcpKeepAlive.Mode.OFF ? "已关闭 · 按需启用"
             : running ? "已开启 · " + status.keepAlive.configured().label : "已选择" + status.keepAlive.configured().label + " · 下次启动生效");
-        settingsNavigation.summary("module", status == null ? "待检测 · 查看内置模块与安装说明"
-            : status.split != null ? status.split.summary() : bundledModule.splitTest() ? "隔离测试包 · 不可刷入手机"
-            : pendingUpdate ? "待生效模块可更新"
-            : pending ? "已提交安装 · 等待重启" : moduleUpdate ? "有功能更新 · 可按需安装"
-            : installed ? "当前 " + status.version + " · 可继续使用" : "首次使用请安装内置模块");
     }
 
     private void renderAbout() {
@@ -5186,22 +5411,28 @@ public final class MainActivity extends ThemedActivity {
 
     private void showMessage(String text) {
         main.removeCallbacks(dismissMessage);
-        messageText.animate().cancel();
+        messageActions.removeAllViews();
+        messagePanel.animate().cancel();
         messageText.setText(text);
         if (text == null || text.isEmpty()) {
-            messageText.setVisibility(View.GONE);
+            messagePanel.setVisibility(View.GONE);
         } else {
-            messageText.setAlpha(0f);
-            messageText.setVisibility(View.VISIBLE);
-            messageText.animate().alpha(1f).setDuration(180).start();
-            int timeout = 5_000;
-            if (Build.VERSION.SDK_INT >= 29) {
-                android.view.accessibility.AccessibilityManager accessibility = getSystemService(android.view.accessibility.AccessibilityManager.class);
-                if (accessibility != null) timeout = accessibility.getRecommendedTimeoutMillis(timeout,
-                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
-            }
-            main.postDelayed(dismissMessage, timeout);
+            messagePanel.setAlpha(0f);
+            messagePanel.setVisibility(View.VISIBLE);
+            messagePanel.animate().alpha(1f).setDuration(180).start();
+            scheduleMessageDismiss();
         }
+    }
+
+    private void scheduleMessageDismiss() {
+        main.removeCallbacks(dismissMessage);
+        int timeout = 5_000;
+        if (Build.VERSION.SDK_INT >= 29) {
+            android.view.accessibility.AccessibilityManager accessibility = getSystemService(android.view.accessibility.AccessibilityManager.class);
+            if (accessibility != null) timeout = accessibility.getRecommendedTimeoutMillis(timeout,
+                android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT | android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
+        }
+        main.postDelayed(dismissMessage, timeout);
     }
 
     private void updateSubscriptionIndicator(SubscriptionCatalog.Entry active, SubscriptionUsage usage) {

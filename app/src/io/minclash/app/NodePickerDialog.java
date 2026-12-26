@@ -71,6 +71,10 @@ final class NodePickerDialog {
     }
 
     void showGroups(List<Controller.Group> groups, Consumer<Controller.Group> open) {
+        if (groups.size() == 1) {
+            open.accept(groups.get(0));
+            return;
+        }
         Map<String, Controller.Group> byName = Controller.groupIndex(groups);
         List<Controller.Group> ordered = new ArrayList<>(groups);
         ordered.sort(Comparator.comparing((Controller.Group group) -> ProxyGroupSection.of(group.name()))

@@ -8,7 +8,6 @@ import android.text.SpannableString;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.Locale;
@@ -19,13 +18,12 @@ import static io.minclash.app.AppUi.*;
 final class SubscriptionCard extends LinearLayout {
     private final AppUi ui;
     private final TextView name, largeRemaining, largeExpiry, largeDate, compactRemaining, compactExpiry, compactDate;
-    private final TextView used, total, percent, warning, freshness, reminder, badge;
+    private final TextView used, total, percent, warning, freshness, badge;
     private final TextView update;
     private final LinearLayout quota, dual;
     private final Meter meter;
-    private final Button refresh;
 
-    SubscriptionCard(Context context, Runnable details, Runnable refreshUsage, Runnable settings) {
+    SubscriptionCard(Context context) {
         super(context);
         ui = new AppUi(context);
         setOrientation(VERTICAL);
@@ -108,35 +106,9 @@ final class SubscriptionCard extends LinearLayout {
         ui.add(this, freshness, 12);
         update = ui.label("", 12, MUTED, false);
         ui.add(this, update, 6);
-        reminder = ui.label("", 12, MUTED, false);
-        if (settings != null) {
-            reminder.setPadding(0, ui.dp(10), 0, ui.dp(10));
-            reminder.setMinHeight(ui.dp(44));
-            reminder.setOnClickListener(view -> settings.run());
-            reminder.setFocusable(true);
-            ui.add(this, reminder, 2);
-        }
-        if (details != null && refreshUsage != null) {
-            LinearLayout controls = ui.row();
-            Button detail = ui.button("用量详情");
-            detail.setOnClickListener(view -> details.run());
-            refresh = ui.button("刷新用量");
-            refresh.setOnClickListener(view -> refreshUsage.run());
-            controls.addView(detail, new LayoutParams(0, -2, 1));
-            LayoutParams refreshParams = new LayoutParams(0, -2, 1);
-            refreshParams.leftMargin = ui.dp(10);
-            controls.addView(refresh, refreshParams);
-            ui.add(this, controls, 10);
-        } else {
-            refresh = null;
-        }
     }
 
-    void bind(SubscriptionCatalog.Entry entry, SubscriptionUsage usage, SharedPreferences prefs, long now, boolean refreshing) {
-        bind(entry, usage, prefs, now, refreshing, true);
-    }
-
-    void bind(SubscriptionCatalog.Entry entry, SubscriptionUsage usage, SharedPreferences prefs, long now, boolean refreshing, boolean current) {
+    void bind(SubscriptionCatalog.Entry entry, SubscriptionUsage usage, SharedPreferences prefs, long now, boolean current) {
         name.setText(entry.name());
         badge.setVisibility(current ? VISIBLE : GONE);
         boolean compact = SubscriptionPreferences.DUAL.equals(SubscriptionPreferences.style(prefs));
@@ -175,11 +147,6 @@ final class SubscriptionCard extends LinearLayout {
         SubscriptionUpdateStatus.Result config = SubscriptionUpdateStatus.load(prefs, entry.address());
         update.setText(config.summary(getContext()));
         update.setTextColor(config.failed() ? AMBER : MUTED);
-        reminder.setText(SubscriptionReminders.summary(getContext(), prefs, usage) + "  ›");
-        if (refresh != null) {
-            refresh.setEnabled(!refreshing);
-            refresh.setText(refreshing ? "读取中…" : "刷新用量");
-        }
     }
 
     private void value(TextView view, long bytes) {

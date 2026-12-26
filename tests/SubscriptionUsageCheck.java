@@ -11,6 +11,13 @@ public final class SubscriptionUsageCheck {
     public static void main(String[] args) throws Exception {
         long now = 1794528000000L;
         SubscriptionUsage full = SubscriptionUsage.parse(" upload = 1024; DOWNLOAD=2048; total=4096; expire=1893456000 ", now);
+        require(!full.needsRefresh(now + 86_399_999), "fresh metadata requires no extra request");
+        require(full.needsRefresh(now + 86_400_000), "one-day snapshot is stale");
+        require(full.needsRefresh(now - 1), "clock rollback must not pin cached data");
+        require(SubscriptionUsage.parse(null, 0).needsRefresh(now), "never checked triggers lookup");
+        SubscriptionUsage absent = SubscriptionUsage.parse(null, now);
+        require(!absent.needsRefresh(now) && !absent.hasMetadata(), "missing provider fields allow manual retry without a loop");
+        require(!SubscriptionUsage.parse("expire=1", now).needsRefresh(now), "expired snapshot does not force repeated downloads");
         require(full.used() == 3072 && full.remaining() == 1024 && full.expire() == 1893456000, "bytes, seconds and case-insensitive fields");
         require(SubscriptionUsage.parse(null, now).used() == -1 && SubscriptionUsage.parse("", now).total() == -1, "absent metadata is unknown");
         require(SubscriptionUsage.parse("upload=0; download=0; total=0; expire=0", now).used() == 0, "explicit zero usage remains zero");
