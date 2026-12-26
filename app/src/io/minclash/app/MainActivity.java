@@ -229,6 +229,7 @@ public final class MainActivity extends ThemedActivity {
     private Button installButton;
     private Button moduleMoreButton;
     private AlertDialog moduleTaskDialog;
+    private boolean modulePromptShown;
     private SplitActions.Action submittingAction;
     private TextView moduleSummary;
     private TextView profileSummary;
@@ -308,6 +309,7 @@ public final class MainActivity extends ThemedActivity {
             setupHint.setCompoundDrawablesRelative(hintLead, null, hintTrail, null);
         }
         setupHint.setOnClickListener(view -> {
+            if (moduleUpdateReady()) { showModulePrompt(); return; }
             selectPage(2);
             settingsNavigation.show("module");
         });
@@ -1037,6 +1039,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     @Override protected void onStop() {
+        modulePromptShown = false;
         background.stopObserving();
         if (backgroundDialog != null) {
             backgroundDialog.dismiss();
@@ -1647,37 +1650,45 @@ public final class MainActivity extends ThemedActivity {
         AlertDialog shown = new AlertDialog.Builder(this).setTitle(standalone ? "SKRoot 独立安装" : update ? "确认更新模块" : "确认安装模块")
             .setMessage(installExplanation + "\n\n" + moduleReleaseNotes.message(bundledModule, status))
             .setNegativeButton("取消", null).setPositiveButton(update ? "更新" : "安装", (dialog, which) -> {
-                showMessage("正在安装内置模块，请稍候…");
-                mutate(standalone ? "独立安装完成，可直接使用。" : "模块安装完成，重启手机后生效。", () -> {
-                    Module.Status before = Module.status();
-                    if (splitPackage && (!bundledModule.canStageSplit(before, standalone) || before.appManaged && !standalone)) throw new IOException("安装状态已变化。");
-                    if (before.split != null || before.functionalRevision() > targetRevision) {
-                        throw new IOException("检测到更新的模块，请刷新模块状态。");
-                    }
-                    boolean replacing = before.hasPendingModule();
-                    if (replacing && !before.pendingUpdateAvailable(bundledModule.revision())) {
-                        throw new IOException("待生效模块状态已变化，请刷新模块状态。");
-                    }
-                    if ((splitPackage || bundledModule.rustOnly()) && before.profile) Profile.checkRustOnlyTun(Module.readProfile());
-                    if (standalone && (before.active() || before.hotspotEnabled)) {
-                        throw new IOException("请先停止 TUN 并关闭热点共享代理。");
-                    }
-                    BundledModule.install(this, standalone);
-                    Module.Status after = Module.status();
-                    if (standalone) {
-                        if (!after.appManaged || after.functionalRevision() != targetRevision)
-                            throw new IOException("无法确认独立安装状态，请刷新后查看。");
-                        NotificationRestoreReceiver.setStandaloneBoot(this, after.boot);
-                    }
-                    if (replacing && (after.pendingFunctionalRevision() != bundledModule.revision()
-                        || !after.pendingVersion.equals(bundledModule.version()))) {
-                        throw new IOException("暂未确认新版已暂存，请在 Root 管理器核对待生效版本后再重启。");
-                    }
-                    return after;
-                });
+                installBundled(standalone, bundledModule.canUpgradeTest(status));
             }).show();
         BottomSheetHelper.styleAlert(shown);
         trackManagement(shown);
+    }
+
+    private void installBundled(boolean standalone, boolean upgradeTest) {
+        if (busy) return;
+        boolean splitPackage = bundledModule.split();
+        int targetRevision = bundledModule.installRevision(standalone);
+        showMessage("正在安装内置模块，请稍候…");
+        mutate(standalone ? "独立安装完成，可直接使用。" : "模块安装完成，重启手机后生效。", () -> {
+            Module.Status before = Module.status();
+            if (splitPackage && (!bundledModule.canStageSplit(before, standalone) || before.appManaged && !standalone)) throw new IOException("安装状态已变化。");
+            if (upgradeTest != bundledModule.canUpgradeTest(before)
+                    || (before.split != null && !upgradeTest) || before.functionalRevision() > targetRevision) {
+                throw new IOException("检测到更新的模块，请刷新模块状态。");
+            }
+            boolean replacing = before.hasPendingModule();
+            if (replacing && !before.pendingUpdateAvailable(bundledModule.revision())) {
+                throw new IOException("待生效模块状态已变化，请刷新模块状态。");
+            }
+            if ((splitPackage || bundledModule.rustOnly()) && before.profile) Profile.checkRustOnlyTun(Module.readProfile());
+            if (standalone && (before.active() || before.hotspotEnabled)) {
+                throw new IOException("请先停止 TUN 并关闭热点共享代理。");
+            }
+            BundledModule.install(this, standalone);
+            Module.Status after = Module.status();
+            if (standalone) {
+                if (!after.appManaged || after.functionalRevision() != targetRevision)
+                    throw new IOException("无法确认独立安装状态，请刷新后查看。");
+                NotificationRestoreReceiver.setStandaloneBoot(this, after.boot);
+            }
+            if (replacing && (after.pendingFunctionalRevision() != bundledModule.revision()
+                || !after.pendingVersion.equals(bundledModule.version()))) {
+                throw new IOException("暂未确认新版已暂存，请在 Root 管理器核对待生效版本后再重启。");
+            }
+            return after;
+        });
     }
 
     private void exportModule() {
@@ -1685,7 +1696,7 @@ public final class MainActivity extends ThemedActivity {
         picker.setType("application/zip");
         picker.addCategory(Intent.CATEGORY_OPENABLE);
         picker.putExtra(Intent.EXTRA_TITLE, "MinClash-Root-v" + bundledModule.version()
-            + (bundledModule.rustOnly() ? "-rust.zip" : ".zip"));
+            + (bundledModule.split() ? "-rust-split.zip" : bundledModule.rustOnly() ? "-rust.zip" : ".zip"));
         startActivityForResult(picker, EXPORT_MODULE);
     }
 
@@ -4796,6 +4807,24 @@ public final class MainActivity extends ThemedActivity {
         showDiagnosticReport(outcome.value().text());
     }
 
+    private void showModuleRecovery() {
+        if (busy || status == null || status.split == null) return;
+        boolean migrate = SplitActions.needsMigration(status, bundledModule);
+        boolean export = bundledModule.valid() && bundledModule.split() && !bundledModule.splitTest();
+        String message = migrate
+            ? "当前是隔离测试引导，不能直接切换到正式运行组件。导出安装包不会改变当前连接。"
+                + "\n\n1. 先备份订阅和个人规则，另行记录防泄漏设置。"
+                + "\n2. 在原测试环境中停止 TUN，按原安装方式移除测试模块并重启。若无法停止或移除，请保留现场，勿手动删除数据目录。"
+                + "\n3. 确认测试模块已移除后，在 Root 管理器安装导出的完整 -rust-split.zip，重启后回到此页核对运行版本。"
+            : "当前无法确认运行组件的完整状态，已暂停直接更新。请先重新检测，并在 Root 管理器检查模块是否已启用、有无待重启的安装。"
+                + "\n\n若仍需修复，请先备份配置，再检查安装记录。不要直接刷入 -rust-runtime.zip。";
+        var builder = new AlertDialog.Builder(this).setTitle(migrate ? "从测试版迁移到正式版" : "修复与更新")
+            .setMessage(message).setNegativeButton("关闭", null)
+            .setNeutralButton("重新检测", (d, w) -> execute("", Module::status));
+        if (export) builder.setPositiveButton("导出正式模块", (d, w) -> exportModule());
+        BottomSheetHelper.styleAlert(trackDialog(builder.show()));
+    }
+
     private void showModuleUpdateGuide() {
         String guide = "只更新 App？覆盖安装新版 APK 即可，原模块会保留，无需重启手机。"
             + "\n\n已装轻量模块，想更新内核？"
@@ -4846,7 +4875,10 @@ public final class MainActivity extends ThemedActivity {
         if (controls.hasTask()) menu.put("任务详情", this::showTaskDetails);
         for (var action : controls.more()) menu.put(action.title, () -> runSplitAction(action));
         if (bundledModule.valid()) menu.put("查看模块更新内容", this::showModuleReleaseNotes);
-        menu.put("轻量模块怎么更新？", this::showModuleUpdateGuide);
+        menu.put("重新检测模块状态", () -> execute("", Module::status));
+        if (bundledModule.canUpgradeTest(status)) menu.put("查看模块更新", this::showModulePrompt);
+        else if (SplitActions.needsMigration(status, bundledModule)) menu.put("查看迁移方案", this::showModuleRecovery);
+        else menu.put("轻量模块怎么更新？", this::showModuleUpdateGuide);
         if (status != null && !status.hasPendingModule() && status.split == null) {
             if (status.appManaged) menu.put("移除 SKRoot 独立安装", this::confirmStandaloneRemoval);
             if (!status.installed() && bundledModule.valid()
@@ -4867,6 +4899,10 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void runSplitAction(SplitActions.Action action) {
+        runSplitAction(action, false);
+    }
+
+    private void runSplitAction(SplitActions.Action action, boolean confirmed) {
         var controls = moduleControls();
         if (busy || action != controls.primary() && !controls.more().contains(action)) {
             showMessage("运行状态已变化，请重新选择。");
@@ -4884,7 +4920,7 @@ public final class MainActivity extends ThemedActivity {
                     if (error != null) showMessage(error.getMessage() == null ? "任务提交失败，请检查模块状态。" : error.getMessage());
                 });
         };
-        if (action == SplitActions.Action.QUERY) submit.run();
+        if (confirmed || action == SplitActions.Action.QUERY) submit.run();
         else BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle(action.title)
             .setMessage(action.detail + "\n\n" + snapshot.summary())
             .setNegativeButton("取消", null).setPositiveButton("确认", (d, w) -> submit.run()).show()));
@@ -5056,6 +5092,45 @@ public final class MainActivity extends ThemedActivity {
         }
         messagePanel.setVisibility(messageText.length() == 0 ? View.GONE : View.VISIBLE);
         warmAppRouting();
+        if (!modulePromptShown && resumed && visible && !busy && hasWindowFocus()
+                && !isFinishing() && !isDestroyed() && moduleUpdateReady()) {
+            showModulePrompt();
+        }
+    }
+
+    private boolean moduleUpdateReady() {
+        if (status == null || status.hasPendingModule() || submittingAction != null
+                || !bundledModule.valid() || bundledModule.splitTest()) return false;
+        if (status.split == null || bundledModule.canUpgradeTest(status)) return bundledModule.offersUpdate(status);
+        return moduleControls().primary() == SplitActions.Action.UPDATE;
+    }
+
+    private void showModulePrompt() {
+        if (busy || !moduleUpdateReady()) return;
+        modulePromptShown = true;
+        boolean migrate = bundledModule.canUpgradeTest(status);
+        boolean runtime = status.split != null && !migrate;
+        boolean standalone = status.appManaged;
+        String current = runtime ? moduleReleaseNotes.runtimeLabel(status.split, 0) : "当前模块 " + status.version;
+        String target = runtime || standalone ? bundledModule.runtimeVersion() : bundledModule.version();
+        String detail = runtime ? "无需重启手机。保留当前连接，下次启动代理时验证新组件。"
+            : standalone ? "保留配置，无需重启手机。请先停止 TUN 并关闭热点共享代理。"
+            : "通过 Root 管理器安装，保留配置。安装完成后请手动重启手机一次。";
+        var dialog = new AlertDialog.Builder(this).setTitle("发现模块更新")
+            .setMessage(current + "\n可更新至 " + target + "\n\n" + detail)
+            .setNegativeButton("稍后", null)
+            .setPositiveButton("立即更新", (d, w) -> {
+                if (busy || !moduleUpdateReady() || standalone != status.appManaged
+                        || migrate != bundledModule.canUpgradeTest(status)
+                        || runtime != (status.split != null && !migrate)) {
+                    showMessage("模块状态已变化，请重新检测。");
+                    return;
+                }
+                if (runtime) runSplitAction(SplitActions.Action.UPDATE, true);
+                else installBundled(standalone, migrate);
+            }).show();
+        BottomSheetHelper.styleAlert(dialog);
+        trackManagement(dialog);
     }
 
     private String currentProfile(boolean installed, SubscriptionCatalog.Entry active, boolean noSubscriptions) {
@@ -5072,7 +5147,8 @@ public final class MainActivity extends ThemedActivity {
         boolean moduleUpdate = pending ? pendingUpdate
             : bundledModule.offersUpdate(status);
         renderConnection(installed, pending, enabled);
-        String setup = installed && status.split != null && status.split.repair() ? status.split.summary()
+        String setup = moduleUpdateReady() ? "发现模块更新 · " + bundledModule.version() + " · 查看更新"
+            : !pending && installed && status.split != null && status.split.repair() ? status.split.summary()
             : pendingUpdate ? "可在重启前更新待生效模块至 " + bundledModule.version()
             : pending ? "模块 " + status.pendingVersion + " 已暂存，重启手机后生效"
             : moduleUpdate ? "模块有功能更新 · " + (bundledModule.split() && status.appManaged ? bundledModule.runtimeVersion() : bundledModule.version()) + " · 查看模块" : "";
@@ -5201,8 +5277,20 @@ public final class MainActivity extends ThemedActivity {
         } else if (status.split != null) {
             var controls = moduleControls();
             var selected = controls.primary();
-            moduleHint = status.split.summary();
-            moduleSummary.setText(status.split.details(status.version));
+            moduleHint = moduleReleaseNotes.runtimeLabel(status.split,
+                bundledModule.valid() && bundledModule.split() ? bundledModule.runtimeRevision() : 0);
+            boolean migration = SplitActions.needsMigration(status, bundledModule);
+            String bundled = bundledModule.valid() && bundledModule.split()
+                ? "\n内置运行组件 " + bundledModule.runtimeVersion() + " · 修订 " + bundledModule.runtimeRevision()
+                : "\n内置运行组件信息不可用";
+            moduleSummary.setText(moduleHint + bundled + "\n" + status.split.details(status.version));
+            if (bundledModule.canUpgradeTest(status)) {
+                moduleHint = "模块可更新至 " + bundledModule.version();
+                moduleSummary.append("\n\n保留配置，安装完成后请重启手机一次。");
+            } else if (migration && !pending) {
+                moduleHint = "测试引导 · 查看迁移方案";
+                moduleSummary.append("\n\n测试引导无法直接更新正式运行组件，请先查看迁移方案。");
+            }
             if (pending) {
                 moduleHint = "已提交安装 · 等待重启";
                 moduleSummary.append("\n待生效模块 " + status.pendingVersion + " · 等待重启");
@@ -5211,7 +5299,7 @@ public final class MainActivity extends ThemedActivity {
                 moduleSummary.append("\n" + moduleHint + " · 无需重启手机");
             } else if (selected == SplitActions.Action.RETRY) {
                 moduleHint = "上次验证失败 · 可重试";
-            } else if (!status.enabled && !status.split.repair()) {
+            } else if (!migration && !status.enabled && !status.split.repair()) {
                 moduleHint = "请在 Root 管理器中启用模块";
                 moduleSummary.append("\n" + moduleHint);
             }
@@ -5222,9 +5310,16 @@ public final class MainActivity extends ThemedActivity {
                     moduleHint = taskSummary();
             }
             if (moduleTaskDialog != null) moduleTaskDialog.setMessage(taskDetails());
-            if (selected != null && submittingAction == null) {
+            if (bundledModule.canUpgradeTest(status)) {
+                primary = "立即更新至 " + bundledModule.version();
+                action = this::showModulePrompt;
+            } else if (selected != null && submittingAction == null) {
                 primary = selected.title;
                 action = () -> runSplitAction(selected);
+            } else if (!pending && submittingAction == null && !controls.hasTask()
+                    && (migration || status.split.repair())) {
+                primary = migration ? "查看迁移方案" : "查看修复与更新方案";
+                action = this::showModuleRecovery;
             }
         } else if (bundledModule.split()) {
             boolean stage = bundledModule.canStageSplit(status, standalone);

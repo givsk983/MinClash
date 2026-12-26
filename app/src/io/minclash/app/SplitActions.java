@@ -44,9 +44,15 @@ final class SplitActions {
         return new Controls(retryQuery ? Action.QUERY : null, actions, hasTask);
     }
 
+    static boolean needsMigration(Module.Status status, BundledModule.Info bundle) {
+        if (status == null || status.split == null || !bundle.valid() || !bundle.split() || bundle.splitTest()) return false;
+        var split = status.split;
+        return split.testBootstrap() || !split.production() && (split.lab() || status.version.endsWith("-test"));
+    }
+
     static boolean compatible(Module.Status status, BundledModule.Info bundle) {
         return status != null && status.split != null && status.split.lab() && bundle.split()
-            && bundle.splitTest() != status.split.production();
+            && !needsMigration(status, bundle) && bundle.splitTest() != status.split.production();
     }
 
     static List<Action> options(Module.Status status, BundledModule.Info bundle, boolean receipt) {

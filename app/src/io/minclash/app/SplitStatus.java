@@ -6,8 +6,9 @@ import java.util.Set;
 /** Absent only on a legacy installation. Invalid split metadata requires repair. */
 record SplitStatus(int api, int selected, int running, int previous, int candidate,
                    String phase, String transaction, String error, boolean core,
-                   String selectedId, String previousId, String candidateId, String failedId, boolean lab, boolean production, String bootstrapId, boolean mixed, boolean wifiHandoff, boolean privateDns, String resolverState) {
-    private static final Set<String> FIELDS = Set.of("system_dns", "bootstrap_id", "split_live", "split_lab", "layout", "bootstrapApi", "runtime_revision",
+                   String selectedId, String previousId, String candidateId, String failedId, boolean lab, boolean production, String bootstrapId, boolean mixed, boolean wifiHandoff, boolean privateDns, String resolverState,
+                   boolean testBootstrap, boolean testUpgrade, int observedRevision) {
+    private static final Set<String> FIELDS = Set.of("test_upgrade", "test_bootstrap", "observed_revision", "system_dns", "bootstrap_id", "split_live", "split_lab", "layout", "bootstrapApi", "runtime_revision",
             "running_revision", "previous_revision", "candidate_revision", "update_phase",
             "transaction_id", "last_error", "selected_id", "previous_id", "candidate_id", "failed_id");
 
@@ -36,7 +37,8 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
                 fields.getOrDefault("last_error", ""), core,
                 identity(fields.get("selected_id")), identity(fields.get("previous_id")),
                 identity(fields.get("candidate_id")), identity(fields.get("failed_id")), "1".equals(fields.get("split_lab")) || "1".equals(fields.get("split_live")), "1".equals(fields.get("split_live")),
-                identity(fields.get("bootstrap_id")), supportsMix(output), supports(output, "wifi-handoff"), supports(output, "private-system-dns"), fields.getOrDefault("system_dns",""));
+                identity(fields.get("bootstrap_id")), supportsMix(output), supports(output, "wifi-handoff"), supports(output, "private-system-dns"), fields.getOrDefault("system_dns",""),
+                "1".equals(fields.get("test_bootstrap")), !invalid && "1".equals(fields.get("test_upgrade")), number(fields.get("observed_revision")));
     }
 
     String resolverSummary() {
@@ -109,7 +111,7 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
 
     String details(String version) {
         boolean settled = phase.equals("stable") || phase.equals("confirmed");
-        return "轻量模块 " + version + " · 引导协议 " + api + suffix(bootstrapId)
+        return "引导版本 " + version + " · 引导协议 " + api + suffix(bootstrapId)
                 + "\n运行组件 · " + summary()
                 + (settled ? suffix(selectedId) : "")
                 + (selected > 0 && !settled

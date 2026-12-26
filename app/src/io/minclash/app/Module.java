@@ -508,11 +508,37 @@ final class Module {
         fi
         """;
 
+    // Display only. The lab dispatcher may omit runtime metadata during repair.
+    static final String TEST_RUNTIME_INFO = """
+        if [ -f "$MODDIR/split-only-test" ] && grep -qx 'layout=split-v1' "$ACTIVE_PROP"; then
+            echo test_bootstrap=1
+            if [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ] &&
+               [ ! -e "$MODDIR/split-production" ] && [ ! -L "$MODDIR/bootstrap" ] &&
+               [ ! -L "$MODDIR/bootstrap/files.sha256" ] &&
+               [ "$(sha256sum "$MODDIR/bootstrap/files.sha256" | cut -d ' ' -f1)" = 88b715047b87ed36878042fd95b880f170c9b408ab1c7cfdfe574de8e427ffce ] &&
+               grep -Eq '^phase=(stable|confirmed|rollback)$' /data/adb/minclash/runtime/state &&
+               grep -qx 'good=01496d594adc4c08a865cca2dd0c9bfc24faa6ce006d91aa001c85e29272f983' /data/adb/minclash/runtime/state; then
+                echo test_upgrade=1
+            fi
+            (
+                read -r pid rest < /data/adb/minclash/core.pid || exit 0
+                case "$pid" in ''|*[!0-9]*) exit 0 ;; esac
+                exe=$(readlink "/proc/$pid/exe") || exit 0
+                printf '%s\\n' "$exe" | grep -Eq '^/data/adb/minclash/runtime/versions/[0-9a-f]{64}/bin/meow$' || exit 0
+                dir=$(dirname "$(dirname "$exe")")
+                prop=$dir/runtime.prop
+                [ -f "$prop" ] && [ ! -L "$prop" ] && [ ! -L "$dir" ] || exit 0
+                sed -n 's/^revision=\\([0-9][0-9]*\\)$/observed_revision=\\1/p' "$prop"
+            ) 2>/dev/null || :
+        fi;
+        """;
+
     static String run(Command command, byte[] payload) throws Exception {
         String script = "$MODDIR/control.sh";
         String metadata = command == Command.STATUS || command == Command.STATUS_NOTIFICATION
             ? BundledModule.LAB_CHECK + " && echo migration_lab=1; "
                 + MANAGER_STATUS
+                + (command == Command.STATUS ? TEST_RUNTIME_INFO : "")
                 + "grep -E '^(version|revision|layout|bootstrapApi)=' $ACTIVE_PROP 2>/dev/null; "
                 + "if [ -f $MODDIR/.app-managed ] && [ -f $MODDIR/runtime.prop ]; then "
                 + "sed -n 's/^capabilities=/runtime_capabilities=/p' $MODDIR/runtime.prop; fi; "

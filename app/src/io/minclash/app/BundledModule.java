@@ -29,7 +29,16 @@ final class BundledModule {
         boolean splitTest() { return split && version.endsWith("-test"); }
         int installRevision(boolean standalone) { return split && standalone ? runtimeRevision : revision; }
 
+        boolean canUpgradeTest(Module.Status s) {
+            return valid() && split && !splitTest() && revision >= 50 && runtimeRevision > 44
+                && s != null && s.installed() && !s.appManaged && !s.hasPendingModule() && s.migrationLab
+                && s.split != null && !s.split.production() && s.split.testBootstrap() && s.split.testUpgrade()
+                && s.split.api() == 1 && s.revision == 45 && s.functionalRevision() <= 44
+                && s.split.candidateId().isEmpty() && (s.enabled || s.split.repair());
+        }
+
         boolean canStageSplit(Module.Status s, boolean standalone) {
+            if (!standalone && canUpgradeTest(s)) return true;
             if (!split || s == null || splitTest() && !s.migrationLab || s.split != null || s.hasPendingModule()) return false;
             if (!s.installed()) return true;
             if (!s.enabled || standalone != s.appManaged || s.functionalRevision() > installRevision(standalone)) return false;
@@ -45,7 +54,7 @@ final class BundledModule {
             if (!valid() || s == null || !s.installed() || splitTest()) return false;
             if (split) {
                 if (!canStageSplit(s, s.appManaged)) return false;
-                if (s.appManaged) return true; // Includes same-revision capability upgrades.
+                if (s.appManaged || canUpgradeTest(s)) return true; // Includes capability upgrades.
             }
             return s.updateAvailable(revision);
         }

@@ -18,7 +18,7 @@ pub fn active() -> bool {
 }
 
 const WINDOW: Duration = Duration::from_secs(30);
-const OBSERVE: Duration = Duration::from_millis(1500);
+const OBSERVE: Duration = Duration::from_millis(800);
 const SHORT: Duration = Duration::from_millis(350);
 
 #[derive(Default)]
@@ -48,7 +48,8 @@ impl Health {
 
     fn degraded(&mut self) -> bool {
         self.silent.retain(|(_, t)| t.elapsed() < WINDOW);
-        self.silent.len() >= 3
+        // Two unrelated silent prefixes plus a working IPv4 path on this uplink.
+        self.silent.len() >= 2
             && self.v4.is_some_and(|t| t.elapsed() < WINDOW)
             && !self.v6.is_some_and(|t| t.elapsed() < WINDOW)
     }

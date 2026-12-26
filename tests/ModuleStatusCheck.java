@@ -61,6 +61,24 @@ public final class ModuleStatusCheck {
         require(SplitActions.options(Module.parseStatus(labReady), lab, false).equals(java.util.List.of(SplitActions.Action.UPDATE)),
             "same revision manual lab update");
         var prod = new BundledModule.Info("1.3.3",55,45,true,true,"1.3.3",45,"c".repeat(64));
+        var damagedLab = Module.parseStatus(split + "version=1.3.3-test\nstate=stopped\nupdate_phase=repair\n"
+            + "test_bootstrap=1\nobserved_revision=44\n");
+        require(SplitActions.needsMigration(damagedLab, prod) && !SplitActions.needsMigration(damagedLab, lab)
+            && SplitActions.options(damagedLab, prod, false).isEmpty()
+            && damagedLab.functionalRevision() == 0 && damagedLab.split.observedRevision() == 44,
+            "test bootstrap offers migration without treating observed running revision as verified");
+        require(!SplitActions.needsMigration(broken, prod), "unknown bootstrap uses repair advice");
+        var upgrade50 = new BundledModule.Info("1.3.8", 60, 50, true, true, "1.3.8", 50, "f".repeat(64));
+        String knownTest = labReady + "version=1.3.3-test\nmigration_lab=1\ntest_bootstrap=1\ntest_upgrade=1\n";
+        require(upgrade50.offersUpdate(Module.parseStatus(knownTest))
+            && upgrade50.offersUpdate(Module.parseStatus(knownTest.replace("confirmed", "repair")))
+            && !upgrade50.canStageSplit(Module.parseStatus(knownTest), true)
+            && !prod.offersUpdate(Module.parseStatus(knownTest))
+            && !upgrade50.offersUpdate(Module.parseStatus(knownTest + "pending=1.3.8\n"))
+            && !upgrade50.offersUpdate(Module.parseStatus(knownTest.replace("test_upgrade=1","")))
+            && !upgrade50.offersUpdate(Module.parseStatus(knownTest.replace("migration_lab=1","")))
+            && !upgrade50.offersUpdate(Module.parseStatus(knownTest.replace("enabled=1","")))
+            && !upgrade50.offersUpdate(damagedLab), "verified predecessor only, no pending or standalone install");
         String ready45 = labReady.replace("split_lab=1","split_live=1\nbootstrap_id="+"e".repeat(64))
             .replace("runtime_revision=44","runtime_revision=45");
         require(!Module.parseStatus(labReady).mixed && SplitActions.options(Module.parseStatus(labReady),prod,false).isEmpty(),

@@ -33,11 +33,23 @@ async fn blackhole(state: &Mutex<Health>, n: u16) -> u128 {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hotspot_two_silent_prefixes() {
+    let state = Mutex::new(Health::default());
+    track(&state, wifi, v4(), async { Ok(()) }).await.unwrap();
+    let pair = tokio::join!(blackhole(&state, 1), blackhole(&state, 2));
+    assert_eq!(pair, (800, 800));
+    let mut h = state.lock().unwrap();
+    assert!(h.degraded());
+    h.update("another-hotspot".into());
+    assert!(!h.degraded());
+}
+
+#[tokio::test(start_paused = true)]
 async fn shared_blackhole_and_same_network_recovery() {
     let state = Mutex::new(Health::default());
     track(&state, wifi, v4(), async {Ok(())}).await.unwrap();
     let observed = tokio::join!(blackhole(&state, 1), blackhole(&state, 2), blackhole(&state, 3));
-    assert_eq!(observed, (1500,1500,1500));
+    assert_eq!(observed, (800,800,800));
     for _ in 0..7 { assert_eq!(blackhole(&state, 4).await, 350); }
     let start = Instant::now();
     track(&state, wifi, v6(5), async {
@@ -185,7 +197,7 @@ async fn syn_rechecks_success_handoff_and_recovery() {
     h.update(wifi());
     let epoch = h.epoch;
     h.success(epoch, false);
-    for i in 0..3 {
+    for i in 0..2 {
         assert!(!reject(&mut h, epoch));
         h.observe(epoch, i, Instant::now());
     }

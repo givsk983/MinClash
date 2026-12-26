@@ -7,6 +7,13 @@ public final class ModuleReleaseNotesCheck {
     public static void main(String[] args) throws Exception {
         ModuleReleaseNotes notes = ModuleReleaseNotes.parse(
             Files.readString(Path.of("app/res/raw/module_release_notes.json")));
+        String labRepair = "layout=split-v1\nbootstrapApi=1\ntest_bootstrap=1\nupdate_phase=repair\n";
+        var observed = SplitStatus.parse(labRepair + "observed_revision=44\n", false);
+        String hint = notes.runtimeLabel(observed, 49);
+        require(hint.contains("1.3.2") && hint.contains("44") && !hint.contains("最新")
+            && observed.functionalRevision() == 0, "repair hint cannot authorize an update");
+        require(notes.runtimeLabel(SplitStatus.parse(labRepair, false), 49).contains("无法确认"),
+            "do not guess running component from bootstrap version");
         BundledModule.Info bundled = new BundledModule.Info("0.1.6", 25, 15);
         String recent = notes.message(bundled, status("0.1.5", 14));
         require(recent.contains("当前模块 0.1.5 → 内置模块 0.1.6"), "shows upgrade versions");

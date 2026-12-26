@@ -57,6 +57,24 @@ final class ModuleReleaseNotes {
         return new ModuleReleaseNotes(releases);
     }
 
+    String runtimeLabel(SplitStatus split, int bundled) {
+        if (split.repair()) {
+            if (split.testBootstrap() && split.observedRevision() > 0) {
+                int observed = split.observedRevision();
+                Release version = releases.get(observed);
+                return "检测到运行进程 · " + (version == null ? "" : version.version() + " ") + "修订 " + observed;
+            }
+            return "运行组件需要修复 · 无法确认版本";
+        }
+        int rev = split.functionalRevision();
+        if (rev <= 0) return split.summary();
+        Release release = releases.get(rev);
+        String label = (split.core() ? "正在运行 " : "已选组件 ")
+            + (release == null ? "修订 " + rev : release.version() + "（修订 " + rev + "）");
+        if (bundled <= 0) return label;
+        return label + (rev == bundled ? " · 已是内置最新版" : rev > bundled ? " · 高于内置版本" : " · 有更新");
+    }
+
     String message(BundledModule.Info bundled, Module.Status status) {
         if (!bundled.valid()) return "内置模块版本信息暂不可用。";
         if (bundled.split()) {

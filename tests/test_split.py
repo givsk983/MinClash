@@ -46,7 +46,11 @@ class SplitCheck(unittest.TestCase):
         self.assertIn(b"compatible_mix", boot["bootstrap/session.sh"])
         self.assertNotIn("split-only-test", boot)
         for name, data in boot.items():
-            if name.endswith(".sh"):
+            if name == "bootstrap/paths.sh":
+                self.assertIn(b"check_source_marker()", data)
+                self.assertIn(b"88b715047b87ed36878042fd95b880f170c9b408ab1c7cfdfe574de8e427ffce", data)
+                self.assertNotIn(b"lab=1", data)
+            elif name.endswith(".sh"):
                 self.assertNotIn(b".split-lab", data)
                 self.assertNotIn(b"split-only-test", data)
         path = self.root / "prod.zip"

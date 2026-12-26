@@ -66,6 +66,9 @@ sync() { :; }
 """
     if b"released_manifest()" in paths:
         outer["bootstrap/paths.sh"] += paths[paths.index(b"released_manifest()"):]
+    if os.name == "nt":
+        outer["bootstrap/paths.sh"] = outer["bootstrap/paths.sh"].replace(
+            b'$(stat -c %u:%a "$data/.split-lab")', b'0:600')
     if published:
         # Exercise the packaged manager check with the actual validator path.
         # Stand in for the ARM64 parser only after that check succeeds.
@@ -283,6 +286,62 @@ def scenario(old, stable, orphan=False):
         print("PASS", old.name, "confirmed" if stable else "first-use", "orphan" if orphan else "active", flush=True)
 
 
+def test_bootstrap_upgrade(source):
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        active, stage, rt = work / "active", work / "pending", work / "runtime"
+        with ZipFile(source) as z:
+            manifest = z.read("bootstrap/files.sha256")
+            if pkg.digest(manifest).encode() not in pkg.production_script("paths.sh"):
+                print("SKIP local test package is a different build")
+                return
+            for name in ("bootstrap/files.sha256", "bootstrap/runtime.sha256", "bootstrap/b.sha256",
+                         "module.prop", "split-only-test"):
+                z.extract(name, active)
+            payload = z.read("payload/runtime.zip")
+        key = pkg.digest(payload)
+        version = rt / "versions" / key
+        with ZipFile(io.BytesIO(payload)) as z:
+            z.extractall(version)
+            for name in z.namelist():
+                (version / name).chmod(pkg.mode(name))
+        (version / ".owned").write_text(key)
+        tx = "a" * 64
+        for path in (rt / "latest-install", active / "install-id"):
+            path.write_text(tx)
+        record = ("format=1\nphase=prepared\nselected=-\ngood=-\nprevious=-\ncandidate=" + key +
+                  "\nfailed=-\ntransaction=" + tx + "\nboot=-\nsession=-\ngeneration=-\nintent=stop\nresult=none\n")
+        (rt / ("prepare-" + tx)).write_bytes(record.encode())
+        snapshot = record.replace("prepared", "stable").replace("selected=-", "selected=" + key).replace(
+            "good=-", "good=" + key).replace("candidate=" + key, "candidate=-").encode()
+        (rt / "state").write_bytes(snapshot)
+        (work / "uuid").write_bytes(os.urandom(32))
+        (work / "protection.json").write_bytes(b'{"policy":{"strictDns":true}}')
+        incoming = fixture(new, stage, published=True)
+        deploy = "pending/bootstrap/deploy.sh"
+        run(work, deploy, "prepare", error="A03")
+        (work / ".split-lab").write_bytes(b"split-v1")
+        (work / ".split-lab").chmod(0o600)
+        pinned = active / "bootstrap/files.sha256"
+        pinned.write_bytes(manifest + b"modified")
+        run(work, deploy, "prepare", error="A03")
+        assert not (rt / "next-install").exists()
+        pinned.write_bytes(manifest)
+        run(work, deploy, "prepare")
+        assert (rt / "state").read_bytes() == snapshot
+        active.rename(work / "old")
+        stage.rename(active)
+        run(work, "active/bootstrap/deploy.sh", "takeover")
+        state = (rt / "state").read_text()
+        assert "candidate=" + incoming in state and "good=" + key in state
+        print("PASS verified 1.3.3-test upgrade and rejected modified source", flush=True)
+
+
+lab = ROOT / "build/split-test/minclash-module.zip"
+if lab.exists():
+    test_bootstrap_upgrade(lab)
+if "--test-upgrade-only" in sys.argv:
+    sys.exit(0)
 nova_first_install()
 for release in ("4.6.3", "4.6.2", "4.6.1", "4.6.0"):
     path = next((ROOT / "dist" / ("release-" + release)).glob("*rust-split.zip"), None)

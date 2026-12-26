@@ -20,3 +20,7 @@ case "$base" in
     *) exit 1 ;;
 esac
 rt=$data/runtime
+
+check_source_marker() {
+    regular "$active/split-only-test"
+}

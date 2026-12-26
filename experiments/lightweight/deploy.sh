@@ -206,7 +206,7 @@ check_install() {
 # Managers may already have mirrored the incoming module.prop.
 check_active() {
     reason="A03 原模块标记缺失或无效"
-    regular "$active/split-only-test"
+    check_source_marker || exit 1
     reason="A04 原模块 files.sha256 缺失或无效"
     regular "$active/bootstrap/files.sha256"
     reason="A05 原模块 runtime.sha256 缺失或无效"

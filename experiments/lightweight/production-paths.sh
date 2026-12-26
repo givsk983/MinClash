@@ -34,3 +34,23 @@ compatible_mix() {
         grep -Eq '^capabilities=(.*,)?multi-subscription(,.*)?$' "$rt/versions/$1/runtime.prop"
     fi
 }
+
+# Only prepare may import the known 1.3.3-test installation. Never execute
+# its bootstrap. check_active still authenticates the receipt and both manifests,
+# and check_pointers verifies the installed runtimes before promotion.
+check_source_marker() {
+    if regular "$active/split-production"; then
+        absent "$active/split-only-test"
+        return
+    fi
+    reason="A03 旧测试模块未通过完整性检查，已保留当前安装"
+    absent "$active/split-production" &&
+        regular "$active/split-only-test" && [ ! -s "$active/split-only-test" ] &&
+        regular "$data/.split-lab" && [ "$(stat -c %u:%a "$data/.split-lab")" = 0:600 ] &&
+        [ "$(cat "$data/.split-lab")" = split-v1 ] &&
+        regular "$active/bootstrap/files.sha256" &&
+        [ "$(file_digest "$active/bootstrap/files.sha256")" = 88b715047b87ed36878042fd95b880f170c9b408ab1c7cfdfe574de8e427ffce ] &&
+        [ "$good" = 01496d594adc4c08a865cca2dd0c9bfc24faa6ce006d91aa001c85e29272f983 ] &&
+        [ "$candidate" = - ] &&
+        { [ "$(field previous)" = - ] || [ "$(field previous)" = "$(file_digest "$boot/a40.sha256")" ]; }
+}
