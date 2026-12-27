@@ -8,8 +8,8 @@ import java.util.regex.Pattern;
 record ProbeOutcome(Kind kind, int delayMs) {
     enum Kind { SUCCESS, TIMEOUT, FAILED, UNKNOWN }
     static final ProbeOutcome UNKNOWN = new ProbeOutcome(Kind.UNKNOWN, 0);
-    private static final Pattern DELAY = Pattern.compile("\\s*\\{\\s*\"delay\"\\s*:\\s*([1-9][0-9]*)\\s*}\\s*");
-    private static final Pattern MESSAGE = Pattern.compile("\\s*\\{\\s*\"message\"\\s*:\\s*\"([a-zA-Z ]+)\"\\s*}\\s*");
+    private static final Pattern DELAY = Pattern.compile("\\s*\\{\\s*\"delay\"\\s*:\\s*([1-9][0-9]*)\\s*\\}\\s*");
+    private static final Pattern MESSAGE = Pattern.compile("\\s*\\{\\s*\"message\"\\s*:\\s*\"([a-zA-Z ]+)\"\\s*\\}\\s*");
 
     static ProbeOutcome delay(int ms) {
         return ms > 0 ? new ProbeOutcome(Kind.SUCCESS, ms) : UNKNOWN;

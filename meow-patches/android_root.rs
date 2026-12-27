@@ -27,6 +27,16 @@ impl meow_common::SocketProtector for RootSocketProtector {
             return Err(io::Error::last_os_error());
         }
         mark |= BYPASS_MARK;
+        // Mobile hotspots can silently drop full-sized TLS ClientHello segments.
+        // Set MSS before connect only on direct encrypted DNS sockets.
+        if meow_common::socket_protect::MINCLASH_DNS_TCP.try_with(|_| ()).is_ok() {
+            let mss: libc::c_int = 1200;
+            // SAFETY: fd is live and TCP_MAXSEG takes an integer of this size.
+            if unsafe { libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_MAXSEG,
+                (&mss as *const libc::c_int).cast(), size_of::<libc::c_int>() as libc::socklen_t) } != 0 {
+                tracing::debug!("DNS TCP_MAXSEG unavailable: {}", io::Error::last_os_error());
+            }
+        }
         // SAFETY: `mark` is the integer-sized option value expected by SO_MARK.
         if unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_MARK, (&mark as *const libc::c_int).cast(), len) } != 0 {
             return Err(io::Error::last_os_error());

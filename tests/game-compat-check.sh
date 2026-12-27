@@ -2,6 +2,7 @@
 # Only selected owner UIDs reach the Android VPN rules. No live network changes.
 set -eu
 CONTROL=${1:?Pass module/control.sh}
+SUPERVISOR=${2:-${CONTROL%/*}/bin/live-profile}
 DATA=$(mktemp -d)
 trap 'rm -f "$DATA/game-on" "$DATA/game-active" "$DATA/ops"; rmdir "$DATA"' EXIT
 IP=mock_ip IFACE=minclash0 FIRST_RULE=8800 LAST_RULE=8810 TABLE=20882
@@ -59,6 +60,11 @@ rust_trial_routes '-4 mobile
 -6 mobile'
 [ "$(grep uidrange "$DATA/ops")" = '-6 rule add pref 8801 iif lo uidrange 11919-11919 goto 8810' ]
 missing=
+# Never append a rule on an ambiguous vendor slot or a partial plan.
+: > "$DATA/ops"
+if ensure_game_rules -6 '8801: vendor' blocked ||
+   ensure_game_rules -6 '' 1 || ensure_game_rules -6 '' 01000; then exit 1; fi
+[ ! -s "$DATA/ops" ]
 # A new VPN/default route doesn't change package bindings or cause a restart.
 : > "$DATA/ops"
 check_game_binding

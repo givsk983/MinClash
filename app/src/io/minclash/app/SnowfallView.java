@@ -24,6 +24,7 @@ final class SnowfallView extends View {
         SNOW("snow", "飘雪");
 
         static final String PREFERENCE = "snow_atmosphere";
+        private static final String LAST_INTENSITY = "snow_last_intensity";
         final String value;
         final String label;
 
@@ -41,9 +42,18 @@ final class SnowfallView extends View {
             return SUBTLE;
         }
 
+        static Mode intensity(Context context) {
+            Mode mode = current(context);
+            if (mode != OFF) return mode;
+            String last = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+                .getString(LAST_INTENSITY, SUBTLE.value);
+            return SNOW.value.equals(last) ? SNOW : SUBTLE;
+        }
+
         static void save(Context context, Mode mode) {
-            context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
-                .edit().putString(PREFERENCE, mode.value).apply();
+            var edit = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE).edit();
+            if (mode != OFF) edit.putString(LAST_INTENSITY, mode.value);
+            edit.putString(PREFERENCE, mode.value).apply();
         }
     }
 

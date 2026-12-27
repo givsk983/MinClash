@@ -2,6 +2,8 @@
 # Run with a POSIX shell and pass module/control.sh.
 set -eu
 CONTROL=${1:?Pass the control.sh path}
+SUPERVISOR=${2:-${CONTROL%/*}/bin/live-profile}
+[ -x "$SUPERVISOR" ] || { echo "Pass the compiled supervisor as the second argument." >&2; exit 1; }
 IFACE=minclash0
 TABLE=20882
 IP=mock_ip
@@ -53,10 +55,11 @@ eval "$functions"
 expected='-4 rmnet0 - 1017
 -4 wlan0 192.0.2.1 1016
 -6 rmnet0 fe80::1 rmnet0'
+default4= default6= uid_table=wlan0 net_id=0x64
 lifetime=20
-[ "$(uplink_routes)" = "$expected" ] || { echo 'Route filtering failed'; exit 1; }
+[ "$(uplink_snapshot)" = "$expected" ] || { echo 'Route filtering failed'; exit 1; }
 lifetime=16
-[ "$(uplink_routes)" = "$expected" ] || { echo 'RA expiry changed the route signature'; exit 1; }
+[ "$(uplink_snapshot)" = "$expected" ] || { echo 'RA expiry changed the route signature'; exit 1; }
 
 # Both route tables stay present. Only Android's system-wide lookup changes.
 default4=1016 default6=rmnet0 uid_table=wlan0 net_id=0x64
@@ -72,7 +75,7 @@ uid_table=rmnet0
 [ "$(uplink_snapshot)" = "$baseline" ] || { echo 'UID-specific lookup changed the uplink'; exit 1; }
 default4=1017
 [ "$(uplink_snapshot)" != "$baseline" ] || { echo 'Default table switch was missed'; exit 1; }
-[ "$(uplink_routes)" = "$expected" ] || { echo 'Test changed the physical routes'; exit 1; }
+[ "$(default4= default6= uplink_snapshot)" = "$expected" ] || { echo 'Test changed the physical routes'; exit 1; }
 default4=1016
 [ "$(uplink_snapshot)" = "$baseline" ] || { echo 'Restored default table was missed'; exit 1; }
 net_id=0x65
@@ -100,11 +103,11 @@ wifi6=0
 [ "$(uplink_snapshot)" = "$ipv4_wifi" ] || { echo 'Cellular IPv6 survived return to Wi-Fi'; exit 1; }
 (
     # Replay the supervisor's route-change branch without touching real sockets.
-    branch=$(awk '/^                    if .*handoff_pending/ {copy=1}
-        copy {print} copy && /^                    fi$/ {exit}' "$CONTROL")
+    branch=$(awk '/^    if .*handoff_pending/ {copy=1}
+        copy {print} copy && /^    fi$/ {exit}' "$CONTROL")
     [ -n "$branch" ]
     backend=rust last_uplink= handoff_pending=0 child=123 calls=0
-    SOCKET_REQUEST=mock_handoff
+    SOCKET_REQUEST=mock_handoff SUPERVISOR=
     mock_handoff() {
         [ "$1" = --wifi-handoff ] && [ "$2" = "$child" ] || exit 1
         calls=$((calls + 1))

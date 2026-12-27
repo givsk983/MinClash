@@ -2,6 +2,8 @@
 # Stateful mock kernel: exercise policy routing, DNS, partial failures, and ownership cleanup.
 set -eu
 CONTROL=${1:?Pass the control.sh path}
+SUPERVISOR=${2:-${CONTROL%/*}/bin/live-profile}
+[ -x "$SUPERVISOR" ] || { echo "Pass the compiled supervisor as the second argument." >&2; exit 1; }
 DATA=$(mktemp -d)
 trap 'rm -f "$DATA"/*; rmdir "$DATA"' EXIT
 BOOT_ID=current-boot
@@ -11,13 +13,14 @@ IP=mock_ip
 downstream=ap0
 fail_command=
 fail_delete=0
+. "${CONTROL%/*}/runtime.sh"
 . "${CONTROL%/*}/hotspot.sh"
 log() { :; }
 bpf_ready=1
 clock=100
 runtime_now() { printf '%s\n' "$clock"; }
 hotspot_bpf_ready() { [ "$bpf_ready" = 1 ]; }
-hotspot_ensure_offload() { return 0; }
+hotspot_ensure_offload() { if [ "$bpf_ready" = 1 ]; then bpf_state=false; else bpf_state=true; fi; }
 tables_available=1
 hotspot_commands_available() { return 0; }
 hotspot_tables_available() { [ "$tables_available" = 1 ]; }
@@ -28,12 +31,10 @@ if hotspot_ipv4_uplink '' || hotspot_ipv4_uplink '-6 wlan0 - wlan0'; then
 fi
 hotspot_ipv4_uplink '-4 rmnet_data0 - rmnet_data0'
 hotspot_ipv4_uplink() { [ "$uplink_available" = 1 ]; }
-hotspot_counters() { printf '3 2\n'; }
 uplink_available=1
 ipv6_nat=1
 local_conflict=
 lan_conflict=
-hotspot_ipv6_nat() { [ "$ipv6_nat" = 1 ]; }
 
 mock_ip() {
     local family=$1 action key file
@@ -77,12 +78,25 @@ mock_ip() {
 }
 
 hotspot_iptables() {
+    if [ "$1 $3" = '-6 nat' ] && [ "$ipv6_nat" != 1 ]; then return 1; fi
+    if [ "$4" = -S ] && [ "$#" = 4 ]; then
+        local listing
+        set +f
+        for listing in "$DATA/ipt${1#-}-$3-"*; do
+            [ -f "$listing" ] || continue
+            printf -- '-N %s\n' "${listing##*-}"
+            cat "$listing"
+        done
+        return 0
+    fi
     local family=$1 table=$3 action=$4 chain=$5 file key
     shift 5
     file="$DATA/ipt${family#-}-$table-$chain"
     key="$*"
     [ "$family $table $action $chain $key" != "$fail_command" ] || return 1
     case "$action" in
+        -nvxL)
+            printf '3 120 ACCEPT all -- ap0 minclash0\n2 80 ACCEPT all -- minclash0 ap0\n' ;;
         -N) [ ! -f "$file" ] || return 1; : > "$file" ;;
         -S) [ -f "$file" ] || return 1; printf -- '-N %s\n' "$chain"; cat "$file" ;;
         -A) printf -- '-A %s %s\n' "$chain" "$key" >> "$file" ;;
@@ -104,6 +118,44 @@ hotspot_iptables() {
         *) echo "Unexpected iptables command: $action" >&2; exit 1 ;;
     esac
 }
+
+# Run the packaged Rust transaction against the mock kernel, with no
+# Android command execution in the replay backend.
+hotspot_firewall() (
+    set -f
+    local tool family args output result=failed
+    if [ -n "${BASH_VERSION:-}" ] && [ -r "${0%/*}/hotspot-replay.bash" ]; then
+        . "${0%/*}/hotspot-replay.bash"
+    else
+        mkfifo "$DATA/requests" "$DATA/replies"
+        "$SUPERVISOR" --supervisor hotspot-replay "$1" "$DATA" "$BOOT_ID" "$2" > "$DATA/requests" < "$DATA/replies" &
+        worker=$!
+        exec 3< "$DATA/requests" 4> "$DATA/replies"
+        rm -f "$DATA/requests" "$DATA/replies"
+    fi
+    while read -r tool family args <&3; do
+        case "$tool" in
+            result) result=$family; [ -z "$args" ] || result="$result $args"; break ;;
+            error) break ;;
+            ip) set -- mock_ip "$family" $args ;;
+            fw) set -- hotspot_iptables "$family" $args ;;
+            *) exit 1 ;;
+        esac
+        if output=$("$@"); then
+            if [ -n "$output" ]; then
+                while IFS= read -r row; do printf '>%s\n' "$row" >&4; done <<EOF
+$output
+EOF
+            fi
+            echo ok >&4
+        else
+            echo error >&4
+        fi
+    done
+    wait "$worker" || exit 1
+    [ "$result" != failed ] || exit 1
+    echo "$result"
+)
 
 [ "$(hotspot_interfaces)" = ap0 ]
 sync_hotspot
@@ -131,14 +183,41 @@ for protocol in udp tcp; do
     grep -Fqx -- "-A $HOTSPOT_DNS -i ap0 -p $protocol --dport 53 -j DNAT --to-destination fdfe:dcba:9876::2" "$DATA/ipt6-nat-$HOTSPOT_DNS"
 done
 # Repeated polling must not duplicate either rules or firewall entries.
+before=$(ls -i "$DATA/hotspot-report")
 sync_hotspot
+[ "$(ls -i "$DATA/hotspot-report")" = "$before" ]
 [ "$(wc -l < "$DATA/rules4")" -eq 3 ]
 [ "$(wc -l < "$DATA/ipt4-filter-FORWARD")" -eq 1 ]
+# A transient table read error must not trigger a teardown.
+(
+    fail_command='-4 filter -S FORWARD '
+    if sync_hotspot; then exit 1; fi
+    [ -s "$DATA/ipt4-filter-$HOTSPOT_FWD" ]
+    [ -s "$DATA/hotspot-owned" ]
+    hotspot_report | grep -qx hotspot_state=error
+)
+sync_hotspot
 # Recover a policy rule removed externally even when the firewall jumps remain present.
 sed '/8798:/d' "$DATA/rules6" > "$DATA/rules6.new"
 mv "$DATA/rules6.new" "$DATA/rules6"
 sync_hotspot
 grep -q '8798: from all iif ap0 lookup 20882' "$DATA/rules6"
+# A probe error must neither discard a live setup nor publish success.
+(
+    hotspot_interfaces() { return 1; }
+    if sync_hotspot; then exit 1; fi
+    [ -f "$DATA/hotspot-owned" ]
+    hotspot_report | grep -qx hotspot_state=error
+)
+sync_hotspot
+hotspot_report | grep -qx hotspot_state=active
+# Simulate a half-written legacy pair and an invalidated mode marker.
+printf 'offload\n' > "$DATA/hotspot-reason"
+hotspot_report | grep -qx hotspot_reason=none
+printf 'invalid\n' > "$DATA/hotspot-ipv6-mode"
+sync_hotspot
+[ "$(cat "$DATA/hotspot-ipv6-mode")" = full ]
+[ "$(cat "$DATA/hotspot-reason")" = none ]
 downstream=wlan1
 sync_hotspot
 ! grep -q ap0 "$DATA/rules4"
@@ -179,10 +258,15 @@ if sync_hotspot; then echo 'Partial dual-stack setup accepted'; exit 1; fi
 fail_command=
 sync_hotspot
 fail_delete=1
-if clean_hotspot; then echo 'Failed cleanup accepted'; exit 1; fi
+if uplink_available=0 sync_hotspot; then echo 'Failed cleanup accepted'; exit 1; fi
 [ -f "$DATA/hotspot-owned" ]
+hotspot_report | grep -qx hotspot_state=error
 fail_delete=0
+uplink_available=1
+sync_hotspot
+hotspot_report | grep -qx hotspot_state=active
 clean_hotspot
+hotspot_report | grep -qx hotspot_state=waiting
 
 # Many Android kernels ship without the IPv6 nat table. IPv4 sharing must still work.
 ipv6_nat=0
@@ -223,70 +307,62 @@ if prepare_hotspot ap0; then echo 'Foreign firewall chain accepted'; exit 1; fi
 grep -q foreign "$DATA/ipt4-filter-$HOTSPOT_FWD"
 
 # Original offload settings survive repeated enable calls and user changes are respected.
-hotspot_has_device_config() { return 0; }
-mock_setting() {
-    local file=$1
-    shift
-    case "$1" in
-        get) cat "$file" ;;
-        put) [ "$fail_offload" = 0 ] || return 1; printf '%s\n' "$4" > "$file" ;;
-        delete) printf 'null\n' > "$file" ;;
-    esac
+hotspot_native_settings() {
+    "$SUPERVISOR" --supervisor hotspot-settings-replay "$1" "$DATA" "$BOOT_ID" "$(hotspot_now)"
 }
-hotspot_settings() { mock_setting "$DATA/hardware-setting" "$@"; }
-hotspot_device_config() { mock_setting "$DATA/bpf-setting" "$@"; }
-fail_offload=0
-printf '0\n' > "$DATA/hardware-setting"
-printf 'true\n' > "$DATA/bpf-setting"
+printf '0\n' > "$DATA/hardware"
+printf 'true\n' > "$DATA/bpf"
 hotspot_offload
 hotspot_offload
-[ "$(cat "$DATA/hardware-setting")" = 1 ] && [ "$(cat "$DATA/bpf-setting")" = false ]
+[ "$(cat "$DATA/hardware")" = 1 ] && [ "$(cat "$DATA/bpf")" = false ]
 restore_hotspot_offload
-[ "$(cat "$DATA/hardware-setting")" = 0 ] && [ "$(cat "$DATA/bpf-setting")" = true ]
-printf 'null\n' > "$DATA/hardware-setting"
-printf 'null\n' > "$DATA/bpf-setting"
+[ "$(cat "$DATA/hardware")" = 0 ] && [ "$(cat "$DATA/bpf")" = true ]
+printf 'null\n' > "$DATA/hardware"
+printf 'null\n' > "$DATA/bpf"
 hotspot_offload
 restore_hotspot_offload
-[ "$(cat "$DATA/hardware-setting")" = null ] && [ "$(cat "$DATA/bpf-setting")" = null ]
+[ "$(cat "$DATA/hardware")" = null ] && [ "$(cat "$DATA/bpf")" = null ]
 hotspot_offload
-printf '0\n' > "$DATA/hardware-setting"
-printf 'true\n' > "$DATA/bpf-setting"
+printf '0\n' > "$DATA/hardware"
+printf 'true\n' > "$DATA/bpf"
 restore_hotspot_offload
-[ "$(cat "$DATA/hardware-setting")" = 0 ] && [ "$(cat "$DATA/bpf-setting")" = true ]
-fail_offload=1
+[ "$(cat "$DATA/hardware")" = 0 ] && [ "$(cat "$DATA/bpf")" = true ]
+echo 1 > "$DATA/blocked"
 if hotspot_offload; then echo 'Failed offload change accepted'; exit 1; fi
-fail_offload=0
+rm "$DATA/blocked"
 restore_hotspot_offload
 [ ! -f "$DATA/hotspot-offload" ]
 # Exercise the actual BPF boot cache, rather than assuming a configuration write changes it.
 . "${CONTROL%/*}/hotspot.sh"
-hotspot_bpf_status() { cat "$DATA/bpf-live"; }
-printf 'true\n' > "$DATA/bpf-live"
+hotspot_native_settings() {
+    "$SUPERVISOR" --supervisor hotspot-settings-replay "$1" "$DATA" "$BOOT_ID" "$(hotspot_now)"
+}
+
+echo 'mIsBpfEnabled: true' > "$DATA/bpf-live"
 if hotspot_bpf_ready; then echo 'Live BPF offload was ignored'; exit 1; fi
-printf 'false\n' > "$DATA/bpf-live"
+echo 'mIsBpfEnabled: false' > "$DATA/bpf-live"
 if hotspot_bpf_ready; then echo 'Same-boot cached BPF was ignored'; exit 1; fi
 clock=$((clock + 31))
 hotspot_bpf_ready
-printf 'true\n' > "$DATA/bpf-live"
+echo 'mIsBpfEnabled: true' > "$DATA/bpf-live"
 clock=$((clock + 31))
 if hotspot_bpf_ready; then echo 'BPF service restart was not detected'; exit 1; fi
-printf 'false\n' > "$DATA/bpf-live"
+echo 'mIsBpfEnabled: false' > "$DATA/bpf-live"
 BOOT_ID=next-boot
 hotspot_bpf_ready
-hotspot_offload() { return 1; }
+rm -f "$DATA/hotspot-offload-applied"
+echo 1 > "$DATA/blocked"
 if hotspot_ensure_offload; then echo 'Unavailable settings service accepted'; exit 1; fi
 [ ! -f "$DATA/hotspot-offload-applied" ]
-offload_correct=1
-hotspot_offload_matches() { [ "$offload_correct" = 1 ]; }
-hotspot_offload() { printf 'applied\n' >> "$DATA/offload-attempts"; offload_correct=1; }
+rm "$DATA/blocked"
 hotspot_ensure_offload
+echo 0 > "$DATA/hardware"
 hotspot_ensure_offload
-[ "$(wc -l < "$DATA/offload-attempts")" -eq 1 ]
-offload_correct=0
+[ "$(cat "$DATA/hardware")" = 0 ]
 clock=$((clock + 16))
 hotspot_ensure_offload
-[ "$offload_correct" = 1 ]
-[ "$(wc -l < "$DATA/offload-attempts")" -eq 2 ]
+[ "$(cat "$DATA/hardware")" = 1 ]
+restore_hotspot_offload
 mock_android_failure() { printf 'output\n'; printf 'error\n' >&2; return 7; }
 if output=$(hotspot_android_command mock_android_failure); then
     echo 'Binder command failure was hidden'; exit 1
@@ -296,19 +372,16 @@ fi
 [ "$output" = "$(printf 'output\nerror')" ]
 
 # Regression: truncated hotspot-offload line deletes device_config setting instead of failing.
-hotspot_settings() { mock_setting "$DATA/hardware-setting" "$@"; }
-hotspot_device_config() { mock_setting "$DATA/bpf-setting" "$@"; }
-hotspot_has_device_config() { return 0; }
-printf '1\n' > "$DATA/hardware-setting"
-printf 'false\n' > "$DATA/bpf-setting"
+printf '1\n' > "$DATA/hardware"
+printf 'false\n' > "$DATA/bpf"
 printf '0\n' > "$DATA/hotspot-offload"
 restore_hotspot_offload
-[ "$(cat "$DATA/hardware-setting")" = 0 ] && [ "$(cat "$DATA/bpf-setting")" = null ]
+[ "$(cat "$DATA/hardware")" = 0 ] && [ "$(cat "$DATA/bpf")" = null ]
 
-# Regression: hotspot_reason avoids rewriting the file when unchanged.
-hotspot_reason no_uplink4
+# Regression: hotspot_publish avoids rewriting the file when unchanged.
+hotspot_publish waiting_network no_uplink4
 inode_before=$(ls -i "$DATA/hotspot-reason")
-hotspot_reason no_uplink4
+hotspot_publish waiting_network no_uplink4
 inode_after=$(ls -i "$DATA/hotspot-reason")
 [ "$inode_before" = "$inode_after" ]
 

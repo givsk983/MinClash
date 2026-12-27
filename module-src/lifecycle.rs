@@ -1,0 +1,61 @@
+//! The resident chooses the next operation. The lock-owning shell executes
+//! exactly one operation and mirrors its acknowledgement for worker failover.
+//! A new launch is forbidden while a previous process still needs cleanup.
+pub(super) fn advance(phase: &str, event: &str, delay: u64) -> Option<(&'static str, u64)> {
+    if delay > 60 { return None; }
+    let next = match (phase, event) {
+        ("init", "start") | ("fallback", "switched") => "launch",
+        ("launch", "started") => "probe",
+        ("launch", "blocked") => "retry",
+        ("launch", "unrecorded") | ("probe", "timeout" | "early-exit") => "clean-startup",
+        ("probe", "healthy" | "starting" | "recheck") => "probe",
+        ("probe", "policy-changed") => "clean-now",
+        ("probe", "rebuild" | "exited" | "invalid") => "clean",
+        ("clean-now", "cleaned") => "launch",
+        ("clean-startup", "compatible") => "fallback",
+        ("clean" | "clean-startup", "cleaned") => "retry",
+        ("retry", "changed") => return Some(("launch", 1)),
+        ("retry", "elapsed") => return Some(("launch", (delay * 2).clamp(1, 60))),
+        ("launch" | "probe" | "retry" | "fallback", "disabled") => "exit",
+        _ => return None,
+    };
+    Some((next, delay))
+}
+
+pub(super) fn reply(phase: &str, event: &str, delay: &str) -> Option<String> {
+    let (next, delay) = advance(phase, event, delay.parse().ok()?)?;
+    Some(format!("{next} {delay}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_only_after_cleanup() {
+        for (event, cleanup) in [("rebuild", "clean"), ("exited", "clean"),
+            ("early-exit", "clean-startup"), ("timeout", "clean-startup"),
+            ("policy-changed", "clean-now")] {
+            assert_eq!(advance("probe", event, 2), Some((cleanup, 2)));
+            assert!(advance(cleanup, "started", 2).is_none());
+            assert!(advance(cleanup, "failed", 2).is_none());
+        }
+        assert_eq!(advance("clean-now", "cleaned", 4), Some(("launch", 4)));
+        assert_eq!(advance("clean-startup", "compatible", 0), Some(("fallback", 0)));
+        assert!(advance("clean", "compatible", 0).is_none());
+        assert!(advance("probe", "switched", 0).is_none());
+    }
+
+    #[test]
+    fn bounded_retries_and_immediate_network_change() {
+        let mut delay = 0;
+        for expected in [1, 2, 4, 8, 16, 32, 60, 60] {
+            let next = advance("retry", "elapsed", delay).unwrap();
+            assert_eq!(next, ("launch", expected));
+            delay = next.1;
+        }
+        assert_eq!(advance("retry", "changed", 60), Some(("launch", 1)));
+        assert_eq!(advance("probe", "disabled", 60), Some(("exit", 60)));
+        assert!(advance("retry", "elapsed", 61).is_none());
+    }
+}

@@ -5,6 +5,29 @@ has_ipv6_uplink() {
     printf '%s\n' "$1" | grep -q '^-6 '
 }
 
+mark_owned() {
+    printf '%s\n' "$BOOT_ID" > "$DATA/$1.new" &&
+        mv -f "$DATA/$1.new" "$DATA/$1"
+}
+
+begin_route_session() {
+    route_journal=0
+    if [ "$1" = rust ]; then
+        printf 'v1 %s\n' "$BOOT_ID" > "$DATA/routes-intent.new" &&
+            mv -f "$DATA/routes-intent.new" "$DATA/routes-intent" || return 1
+        mark_owned routes-journaled || return 1
+        route_journal=1
+    else
+        rm -f "$DATA/routes-intent" "$DATA/routes-journaled" || return 1
+    fi
+    mark_owned routes-owned
+}
+
+record_tun_rules() {
+    [ "${route_journal:-0}" = 1 ] || return 0
+    "$SUPERVISOR" --supervisor record-rules "$DATA" "$BOOT_ID" "$@" 5>&- 8>&-
+}
+
 # Game and accelerator sockets must reach Android's policy rules together.
 # Use one priority in the supervisor's reserved range, never a physical table
 # or a VPN netId, both of which can change while the game is running.
@@ -22,12 +45,41 @@ game_binding() {
     printf '%s\n' "$ids"
 }
 
+# Only a failure before sending the request permits a backend switch.
+# Missing rules end cleanup loops; callers check the final kernel state.
+policy_rule() {
+    local reply
+    if [ "$IP" = /system/bin/ip ] && [ -x "${SUPERVISOR:-}" ]; then
+        reply=$("$SUPERVISOR" --supervisor policy "$@" 5>&- 6>&- 8>&-) || return 1
+        case "$reply" in
+            applied) return 0 ;;
+            unsupported) ;;
+            *) return 1 ;;
+        esac
+    fi
+    "$IP" "$@"
+}
+
+# Only an untouched batch can fall back to individual operations. Keep
+# custom ip frontends and non-standard policy layouts on the old path.
+policy_batch() {
+    batch_reply=unsupported
+    if [ "$IP" = /system/bin/ip ] && [ -x "${SUPERVISOR:-}" ] &&
+       [ "$FIRST_RULE:$LAST_RULE:$TABLE" = 8800:8810:20882 ]; then
+        batch_reply=$("$SUPERVISOR" --supervisor policy-batch "$@" 5>&- 6>&- 8>&-) || return 1
+        case "$batch_reply" in applied|unsupported) ;; *) return 1 ;; esac
+    fi
+    return 0
+}
+
 game_rule() {
-    "$IP" "$1" rule "$2" pref "$((FIRST_RULE + 1))" iif lo uidrange "$3-$3" goto "$LAST_RULE"
+    policy_rule "$1" rule "$2" pref "$((FIRST_RULE + 1))" iif lo uidrange "$3-$3" goto "$LAST_RULE"
 }
 
 game_rules() {
-    local family uid result=0
+    local family uid result=0 batch_reply
+    policy_batch game "$1" "$game_ids" || return 1
+    [ "$batch_reply" != applied ] || return 0
     for family in -4 -6; do
         for uid in $game_ids; do
             game_rule "$family" "$1" "$uid" || result=1
@@ -39,7 +91,23 @@ game_rules() {
 # Reuse the normal route snapshot after a network change. No polling loop,
 # per-app process launch, or TUN restart while the exemptions are intact.
 ensure_game_rules() {
-    local uid missing=
+    local uid missing= bits=${3:-}
+    # Consume only the already authorized binding, in its original order.
+    # Validate the whole plan before issuing any write.
+    if [ -n "$bits" ]; then
+        case "$bits" in *[!01]*) return 1 ;; esac
+        for uid in $game_ids; do
+            case "$bits" in
+                1*) missing="$missing $uid" ;;
+                0*) ;;
+                *) return 1 ;;
+            esac
+            bits=${bits#?}
+        done
+        [ -z "$bits" ] || return 1
+        for uid in $missing; do game_rule "$1" add "$uid" || return 1; done
+        return 0
+    fi
     for uid in $game_ids; do
         case "$2" in
             *"iif lo uidrange $uid-$uid goto $LAST_RULE"*) ;;
@@ -67,6 +135,7 @@ prepare_game() {
         return 0
     fi
     # Like tether DNS, these jumps resolve once rust_trial_routes adds LAST_RULE.
+    record_tun_rules game "$game_ids" || return 1
     if ! game_rules add; then
         game_rules del 2>/dev/null || :
         # Only fall back if no partial exemption remains.
@@ -109,6 +178,71 @@ ensure_tun_routes() {
     tun_ready_for_uplink "$2"
 }
 
+# If a worker dies while evaluating a sample, don't wait on the missing
+# listener. The next pass arms a fresh one before reading network state.
+resident_disable() {
+    resident_active=0
+    resident_lost=1
+    exec 5>&-
+    log 'Resident worker disconnected. Continuing with per-pass checks.'
+    return 1
+}
+
+# Only one short request can be outstanding. Never interpret a response as
+# shell code. A broken pipe or stalled worker yields to the original loop.
+resident_request() {
+    [ "$resident_active" = 1 ] || return 1
+    local sent=0
+    trap '' PIPE
+    printf '%s\n' "$*" >&5 2>/dev/null || sent=1
+    trap - PIPE
+    if [ "$sent" = 0 ] && IFS= read -r -t 5 resident_reply <&5; then return 0; fi
+    resident_disable
+}
+
+resident_begin() {
+    local row view= verified=0
+    tun_verified=0
+    [ "$resident_active" = 1 ] || return 1
+    resident_request begin "$child" "$started" "$delay" "$IFACE" "$TABLE" "$DATA" "$BOOT_ID" || return 1
+    case "$resident_reply" in
+        gone) return 1 ;;
+        ip)
+            uplink=$(uplink_routes | "$SUPERVISOR" --supervisor uplink "$IFACE" "$TABLE" 5>&- 8>&-) ||
+                resident_disable
+            return ;;
+        snapshot) ;;
+        snapshot-ready) verified=1 ;;
+        *) resident_disable; return 1 ;;
+    esac
+    while IFS= read -r -t 2 row <&5; do
+        case "$row" in
+            end) uplink=$view; tun_verified=$verified; return 0 ;;
+            '-4 '*|'-6 '*|'default-rule '*)
+                if [ -n "$view" ]; then view="$view
+$row"; else view=$row; fi ;;
+            *) break ;;
+        esac
+    done
+    resident_disable
+}
+
+# The native proof is valid only for a previously healthy ordinary dual-stack
+# session. Startup, pending cleanup, game rules and repairs use fresh checks.
+verified_tun_pass() {
+    [ "$tun_verified" = 1 ] && [ "$backend" = rust ] && [ "$was_ready" = 1 ] &&
+        [ "$age" = 0 ] && [ "${game_compat:-0}" = 0 ] && [ -z "${game_ids:-}" ] &&
+        [ "${RUST_V6_CLEANUP_PENDING:-0}" = 0 ] &&
+        [ "$FIRST_RULE" = 8800 ] && [ "$LAST_RULE" = 8810 ]
+}
+
+resident_pause() {
+    if IFS= read -r -t 5 resident_reply 2>/dev/null <&5 && [ "$resident_reply" = wake ]; then
+        return 0
+    fi
+    resident_disable
+}
+
 # Arm before sampling routes. A change during the controller, hotspot or
 # notification checks then leaves a completed waiter for this same pass.
 arm_network_wait() {
@@ -143,9 +277,22 @@ supervisor_sleep() {
     trap 'exit 0' TERM INT
 }
 
+native_uplink_wait() {
+    [ "${IP:-}" = /system/bin/ip ] && [ "${IFACE:-}:${TABLE:-}" = minclash0:20882 ] &&
+        [ -n "${MODDIR:-}" ] && [ -x "${SUPERVISOR:-}" ] || return 1
+    local result=0
+    "$SUPERVISOR" --supervisor await-uplink "$MODDIR" "$1" "$2" </dev/null 5>&- 6>&- 8>&- 9>&- &
+    network_wait_pid=$!
+    wait "$network_wait_pid" || result=$?
+    network_wait_pid=
+    return "$result"
+}
+
 wait_retry_uplink() {
     local remaining="$1" previous="$2" next deadline
     deadline=$(( $(runtime_now) + remaining ))
+    if native_uplink_wait "$deadline" "$previous"; then return 0
+    elif [ "$?" = 2 ]; then return 1; fi
     while enabled; do
         arm_network_wait 1000
         next=$(uplink_snapshot)
@@ -203,20 +350,19 @@ notification_launch() {
     fi
 }
 
-sync_notification() {
-    local now heartbeat_boot heartbeat=0 attempt_boot attempt=0 user attempt_file
-    [ -f "$DATA/notification-on" ] || return 0
-    [ "$(cat "$DATA/state" 2>/dev/null)" != stopped ] || return 0
+notification_due_shell() {
+    local now heartbeat_boot heartbeat=0 attempt_boot attempt=0 attempt_file
+    [ "$(cat "$DATA/state" 2>/dev/null)" != stopped ] || return 1
     now=$(runtime_now)
     if [ -f "$DATA/notification-heartbeat" ] && read -r heartbeat_boot heartbeat < "$DATA/notification-heartbeat"; then
         case "$heartbeat" in ''|*[!0-9]*) heartbeat=0 ;; esac
         if [ "$heartbeat_boot" = "$BOOT_ID" ] && [ "$((now - heartbeat))" -ge 0 ] &&
-           [ "$((now - heartbeat))" -lt 60 ]; then return 0; fi
+           [ "$((now - heartbeat))" -lt 60 ]; then return 1; fi
     fi
     if [ -f "$DATA/notification-attempt" ] && read -r attempt_boot attempt < "$DATA/notification-attempt"; then
         case "$attempt" in ''|*[!0-9]*) attempt=0 ;; esac
         if [ "$attempt_boot" = "$BOOT_ID" ] && [ "$((now - attempt))" -ge 0 ] &&
-           [ "$((now - attempt))" -lt 60 ]; then return 0; fi
+           [ "$((now - attempt))" -lt 60 ]; then return 1; fi
     fi
     if attempt_file=$(mktemp "$DATA/notification-attempt.XXXXXX" 2>/dev/null); then
         if printf '%s %s\n' "$BOOT_ID" "$now" > "$attempt_file" &&
@@ -226,12 +372,33 @@ sync_notification() {
             rm -f "$attempt_file"
         fi
     fi
+    return 0
+}
+
+sync_notification() {
+    local user verdict=fallback
+    [ -f "$DATA/notification-on" ] || return 0
+    if [ "${resident_active:-0}" = 1 ] && resident_request notification; then verdict=$resident_reply; fi
+    case "$verdict" in
+        hold) return 0 ;;
+        notify) ;;
+        *) notification_due_shell || return 0 ;;
+    esac
     user=$(notification_user) || return 0
     notification_launch_allowed "$user" || return 0
+    [ -f "$DATA/notification-on" ] || return 0
     notification_launch "$user" || :
 }
 
 notification_heartbeat() {
+    if [ -x "${SUPERVISOR:-}" ] &&
+        "$SUPERVISOR" --supervisor heartbeat "$DATA" "$BOOT_ID" "$(runtime_now)" 2>/dev/null; then
+        return 0
+    fi
+    notification_heartbeat_shell
+}
+
+notification_heartbeat_shell() {
     local candidate
     candidate=$(mktemp "$DATA/notification-heartbeat.XXXXXX") || return 1
     if ! printf '%s %s\n' "$BOOT_ID" "$(runtime_now)" > "$candidate" ||

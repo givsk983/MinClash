@@ -35,6 +35,8 @@ public final class SettingsSearchCheck {
             "", "").isEmpty(), "optional space inside a bilingual title");
         require(new SettingsSearch("密码").match("backup", "管理", "备份与恢复",
             "", "").contains("加密"), "lazy settings available before opening");
+        require(new SettingsSearch("下雪模式").match("appearance", "常用", "外观",
+            "深色模式 · 石墨灰", "深浅色、氛围与桌面图标").contains("下雪模式"), "snow switch keyword");
         require(new SettingsSearch("下雪").match("appearance", "常用", "外观",
             "深色模式 · 石墨灰", "深浅色、氛围与桌面图标").contains("下雪"), "snow atmosphere keyword");
         require(new SettingsSearch("微雪").match("appearance", "常用", "外观",

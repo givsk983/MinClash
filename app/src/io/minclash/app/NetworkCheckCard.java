@@ -225,7 +225,7 @@ final class NetworkCheckCard extends LinearLayout {
         dotDrawables[index].setColor(color);
         LatencyBar bar = qualityBars[index];
         if (bar != null) {
-            float fraction = color == AppUi.MINT ? 1.0f
+            float fraction = !safe.endsWith(" ms") ? 0f : color == AppUi.MINT ? 1.0f
                 : color == AppUi.AMBER ? 0.62f
                 : color == AppUi.RED ? 0.28f : 0f;
             bar.setState(fraction, color);

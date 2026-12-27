@@ -13,6 +13,7 @@ unset MINCLASH_BUSYBOX_SHELL
 DATA=/data/adb/minclash
 CORE=$MODDIR/bin/mihomo
 SOCKET_REQUEST=$MODDIR/bin/socket-request
+SUPERVISOR=$MODDIR/bin/live-profile
 SOCKET=$DATA/control.sock
 PROFILE=$DATA/config.yaml
 LOG=$DATA/core.log
@@ -48,7 +49,8 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy
 enabled() { [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ]; }
 
 write_state() {
-    [ "$(cat "$DATA/state" 2>/dev/null)" != "$1" ] || return 0
+    local current=
+    if [ -f "$DATA/state" ] && IFS= read -r current < "$DATA/state" && [ "$current" = "$1" ]; then return 0; fi
     printf '%s\n' "$1" > "$DATA/state.new" && mv -f "$DATA/state.new" "$DATA/state"
 }
 
@@ -90,17 +92,17 @@ owned_priorities() {
 }
 
 forwarding_rule() {
-    "$IP" "$1" rule "$2" pref "$FORWARD_RULE" not iif lo goto "$LAST_RULE"
+    policy_rule "$1" rule "$2" pref "$FORWARD_RULE" not iif lo goto "$LAST_RULE"
 }
 
 tether_dns_rule() {
     # Android's dns_tether daemon must return real answers for native tethering.
     # Sharing mode captures client DNS in PREROUTING before it reaches this daemon.
-    "$IP" "$1" rule "$2" pref "$TETHER_DNS_RULE" iif lo uidrange 1052-1052 goto "$LAST_RULE"
+    policy_rule "$1" rule "$2" pref "$TETHER_DNS_RULE" iif lo uidrange 1052-1052 goto "$LAST_RULE"
 }
 
 prepare_tether_dns() {
-    printf '%s\n' "$BOOT_ID" > "$DATA/tether-dns-owned" &&
+    mark_owned tether-dns-owned &&
         tether_dns_rule -4 add && tether_dns_rule -6 add
 }
 
@@ -124,7 +126,7 @@ clean_tether_dns() {
 
 prepare_forwarding() {
     # Android should route tethering in both directions. Keep interception for local sockets.
-    printf '%s\n' "$BOOT_ID" > "$DATA/forwarding-owned" &&
+    mark_owned forwarding-owned &&
         forwarding_rule -4 add && forwarding_rule -6 add
 }
 
@@ -146,23 +148,57 @@ clean_forwarding() {
     rm -f "$DATA/forwarding-owned"
 }
 
+undo_tun_rules() {
+    local version boot family op batch_reply
+    policy_batch undo "$DATA" "$BOOT_ID" || return 1
+    [ "$batch_reply" != applied ] || return 0
+    {
+        read -r version boot || return 1
+        [ "$version" = v1 ] && [ "$boot" = "$BOOT_ID" ] || return 1
+        while read -r family op; do
+            case "$family" in -4|-6) ;; *) return 1 ;; esac
+            # A crash may precede the add. Use only exact inverse operations
+            # and let the subsequent two-family check identify leftovers.
+            case "$op" in
+                capture) set -- pref "$((FIRST_RULE + 1))" iif lo lookup "$TABLE" ;;
+                capture-game) set -- pref "$((FIRST_RULE + 2))" iif lo lookup "$TABLE" ;;
+                bypass) set -- pref "$FIRST_RULE" fwmark 0x1000000/0x1000000 goto "$LAST_RULE" ;;
+                end) set -- pref "$LAST_RULE" nop ;;
+                1[0-9][0-9][0-9][0-9]) set -- pref "$((FIRST_RULE + 1))" iif lo uidrange "$op-$op" goto "$LAST_RULE" ;;
+                *) return 1 ;;
+            esac
+            policy_rule "$family" rule del "$@" </dev/null 2>/dev/null || :
+        done
+    } < "$DATA/routes-intent"
+}
+
 clean_routes() {
-    local family priority rules
+    local family priority rules journal=0
     with_hotspot_lock 20 clean_hotspot || return 1
     clean_tether_dns || return 1
     clean_forwarding || return 1
     [ -f "$DATA/routes-owned" ] || return 0
     if [ "$(cat "$DATA/routes-owned")" = "$BOOT_ID" ]; then
+        if [ -f "$DATA/routes-intent" ]; then
+            journal=1
+            undo_tun_rules || return 1
+        elif [ -f "$DATA/routes-journaled" ]; then
+            # Never downgrade a damaged journal to legacy range deletion.
+            return 1
+        fi
         for family in -4 -6; do
-            rules=$("$IP" "$family" rule show) || return 1
-            for priority in $(printf '%s\n' "$rules" | owned_priorities); do
-                "$IP" "$family" rule del pref "$priority" 2>/dev/null || :
-            done
+            if [ "$journal" = 0 ]; then
+                # Older sessions have only the original boot ownership marker.
+                rules=$("$IP" "$family" rule show) || return 1
+                for priority in $(printf '%s\n' "$rules" | owned_priorities); do
+                    "$IP" "$family" rule del pref "$priority" 2>/dev/null || :
+                done
+            fi
             rules=$("$IP" "$family" rule show) || return 1
             [ -z "$(printf '%s\n' "$rules" | owned_priorities)" ] || return 1
         done
     fi
-    rm -f "$DATA/routes-owned"
+    rm -f "$DATA/routes-owned" && rm -f "$DATA/routes-intent" "$DATA/routes-intent.new" "$DATA/routes-journaled"
 }
 
 check_routes() {
@@ -191,9 +227,24 @@ check_routes() {
 }
 
 stop_core() {
-    local pid count=0
+    local pid count=0 outcome
     rm -f "$DATA/controller-ready"
     pid=$(read_pid core) || { rm -f "$DATA/core.pid" "$SOCKET" "$DATA/protection-core"; return; }
+    if [ -x "${SUPERVISOR:-}" ]; then
+        outcome=$("$SUPERVISOR" --supervisor stop-core "$pid" "$DATA" "$BOOT_ID" 5>&- 8>&-) || outcome=failed
+        case "$outcome" in
+            forced) log 'Core did not respond to SIGTERM. Sent SIGKILL.' ;;
+            stopped|gone|unsupported) ;;
+            *) [ ! -e "/proc/$pid" ] || { [ -z "$(process_stamp "$pid")" ] || return 1; } ;;
+        esac
+        if [ "$outcome" != unsupported ]; then
+            wait "$pid" 2>/dev/null || :
+            [ -z "$(read_pid core)" ] || return 1
+            rm -f "$DATA/core.pid" "$SOCKET" "$DATA/protection-core"
+            return
+        fi
+        [ "$(read_pid core)" = "$pid" ] || return 1
+    fi
     kill -TERM "$pid" 2>/dev/null || :
     while [ "$(read_pid core)" = "$pid" ] && [ "$count" -lt 80 ]; do
         sleep 0.1
@@ -263,115 +314,31 @@ tun6_ready() {
 }
 
 uplink_routes() {
+    # Keep Android ip table aliases. Frame empty address families too.
     local family
     for family in -4 -6; do
-        "$IP" "$family" route show table all 2>/dev/null |
-            awk -v family="$family" -v tun="$IFACE" '
-                $1 == "default" {
-                    dev = ""; via = ""; table = ""; down = 0
-                    for (i = 2; i <= NF; i++) {
-                        if ($i == "dev") dev = $(i+1)
-                        if ($i == "via") via = $(i+1)
-                        if ($i == "table") table = $(i+1)
-                        if ($i == "linkdown") down = 1
-                    }
-                    if (!down && dev != "" && dev != tun && dev != "lo" && dev !~ /^dummy/)
-                        print family, dev, (via == "" ? "-" : via), (table == "" ? "main" : table)
-                }
-            '
-    done | sort -u
+        "$IP" "$family" route show table all 2>/dev/null || :
+        printf '\000'
+    done
+    for family in -4 -6; do
+        "$IP" "$family" rule show 2>/dev/null || :
+        printf '\000'
+    done
 }
 
 uplink_snapshot() {
-    local routes family snapshot ipv4
-    routes=$(uplink_routes)
-    [ -n "$routes" ] || return 0
-    # Android can switch the default lookup rule while both physical route tables stay installed.
-    # A live IPv4 policy anchors IPv6 fallback only when Android supplies no IPv6 policy.
-    ipv4=
-    for family in -4 -6; do
-        snapshot=$("$IP" "$family" rule show 2>/dev/null |
-            ROUTES="$routes" IPV4="$ipv4" awk -v family="$family" -v tun_table="$TABLE" -v tun="$IFACE" '
-                BEGIN {
-                    n = split(ENVIRON["IPV4"], active, "\n")
-                    for (i = 1; i <= n; i++) {
-                        split(active[i], fields)
-                        if (fields[1] == "-4") active_dev[fields[2]] = 1
-                    }
-                    size = split(ENVIRON["ROUTES"], rows, "\n")
-                    for (i = 1; i <= size; i++) {
-                        split(rows[i], columns)
-                        if (columns[1] != family) continue
-                        route_tables[i] = columns[4]
-                        route_devs[i] = columns[2]
-                        by_table[columns[4]] = by_table[columns[4]] rows[i] "\n"
-                    }
-                }
-                function policy_digit(value) {
-                    return length(value) > 6 ? index("0123456789abcdef",
-                        substr(tolower(value), length(value)-4, 1))-1 : 0
-                }
-                NF == 8 && $2 == "from" && $3 == "all" && $4 == "fwmark" &&
-                $6 == "iif" && $7 == "lo" &&
-                ($8 == "unreachable" || $8 == "blackhole" || $8 == "prohibit") &&
-                $5 ~ /^0x(0|[[:xdigit:]]+0000)\/0x[[:xdigit:]]*ffff$/ {
-                    policy_seen = 1
-                    if (!selected_done) {
-                        blocked = 1
-                        selected_done = 1
-                    }
-                    next
-                }
-                NF == 9 && $2 == "from" && $3 == "all" && $4 == "fwmark" &&
-                $6 == "iif" && $7 == "lo" && $8 == "lookup" && $9 != tun_table && $9 != tun {
-                    if ($5 ~ /^0x(0|[[:xdigit:]]+0000)\/0x[[:xdigit:]]*ffff$/) {
-                        policy_seen = 1
-                        tables[++count] = $9
-                        marks[count] = $5
-                        if (!selected_done && ($9 in by_table)) {
-                            selected = by_table[$9]
-                            selected_done = 1
-                        }
-                    } else if ($5 ~ /^0x[[:xdigit:]]+\/0x[[:xdigit:]]*[13579bBdDfF]ffff$/) {
-                        # Android can assign a new netId while reusing the interface and table.
-                        net_ids[$9] = net_ids[$9] " " $5
-                        split($5, policy, "/")
-                        mark = policy_digit(policy[1])
-                        mask = policy_digit(policy[2])
-                        if (mark % 2 == 1 && policy[1] !~ /0000$/) {
-                            explicit[$9] = 1
-                            if (!(int(mark/4)%2 && int(mask/4)%2) &&
-                                !(int(mark/8)%2 && int(mask/8)%2)) public[$9] = 1
-                        }
-                    }
-                }
-                END {
-                    if (policy_seen) {
-                        if (blocked || selected == "") exit
-                    } else {
-                        for (i = 1; i <= size; i++) {
-                            if (!(i in route_tables)) continue
-                            if (n && !(route_devs[i] in active_dev)) continue
-                            table = route_tables[i]
-                            if (!(table in explicit) || (table in public))
-                                selected = selected rows[i] "\n"
-                        }
-                    }
-                    if (selected == "") exit
-                    printf "%s", selected
-                    for (i = 1; i <= count; i++)
-                        print "default-rule", family, marks[i], tables[i] net_ids[tables[i]]
-                }
-            ')
-        [ -z "$snapshot" ] || printf '%s\n' "$snapshot"
-        case "$snapshot" in
-            *"default-rule -4 "*) ipv4=$snapshot ;;
-        esac
-    done
+    # A complete empty dump is a valid offline state. Never combine partial
+    # native results with a later ip sample or bypass a custom ip frontend.
+    if [ "$IP" = /system/bin/ip ]; then
+        "$SUPERVISOR" --supervisor netlink "$IFACE" "$TABLE" 8>&- && return 0
+    fi
+    uplink_routes | "$SUPERVISOR" --supervisor uplink "$IFACE" "$TABLE" 8>&-
 }
 
 wait_boot_uplink() {
     log 'Waiting for a system uplink at boot.'
+    if native_uplink_wait boot ''; then return 0
+    elif [ "$?" = 2 ]; then return 1; fi
     while enabled; do
         arm_network_wait 1000
         if [ -n "$(uplink_snapshot)" ]; then
@@ -385,6 +352,7 @@ wait_boot_uplink() {
 
 trim_log() {
     local bytes
+    if [ "${resident_active:-0}" = 1 ] && [ "${1:-}" != retry ]; then return 0; fi
     [ -f "$LOG" ] || return 0
     bytes=$(wc -c < "$LOG" 2>/dev/null) || return 0
     if [ "$bytes" -gt 524288 ]; then
@@ -420,10 +388,13 @@ $addresses"
 }
 
 run_supervisor() {
+    local route_journal=0
+    local resident_active=${3:-0} resident_reply resident_lost tun_verified
     local direct_seq=0 direct_identity
     local uplink= delay=0 healthy_since= network_wait_pid= network_woke=0
-    local child startup_deadline startup_failed age was_ready mode_restored failure last_failure mode
-    local current_uplink route_failed rebuild_now policy_stamp policy_applied
+    local child started age was_ready mode_restored failure last_failure mode
+    local sample decision action
+    local current_uplink route_failed policy_stamp policy_applied
     local last_uplink handoff_pending
     local game_ids game_compat game_stamp
     local backend=${2:-go} startup_fallback=0
@@ -445,200 +416,268 @@ run_supervisor() {
         write_state waiting_network
         wait_boot_uplink || return 0
     fi
-    while enabled; do
-        if [ "$backend" = rust ]; then rust_trial_allowed || break; fi
-        rebuild_now=0
-        write_state starting
-        uplink=$(uplink_snapshot)
-        if check_routes && { [ "$backend" = go ] || rust_refresh_profile; }; then
-            printf '%s\n' "$BOOT_ID" > "$DATA/routes-owned" || fail 'Cannot record routing ownership.'
-            prepare_tether_dns && prepare_forwarding || fail 'Could not preserve Android tethering routes and DNS.'
-            prepare_keepalive || fail 'Cannot save TCP keepalive state.'
-            prepare_webrtc || fail 'Cannot save WebRTC filter state.'
-            if [ -f "$DATA/protection.json" ] && command -v profile_stamp >/dev/null 2>&1; then
-                policy_stamp=$(profile_stamp "$DATA/protection.json") || policy_stamp=error
-            else
-                policy_stamp=absent
-            fi
-            if [ "$backend" = rust ]; then
-                prepare_game || fail 'Could not prepare game acceleration routes.'
-                direct_identity=initial
-                publish_direct_network "$uplink"
-                MINCLASH_GAME_COMPAT="$game_compat" \
-                MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
-                    "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
-            else
-                SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
-                    "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 8>&- &
-            fi
-            child=$!
-            last_uplink=
-            handoff_pending=0
-            startup_failed=0
-            if save_pid core "$child"; then
-                startup_deadline=$(($(runtime_now) + 45))
-                age=0
-                last_failure=
-                was_ready=0
-                mode_restored=0
-                policy_applied=0
-                healthy_since=
-                while enabled && read_pid core >/dev/null; do
-                    # Mihomo handles uplink changes in place. Rebuild only if routing
-                    # or the controller actually fails its health checks.
-                    if [ "$was_ready" = 0 ]; then arm_network_wait 1000 "$child"
-                    else arm_network_wait 3000 "$child"; fi
-                    uplink=$(uplink_snapshot)
-                    if [ "$backend" = rust ]; then publish_direct_network "$uplink"; fi
-                    if [ "$backend" = rust ] && [ "$uplink" != "$last_uplink" -o "$handoff_pending" = 1 ]; then
-                        # Recheck once on the next normal pass for dials already
-                        # in flight. Never delay the first sweep or restart TUN.
-                        handoff_pending=0
-                        case "
-$uplink" in
-                            *"
--4 wlan"*|*"
--6 wlan"*)
-                                [ "$uplink" = "$last_uplink" ] || handoff_pending=1
-                                "$SOCKET_REQUEST" --wifi-handoff "$child" 8>&- ||
-                                    log 'Wi-Fi handoff unavailable; retaining system socket behavior.'
-                                ;;
-                        esac
-                        last_uplink=$uplink
-                    fi
-                    failure=
-                    route_failed=0
-                    if [ "$backend" = rust ] && ! rust_trial_allowed; then break; fi
-                    if [ "$backend" = rust ] && ! check_game_binding; then break; fi
-                    if ! ensure_tun_routes "$backend" "$uplink"; then
-                        route_failed=1
-                        # Repair against fresh policy immediately. Never wait on a
-                        # stale snapshot or infer a healthy link from stale rules.
-                        if [ "$was_ready" = 1 ]; then
-                            current_uplink=$(uplink_snapshot)
-                            if [ "$backend" = rust ]; then publish_direct_network "$current_uplink"; fi
-                            if ensure_tun_routes "$backend" "$current_uplink"; then
-                                route_failed=0
-                            elif [ "$current_uplink" = "$uplink" ]; then
-                                # A newly advertised IPv6 route can precede
-                                # address setup. Give a working IPv4 TUN one
-                                # short repair pass before tearing it down.
-                                if [ "$backend" != rust ] || ! has_ipv6_uplink "$uplink" ||
-                                   ! tun_ready || tun6_ready; then
-                                    log "Rebuilding the connection because required $backend TUN routing is unavailable."
-                                    break
-                                fi
-                            fi
-                            uplink="$current_uplink"
-                        fi
-                    fi
-                    if [ "$route_failed" = 1 ]; then
-                        failure="required $backend TUN routing is unavailable"
-                    elif ! controller_probe; then
-                        failure='Mihomo local controller is unavailable'
-                    elif [ "$mode_restored" = 0 ]; then
-                        mode=$(cat "$DATA/mode" 2>/dev/null) || mode=
-                        case "$mode" in
-                            rule|global|direct)
-                                apply_mode "$mode" || failure='Mihomo could not restore the selected mode' ;;
-                            '') ;;
-                            *) log 'Ignoring an invalid saved proxy mode.' ;;
-                        esac
-                        [ -n "$failure" ] || mode_restored=1
-                    fi
-                    if [ -z "$failure" ]; then
-                        if [ "$policy_applied" = 0 ]; then
-                            if command -v profile_stamp >/dev/null 2>&1 &&
-                               [ "$(profile_stamp "$DATA/protection.json" 2>/dev/null || printf error)" != "$policy_stamp" ]; then
-                                log 'Rebuilding the connection because the protection policy changed during startup.'
-                                rebuild_now=1
-                                break
-                            fi
-                            if [ "$backend" = go ] || protection_has_state; then
-                                protection_command mark || break
-                            fi
-                            policy_applied=1
-                        fi
-                        : > "$DATA/controller-ready"
-                        if [ -z "$uplink" ]; then
-                            write_state waiting_network
-                        else
-                            write_state running
-                        fi
-                        with_hotspot_lock 0 sync_hotspot_status "$uplink" || :
-                        sync_notification
-                        # A core that repeatedly starts and immediately dies
-                        # must not receive a new free restart on every launch.
-                        if [ "$delay" -gt 0 ]; then
-                            if [ -z "$healthy_since" ]; then healthy_since=$(runtime_now)
-                            elif [ "$(runtime_now)" -ge $((healthy_since + 30)) ]; then delay=0; fi
-                        fi
-                        age=0
-                        last_failure=
-                        was_ready=1
-                        startup_fallback=0
-                    else
-                        healthy_since=
-                        rm -f "$DATA/controller-ready"
-                        write_state starting
-                        age=$((age + 1))
-                        if [ "$was_ready" = 1 ] && { [ "$last_failure" = "$failure" ] || [ "$age" -ge 3 ]; }; then
-                            log "Rebuilding the connection because $failure."
-                            break
-                        fi
-                        last_failure=$failure
-                        if [ "$was_ready" = 0 ] && [ "$(runtime_now)" -ge "$startup_deadline" ]; then
-                            log "Connection did not become ready within 45 seconds because $failure."
-                            startup_failed=1
-                            break
-                        fi
-                    fi
-                    trim_log
-                    if [ "$was_ready" = 0 ]; then
-                        supervisor_sleep 1
-                    elif [ "$age" -gt 0 ]; then
-                        cancel_network_wait
-                        arm_network_wait 200 "$child"
-                        supervisor_sleep 0.2
-                    else
-                        supervisor_sleep 3
-                    fi
-                done
-                if [ "$was_ready" = 0 ] && ! read_pid core >/dev/null; then startup_failed=1; fi
-            else
-                kill -TERM "$child" 2>/dev/null || :
+    # Rust drives the lifecycle. Keep the daemon PID, locks, signal traps
+    # and Android operations in this shell. A lost reply can be recomputed
+    # from phase/outcome without repeating the completed side effect.
+    local phase=init outcome=start instruction
+    while :; do
+        if resident_request complete "$outcome"; then
+            instruction=$resident_reply
+        elif [ "$phase:$outcome" = probe:healthy ]; then
+            instruction="probe $delay"
+        else
+            instruction=$("$SUPERVISOR" --supervisor step "$phase" "$outcome" "$delay" 8>&-) ||
+                fail 'Cannot recover the supervisor transition.'
+        fi
+        read -r phase delay <<EOF
+$instruction
+EOF
+        case "$phase" in
+            launch|probe|retry|fallback)
+                if ! enabled; then outcome=disabled; continue; fi ;;
+        esac
+        case "$phase" in
+            launch)
+                if [ "$backend" = rust ] && ! rust_trial_allowed; then outcome=disabled; continue; fi
+                supervisor_launch ;;
+            probe)
+                outcome=invalid
+                supervisor_probe ;;
+            clean|clean-startup|clean-now)
+                cancel_network_wait
+                stop_core && clean_routes || fail 'Could not stop the previous core.'
                 wait "$child" 2>/dev/null || :
-                startup_failed=1
-            fi
-            cancel_network_wait
-            stop_core && clean_routes || fail 'Could not stop the previous core.'
-            wait "$child" 2>/dev/null || :
-            [ "$rebuild_now" = 0 ] || continue
-            if [ "$startup_fallback" = 1 ] && [ "$startup_failed" = 1 ] && enabled && [ -x "$CORE" ]; then
+                outcome=cleaned
+                if [ "$phase" = clean-startup ] && [ "$startup_fallback" = 1 ] && [ -x "$CORE" ]; then
+                    outcome=compatible
+                fi ;;
+            fallback)
                 log 'Rust did not become ready. Starting Go Mihomo for this session.'
                 backend=go
                 startup_fallback=0
                 save_pid daemon "$$" "$backend" || fail 'Could not record supervisor backend.'
-                continue
-            fi
-        fi
-        enabled || break
-        write_state retrying
-        if [ "$delay" = 0 ]; then
-            delay=1
-            log 'TUN inactive. Retrying immediately.'
-            continue
-        fi
-        log "Mihomo TUN inactive. Retrying in ${delay}s."
-        trim_log
-        if wait_retry_uplink "$delay" "$uplink"; then
-            log 'System uplink changed. Rebuilding TUN before retry delay elapsed.'
-            delay=1
-            continue
-        fi
-        delay=$((delay * 2))
-        [ "$delay" -le 60 ] || delay=60
+                outcome=switched ;;
+            retry)
+                write_state retrying
+                outcome=elapsed
+                if [ "$delay" = 0 ]; then
+                    log 'TUN inactive. Retrying immediately.'
+                else
+                    log "Mihomo TUN inactive. Retrying in ${delay}s."
+                    trim_log retry
+                    if wait_retry_uplink "$delay" "$uplink"; then
+                        log 'System uplink changed. Rebuilding TUN before retry delay elapsed.'
+                        outcome=changed
+                    fi
+                fi ;;
+            exit) return 0 ;;
+            *) fail 'Invalid supervisor operation.' ;;
+        esac
     done
+}
+
+supervisor_launch() {
+    outcome=blocked
+    write_state starting
+    uplink=$(uplink_snapshot)
+    if check_routes && { [ "$backend" = go ] || rust_refresh_profile; }; then
+        begin_route_session "$backend" || fail 'Cannot record routing ownership.'
+        prepare_tether_dns && prepare_forwarding || fail 'Could not preserve Android tethering routes and DNS.'
+        prepare_keepalive || fail 'Cannot save TCP keepalive state.'
+        prepare_webrtc || fail 'Cannot save WebRTC filter state.'
+        if [ -f "$DATA/protection.json" ] && command -v profile_stamp >/dev/null 2>&1; then
+            policy_stamp=$(profile_stamp "$DATA/protection.json") || policy_stamp=error
+        else
+            policy_stamp=absent
+        fi
+        if [ "$backend" = rust ]; then
+            prepare_game || fail 'Could not prepare game acceleration routes.'
+            direct_identity=initial
+            publish_direct_network "$uplink"
+            MINCLASH_GAME_COMPAT="$game_compat" \
+            MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
+                "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
+        else
+            SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
+                "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
+        fi
+        child=$!
+        last_uplink=
+        handoff_pending=0
+        if save_pid core "$child"; then
+            started=$(runtime_now)
+            age=0
+            last_failure=ok
+            was_ready=0
+            mode_restored=0
+            policy_applied=0
+            healthy_since=-
+            outcome=started
+        else
+            kill -TERM "$child" 2>/dev/null || :
+            wait "$child" 2>/dev/null || :
+            outcome=unrecorded
+        fi
+    fi
+}
+
+supervisor_probe() {
+    resident_lost=0
+    # Mihomo handles uplink changes in place. Rebuild only if routing
+    # or the controller actually fails its health checks.
+    if ! resident_begin; then
+        if ! read_pid core >/dev/null; then
+            outcome=exited
+            [ "$was_ready" = 1 ] || outcome=early-exit
+            return 0
+        fi
+        # A disagreement about process identity must never reuse
+        # this resident session's listener or readiness proof.
+        if [ "$resident_active" = 1 ]; then resident_disable || :; fi
+        resident_lost=0
+        if [ "$was_ready" = 0 ]; then arm_network_wait 1000 "$child"
+        else arm_network_wait 3000 "$child"; fi
+        uplink=$(uplink_snapshot)
+    fi
+    [ "$uplink" = "$last_uplink" ] || tun_verified=0
+    if [ "$backend" = rust ]; then publish_direct_network "$uplink"; fi
+    if [ "$backend" = rust ] && [ "$uplink" != "$last_uplink" -o "$handoff_pending" = 1 ]; then
+        # Recheck once on the next normal pass for dials already
+        # in flight. Never delay the first sweep or restart TUN.
+        handoff_pending=0
+        case "
+$uplink" in
+            *"
+-4 wlan"*|*"
+-6 wlan"*)
+                [ "$uplink" = "$last_uplink" ] || handoff_pending=1
+                if [ -x "${SUPERVISOR:-}" ]; then
+                    "$SUPERVISOR" --supervisor wifi-handoff "$child" "$DATA" "$BOOT_ID" 5>&- 8>&- >/dev/null ||
+                        log 'Wi-Fi handoff unavailable; retaining system socket behavior.'
+                else
+                    "$SOCKET_REQUEST" --wifi-handoff "$child" 8>&- ||
+                        log 'Wi-Fi handoff unavailable; retaining system socket behavior.'
+                fi
+                ;;
+        esac
+        last_uplink=$uplink
+    fi
+    failure=
+    sample=ok
+    route_failed=0
+    if [ "$backend" = rust ] && ! rust_trial_allowed; then return 0; fi
+    if [ "$backend" = rust ] && ! check_game_binding; then return 0; fi
+    if ! verified_tun_pass && ! ensure_tun_routes "$backend" "$uplink"; then
+        route_failed=1
+        # Repair against fresh policy immediately. Never wait on a
+        # stale snapshot or infer a healthy link from stale rules.
+        if [ "$was_ready" = 1 ]; then
+            current_uplink=$(uplink_snapshot)
+            if [ "$backend" = rust ]; then publish_direct_network "$current_uplink"; fi
+            if ensure_tun_routes "$backend" "$current_uplink"; then
+                route_failed=0
+            elif [ "$current_uplink" = "$uplink" ]; then
+                # A newly advertised IPv6 route can precede
+                # address setup. Give a working IPv4 TUN one
+                # short repair pass before tearing it down.
+                if [ "$backend" != rust ] || ! has_ipv6_uplink "$uplink" ||
+                   ! tun_ready || tun6_ready; then
+                    log "Rebuilding the connection because required $backend TUN routing is unavailable."
+                    outcome=rebuild
+                    return 0
+                fi
+            fi
+            uplink="$current_uplink"
+        fi
+    fi
+    if [ "$route_failed" = 1 ]; then
+        sample=route
+        failure="required $backend TUN routing is unavailable"
+    elif ! controller_probe; then
+        sample=controller
+        failure='Mihomo local controller is unavailable'
+    elif [ "$mode_restored" = 0 ]; then
+        mode=$(cat "$DATA/mode" 2>/dev/null) || mode=
+        case "$mode" in
+            rule|global|direct)
+                apply_mode "$mode" || { sample=mode; failure='Mihomo could not restore the selected mode'; } ;;
+            '') ;;
+            *) log 'Ignoring an invalid saved proxy mode.' ;;
+        esac
+        [ -n "$failure" ] || mode_restored=1
+    fi
+    if [ -z "$failure" ]; then
+        if [ "$policy_applied" = 0 ]; then
+            if command -v profile_stamp >/dev/null 2>&1 &&
+               [ "$(profile_stamp "$DATA/protection.json" 2>/dev/null || printf error)" != "$policy_stamp" ]; then
+                log 'Rebuilding the connection because the protection policy changed during startup.'
+                outcome=policy-changed
+                return 0
+            fi
+            if [ "$backend" = go ] || protection_has_state; then
+                protection_command mark || return 0
+            fi
+            policy_applied=1
+        fi
+        : > "$DATA/controller-ready"
+        if [ -z "$uplink" ]; then
+            write_state waiting_network
+        else
+            write_state running
+        fi
+        with_hotspot_lock 0 sync_hotspot_status "$uplink" || :
+        sync_notification
+        startup_fallback=0
+    else
+        rm -f "$DATA/controller-ready"
+        write_state starting
+    fi
+    # Mirror each acknowledged transition for failover. A healthy
+    # non-resident pass without backoff needs no helper process.
+    if [ "$resident_active:$sample:$was_ready:$age:$delay" = 0:ok:1:0:0 ]; then
+        action=healthy
+    else
+        if resident_request observe "$sample"; then
+            decision=$resident_reply
+        else
+            decision=$("$SUPERVISOR" --supervisor health "$(runtime_now)" "$started" \
+                "$delay" "$was_ready" "$healthy_since" "$age" "$last_failure" "$sample" 8>&-) ||
+                fail 'Cannot evaluate supervisor health.'
+        fi
+        read -r action delay was_ready healthy_since age last_failure <<EOF
+$decision
+EOF
+    fi
+    case "$action" in
+        rebuild)
+            log "Rebuilding the connection because $failure."
+            outcome=rebuild
+            return 0 ;;
+        timeout)
+            log "Connection did not become ready within 45 seconds because $failure."
+            outcome=timeout
+            return 0 ;;
+        healthy|starting|recheck) ;;
+        *) fail 'Invalid supervisor decision.' ;;
+    esac
+    outcome=$action
+    trim_log
+    [ "$resident_lost" = 0 ] || return 0
+    if [ "$resident_active" = 1 ]; then
+        # A lost worker may have consumed a network event.
+        # Resample immediately with a fresh waiter on failure.
+        resident_pause || :
+        return 0
+    fi
+    case "$action" in
+        starting) supervisor_sleep 1 ;;
+        recheck)
+            cancel_network_wait
+            arm_network_wait 200 "$child"
+            supervisor_sleep 0.2 ;;
+        healthy) supervisor_sleep 3 ;;
+    esac
+    return 0
 }
 
 start() {
@@ -669,11 +708,24 @@ start() {
     rm -f "$DATA/protection-degraded"
     write_state starting || fail 'Cannot write MinClash state.'
     if [ "$BB" = /system/bin/toybox ]; then
-        /system/bin/nohup /system/bin/sh "$MODDIR/control.sh" run "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
+        /system/bin/nohup "$SUPERVISOR" --supervisor launch "$BB" "$MODDIR/control.sh" "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
     else
-        "$BB" nohup "$BB" sh "$MODDIR/control.sh" run "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
+        "$BB" nohup "$SUPERVISOR" --supervisor launch "$BB" "$MODDIR/control.sh" "${1:-manual}" "$backend" </dev/null >> "$LOG" 2>&1 9>&- &
     fi
-    local count=0
+    await_supervisor "$!"
+}
+
+await_supervisor() {
+    local count=0 reply
+    reply=$("$SUPERVISOR" --supervisor await-daemon "$1" "$DATA" "$BOOT_ID" 5>&- 8>&- 9>&-) || reply=failed
+    case "$reply" in
+        ready) return 0 ;;
+        unsupported) ;;
+        *)
+            # Another launch may have won daemon.lock.
+            read_pid daemon >/dev/null && return 0
+            fail 'Could not start the supervisor. Check logs.' ;;
+    esac
     until read_pid daemon >/dev/null; do
         [ "$count" -lt 20 ] || fail 'Could not start the supervisor. Check logs.'
         sleep 0.1
@@ -681,24 +733,40 @@ start() {
     done
 }
 
-stop() {
-    local pid count=0
-    if pid=$(read_pid daemon); then
-        kill -TERM "$pid" 2>/dev/null || :
-        while [ "$(read_pid daemon)" = "$pid" ] && [ "$count" -lt 150 ]; do
-            sleep 0.1
-            count=$((count + 1))
-        done
-        if [ "$(read_pid daemon)" = "$pid" ]; then
-            log 'MinClash supervisor did not respond to SIGTERM. Sending SIGKILL.'
-            kill -KILL "$pid" 2>/dev/null || :
-            count=0
-            while [ "$(read_pid daemon)" = "$pid" ] && [ "$count" -lt 10 ]; do
+stop_supervisor() {
+    local pid=$1 count=0 reply
+    reply=$("$SUPERVISOR" --supervisor stop-daemon "$pid" "$DATA" "$BOOT_ID" 5>&- 8>&- 9>&-) || return 1
+    case "$reply" in
+        forced) log 'MinClash supervisor did not respond to SIGTERM. Sent SIGKILL.' ;;
+        stopped|gone) ;;
+        unsupported)
+            [ "$(read_pid daemon)" = "$pid" ] || return 1
+            kill -TERM "$pid" 2>/dev/null || :
+            while [ "$(read_pid daemon)" = "$pid" ] && [ "$count" -lt 150 ]; do
                 sleep 0.1
                 count=$((count + 1))
             done
-            [ "$(read_pid daemon)" != "$pid" ] || fail 'The supervisor is still stopping. Check logs.'
-        fi
+            if [ "$(read_pid daemon)" = "$pid" ]; then
+                log 'MinClash supervisor did not respond to SIGTERM. Sending SIGKILL.'
+                kill -KILL "$pid" 2>/dev/null || :
+                count=0
+                while [ "$(read_pid daemon)" = "$pid" ] && [ "$count" -lt 10 ]; do
+                    sleep 0.1
+                    count=$((count + 1))
+                done
+                [ "$(read_pid daemon)" != "$pid" ] || fail 'The supervisor is still stopping. Check logs.'
+            fi
+        ;;
+        *) return 1 ;;
+    esac
+    # Never clean up a replacement session.
+    ! read_pid daemon >/dev/null
+}
+
+stop() {
+    local pid
+    if pid=$(read_pid daemon); then
+        stop_supervisor "$pid" || fail 'The supervisor is still stopping. Check logs.'
     fi
     stop_core && clean_routes || fail 'Could not stop the core.'
     write_state stopped
@@ -816,27 +884,46 @@ profile_session() {
     fi
 }
 
+status_processes() {
+    local summary heartbeat=-
+    hotspot_enabled= sent= received=
+    if [ "${1:-}" = status-notification ]; then heartbeat=$(runtime_now); fi
+    if summary=$("$SUPERVISOR" --supervisor app-status "$DATA" "$BOOT_ID" "$heartbeat" 2>/dev/null); then
+        read -r state status_backend core_session hotspot_enabled hotspot_value hotspot_cause sent received <<EOF
+$summary
+EOF
+        case "$status_backend" in
+            go|rust|-) [ -n "$core_session" ] && return 0 ;;
+        esac
+    fi
+    hotspot_enabled=
+    if [ "$heartbeat" != - ]; then notification_heartbeat_shell || :; fi
+    status_backend=$(read_pid daemon backend) || status_backend=-
+    core_session=$(read_pid core session) || core_session=-
+    if [ "$status_backend" != - ]; then
+        state=$(cat "$DATA/state" 2>/dev/null) || state=starting
+    elif [ "$core_session" != - ] || [ "$(cat "$DATA/routes-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
+        [ "$(cat "$DATA/forwarding-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
+        [ "$(cat "$DATA/tether-dns-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
+        [ "$(cat "$DATA/hotspot-owned" 2>/dev/null)" = "$BOOT_ID" ]; then
+        state=orphaned
+    else
+        state=stopped
+    fi
+}
+
 case "${1:-}" in
+    run-resident) run_supervisor "${2:-manual}" "${3:-go}" 1; exit ;;
     run) run_supervisor "${2:-manual}" "${3:-go}"; exit ;;
     import|validate|replace-profile) check_profile "$1"; exit ;;
     api) api; exit ;;
     notification-heartbeat) notification_heartbeat; exit ;;
     status|status-notification)
-        [ "$1" != status-notification ] || notification_heartbeat
-        if read_pid daemon >/dev/null; then
-            state=$(cat "$DATA/state" 2>/dev/null) || state=starting
-        elif read_pid core >/dev/null || [ "$(cat "$DATA/routes-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
-            [ "$(cat "$DATA/forwarding-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
-            [ "$(cat "$DATA/tether-dns-owned" 2>/dev/null)" = "$BOOT_ID" ] ||
-            [ "$(cat "$DATA/hotspot-owned" 2>/dev/null)" = "$BOOT_ID" ]; then
-            state=orphaned
-        else
-            state=stopped
-        fi
+        status_processes "$1"
         printf 'state=%s\n' "$state"
         echo health=1
         core_up=0
-        if core_session=$(read_pid core session); then
+        if [ "$core_session" != - ]; then
             echo core_running=1
             printf 'core_session=%s\n' "$core_session"
             core_up=1
@@ -858,11 +945,13 @@ case "${1:-}" in
         if enabled; then echo enabled=1; else echo enabled=0; fi
         if [ -x "$SOCKET_REQUEST" ]; then echo control=1; fi
         echo hotspot=1
-        if [ -f "$DATA/hotspot-on" ]; then echo hotspot_enabled=1; else echo hotspot_enabled=0; fi
-        printf 'hotspot_state=%s\n' "$(cat "$DATA/hotspot-state" 2>/dev/null)"
-        printf 'hotspot_reason=%s\n' "$(cat "$DATA/hotspot-reason" 2>/dev/null)"
-        if [ -s "$DATA/hotspot-traffic" ]; then
-            read -r sent received < "$DATA/hotspot-traffic"
+        if [ -n "$hotspot_enabled" ]; then
+            printf 'hotspot_enabled=%s\nhotspot_state=%s\nhotspot_reason=%s\n' "$hotspot_enabled" "$hotspot_value" "$hotspot_cause"
+        else
+            hotspot_report
+            if [ -s "$DATA/hotspot-traffic" ]; then read -r sent received < "$DATA/hotspot-traffic"; fi
+        fi
+        if [ -n "$sent" ] && [ -n "$received" ]; then
             printf 'hotspot_sent=%s\nhotspot_received=%s\n' "$sent" "$received"
         fi
         echo notification_recovery=1
@@ -880,7 +969,7 @@ case "${1:-}" in
         fi
         echo traffic_summary=1
         echo app_traffic=1
-        if [ -f "$MODDIR/rust-trial.sh" ] && rust_trial_active; then
+        if [ -f "$MODDIR/rust-trial.sh" ] && [ "$status_backend" = rust ]; then
             echo core_backend=rust
             if [ "$core_up" = 1 ] && [ -f "$DATA/rust-trial/system-dns.state" ]; then
                 printf 'system_dns=%s\n' "$(cat "$DATA/rust-trial/system-dns.state")"

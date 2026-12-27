@@ -46,8 +46,8 @@ public final class LatencyOverviewCheck {
         var b = new Controller.Group("B", "A", List.of(), false, false, false);
         require(Controller.route(a, Controller.groupIndex(List.of(a, b))).equals(List.of("B")),
             "indexed groups stop at a cycle");
-        require(NetworkCheck.CLOUDFLARE.expectedStatus == 204
-            && NetworkCheck.CLOUDFLARE.endpoint.toString().equals("https://cp.cloudflare.com/generate_204"),
+        require(NetworkCheck.CLOUDFLARE.expectedStatus == 200
+            && NetworkCheck.CLOUDFLARE.endpoint.toString().equals("https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"),
             "unified-delay compatible Cloudflare endpoint");
         System.out.println("PASS: latency overview, nested Rust and Go groups, direct mode and Cloudflare target");
     }

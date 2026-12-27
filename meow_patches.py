@@ -311,6 +311,22 @@ async fn connections_json(state: &AppState) -> String {''')
     apply_direct_health(plan, overlay)
     apply_udp_ingress(plan, overlay)
     apply_private_dns(plan, overlay, tun)
+    client = "crates/meow-dns/src/client.rs"
+    common = "crates/meow-common/src/socket_protect.rs"
+    tcp = "pub async fn connect_tcp(addr: SocketAddr) -> io::Result<TcpStream> {"
+    replace(common, tcp, '''#[cfg(target_os = "android")]
+tokio::task_local! { pub static MINCLASH_DNS_TCP: (); }
+
+''' + tcp)
+    connect = "            let tcp = factory().connect_tcp(addr).await?;"
+    replace(client, connect, '''            #[cfg(target_os = "android")]
+            let tcp = meow_common::socket_protect::MINCLASH_DNS_TCP
+                .scope((), factory().connect_tcp(addr)).await?;
+            #[cfg(not(target_os = "android"))]
+''' + connect)
+    anchor = "    async fn tls_exchange_pooled(\n"
+    replace(client, anchor, (overlay / "dns_recovery.rs").read_text(encoding="utf-8") +
+            '\n    #[cfg(feature = "encrypted")]\n    async fn minclash_pooled_attempt(\n')
     plan.write()
 
 

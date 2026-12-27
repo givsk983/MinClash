@@ -426,9 +426,12 @@ fn apply(module: &Path, data: &Path, _busybox: &OsStr, input: impl BufRead) -> R
     saved.rename_to(&profile, &directory).map_err(|_| Failure::Uncertain)
 }
 
+mod supervisor;
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
+        [flag, ..] if flag == "--supervisor" => return supervisor::main(),
         [flag] if flag == "--protocol" => {
             println!("1");
             return ExitCode::SUCCESS;

@@ -2,6 +2,8 @@
 # Run the real Rust routing and supervisor loops against a simulated dual-stack TUN.
 set -eu
 CONTROL=${1:?Pass the control.sh path}
+SUPERVISOR=${2:-${CONTROL%/*}/bin/live-profile}
+[ -x "$SUPERVISOR" ] || { echo "Pass the compiled supervisor as the second argument." >&2; exit 1; }
 DATA=$(mktemp -d)
 mkdir "$DATA/rust-trial"
 SOCKET_REQUEST=true

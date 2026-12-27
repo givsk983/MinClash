@@ -1,12 +1,36 @@
 #!/system/bin/sh
 set -eu
 CONTROL=${1:?Pass the control.sh path}
+SUPERVISOR=${2:-${CONTROL%/*}/bin/live-profile}
+[ -x "$SUPERVISOR" ] || { echo "Pass the compiled supervisor as the second argument." >&2; exit 1; }
 DATA=$(mktemp -d)
 trap 'rm -f "$DATA"/*; rmdir "$DATA"' EXIT
 BOOT_ID=boot
 . "${CONTROL%/*}/runtime.sh"
 clock=100
 runtime_now() { printf '%s\n' "$clock"; }
+# A native result must not run a second wait. Unsupported native reads
+# resume the existing helper path with the original deadline.
+(
+    IP=/system/bin/ip IFACE=minclash0 TABLE=20882 MODDIR=$DATA
+    SUPERVISOR=$DATA/waiter
+    printf '#!%s\n' "$(if [ -x /system/bin/sh ]; then echo /system/bin/sh; else command -v sh; fi)" > "$SUPERVISOR"
+    cat >> "$SUPERVISOR" <<'EOF'
+[ "$1:$2:$4:$5" = "--supervisor:await-uplink:106:mobile" ] || exit 99
+exit "$WAITER_RESULT"
+EOF
+    chmod 700 "$SUPERVISOR"
+    enabled() { :; }
+    arm_network_wait() { fallback=1; }
+    uplink_snapshot() { echo wifi; }
+    export WAITER_RESULT
+    for WAITER_RESULT in 0 2 1; do
+        fallback=0 result=0
+        wait_retry_uplink 6 mobile || result=$?
+        case "$WAITER_RESULT:$result:$fallback" in 0:0:0|2:1:0|1:0:1) ;; *) exit 1 ;; esac
+        [ -z "${network_wait_pid:-}" ]
+    done
+)
 # A new uplink interrupts failure backoff on the first usable snapshot.
 (
     elapsed="$DATA/retry-waits"
@@ -34,7 +58,7 @@ runtime_now() { printf '%s\n' "$clock"; }
     # synchronizing notifications. A failed helper must use the timer instead.
     : > "$elapsed"
     SOCKET_REQUEST="$DATA/watch"
-    printf '#!%s\nexit "$WAKE"\n' "$(command -v sh)" > "$SOCKET_REQUEST"
+    printf '#!%s\nexit "$WAKE"\n' "$(if [ -x /system/bin/sh ]; then echo /system/bin/sh; else command -v sh; fi)" > "$SOCKET_REQUEST"
     chmod 700 "$SOCKET_REQUEST"
     export WAKE
     for WAKE in 2 3 0 1; do
@@ -267,7 +291,7 @@ launch 3'
     : > "$events"
     state= clock=0 launches=0
     MODDIR=$DATA CORE=$DATA/mock-go MINCLASH_TCP_KEEPALIVE=off
-    printf '#!%s\nexit 0\n' "$(command -v sh)" > "$CORE"
+    printf '#!%s\nexit 0\n' "$(if [ -x /system/bin/sh ]; then echo /system/bin/sh; else command -v sh; fi)" > "$CORE"
     cp "$CORE" "$MODDIR/rust-trial.sh"
     chmod 700 "$CORE" "$MODDIR/rust-trial.sh"
     rust_trial_allowed() { :; }

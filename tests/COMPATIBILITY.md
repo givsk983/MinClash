@@ -27,6 +27,116 @@
 
 ## 自动化检查
 
+从修订 51 起，以下四组测试需要把 Rust 辅助程序路径作为第二个参数传入。Android 上可以直接使用同版运行组件的 `bin/live-profile`。桌面端在仓库根目录执行以下命令，Windows 下为可执行文件加上 `.exe` 后缀。
+
+```sh
+mkdir -p build
+rustc --edition=2024 --test module-src/supervisor.rs -o build/supervisor-tests
+build/supervisor-tests
+rustc --edition=2024 module-src/supervisor.rs -o build/supervisor
+for name in boot-uplink-check runtime-recovery-check rust-handoff-check hotspot-sharing-check; do
+    bash "tests/$name.sh" module/control.sh build/supervisor || exit 1
+done
+```
+
+### 常驻巡检隔离验证
+
+用 Android 普通 shell 创建 `mktemp -d /data/local/tmp/minclash-supervisor.XXXXXXXX`，把同版的 `bin/live-profile`、`bin/socket-request`、`control.sh`、`runtime.sh` 和仓库里的 `tests/resident-check.sh`、`tests/resident-loop-check.sh` 平铺在该目录。进入目录并给两个二进制执行权限，依次执行 `sh resident-check.sh start` 和 `sh resident-loop-check.sh start`。结束后清理本次文件。前者只读当前网络，后者用临时 PID 文件和 sleep 模拟内核。应检查过期记录拒绝、健康到复查再到重建、取消、断连前后状态接续、停止清理和锁释放。
+
+NX769J 使用系统 sh 实测。单次采集对照使用相同的 Rust 出口选择逻辑，分别输入系统 ip 的四份结果和原生 Netlink 结果。双栈 Wi-Fi 下连续 5 次快照一致，各 20 次的采集均值约为 124 和 14 毫秒，包含辅助程序启动时间。实际切网恢复、Root 管理器 BusyBox 及长时间耗电仍需单独验证。
+
+### 运行状态和路由恢复（修订 51）
+
+将同版的 `live-profile`、`control.sh`、`runtime.sh`、`experiments/rust-core/module-trial.sh` 和 `tests/runtime-status-check.sh` 平铺到独立临时目录，进入该目录执行 `sh runtime-status-check.sh`。该测试使用当前测试进程的身份和模拟 ip 输出，对照 Rust 与缺少辅助程序时的 Shell 状态结果、修复顺序和已占用优先级。游戏分流在仓库根目录用 `sh tests/game-compat-check.sh module/control.sh build/supervisor` 验证，将第二个参数换为不存在的文件复测回退。
+
+### 1.3.9 r51 recovery-test 分阶段验证
+
+NX769J 的 ADB shell 为 UID 0。测试使用新建的临时目录，没有安装模块、修改手机主网络或写入系统热点设置。常驻测试只读当前路由，用测试进程和临时状态文件替代已安装的服务。
+
+| 运行组件文件名后缀 | SHA-256 前 12 位 | 已验证 |
+| --- | --- | --- |
+| status-test | 826fe28b4254 | KernelSU BusyBox 1.36.1.1 下原有 7 组基线 |
+| hotspot-a-test | 91e02dbcd7a5 | 系统 sh 和 BusyBox 各 2 组。通过控制脚本分派开关和状态请求，模拟权限、锁、系统设置、接口与防火墙 |
+| routes-a-test | 2f8affb85670 | BusyBox 5 组隔离测试，另在独立网络命名空间执行内核策略规则安装与撤销 |
+| maintenance-a-test | 7a60c0896a45 | BusyBox 4 组。含通知心跳、保留追加句柄的日志轮转、常驻断连与停止 |
+| recovery-test | 53d89bf79faf | BusyBox 与系统 sh 各通过集成 11 组，含重复开启失败、记录丢失和清理重试。系统 sh 另通过独立网络命名空间测试。Windows 上 Rust 单测 20 项、项目测试 49 项通过 |
+
+命令为 `python tests/android-supervisor-isolated.py <运行组件.zip> <完整SHA256> --serial <设备序列号> --suite integration`。附加 `--busybox build/downloads/ksu-arm64-busybox` 使用 BusyBox。旧 status 包用 `--suite baseline`。内核检查单独选择 `--suite namespace`，必须支持 unshare -n。脚本先确认网络命名空间与父进程、init 不同且路由表为空，再在虚拟接口上验证 IPv4 保留、IPv6 撤销与恢复、UID 规则、同优先级其他 lookup 保留和清理重试。仅策略规则记录撤销意图，设备路由随虚拟接口删除。部分失败通过模拟 ip 注入。
+
+- 运行组件 SHA-256 `53d89bf79fafe0ca55ee39122b1c0b5080f92b1fc225e4db3970a6e490342326`
+- 完整包 SHA-256 `e055dd0d896aa577a3dc52659a1858e59d7a662559303e41be8a734851f28ac1`
+
+### 1.3.9 r51 events-test 常驻监听
+
+以 recovery-test 为基底，仅替换 ARM64 的 `bin/live-profile`，重新生成内外层清单并校验。Windows 上 Rust 单测 22 项、项目测试 49 项通过。NX769J 系统 sh 和 KernelSU BusyBox 各通过 integration 11 组。
+
+系统 sh 的 namespace 测试不推送 C 辅助程序。在独立网络命名空间内，分别于健康确认前添加策略规则、确认后删除规则、终止模拟内核，三次均在 1 秒读取期限内收到唤醒，早于健康巡检的 3 秒定时器。此测试不测量真实切网恢复时间。
+
+- 运行组件 SHA-256 `5c5ef96ca62d0fd26ae61474b36b1200377608b949d03fd1e587e4854a97f547`
+- 完整包 SHA-256 `f9d47eceac677d363aabf137ab54e22dd5142bdfc27cd4c81549c7fd23cf6fe7`
+
+### 1.3.9 r51 native-test 内核进程与默认路由
+
+以 recovery-test 为基底，更新 live-profile、control.sh 和内嵌解析辅助程序的 rust-trial.sh，重建并验证两层清单。Windows Rust 单测 24 项、项目测试 49 项通过。NX769J 系统 sh 与 KernelSU BusyBox 各通过 integration 11 组和带 TCP 测试进程的 namespace 测试。测试没有安装模块或改动系统主网络。
+
+在已配置 NDK 的仓库根目录编译独立测试进程，按上面的隔离命令传入本版运行组件与校验值，选择 `--suite namespace --handoff-fixture`。测试进程仅供隔离验证，不装入模块。
+
+```sh
+python -c "import build; build.execute(build.ndk_clang(), '--target=aarch64-linux-android28', '-Wl,-z,max-page-size=16384', '-Wall', '-Wextra', '-Werror', 'tests/handoff-fixture.c', '-o', 'build/handoff-fixture')"
+```
+
+- 在独立命名空间使用虚拟 wlan0 与 rmnet0，只有 IPv4 具备 Wi-Fi 默认路由。四条本地 TCP 连接中仅带内核标记的蜂窝 IPv4 连接关闭。蜂窝 IPv6、Wi-Fi 和未标记连接仍能发送数据。
+- 错误开机标识不能停止模拟内核。正常退出触发常驻唤醒。忽略 TERM 的模拟进程在原有 8 秒期限后被强制停止，PID 和就绪文件清理完成。
+- 原生默认路由写入拒绝非专用表和重复添加，验证 IPv6 撤销与恢复时 IPv4 保留。策略规则及防火墙仍由 Shell 负责。
+- 运行组件 SHA-256 `de855fe527b5f2b7f50b14281545e5f547286c3c1b0688333533bc42898bc97b`
+- 完整包 SHA-256 `5fc03ebd9fc9cadd00069a35f851bb2c2bf173e81cdad8d98257240c0d85a951`
+
+### 1.3.9 r51 policy-test 策略规则和守护进程
+
+Windows Rust 单测 27 项、项目测试 49 项通过。NX769J 系统 sh 和 KernelSU BusyBox 各通过 integration 11 组及 `--suite namespace --handoff-fixture`。沿用上节的测试进程构建方式。完整包和运行组件清单已校验，完整包内嵌的运行组件与独立更新包一致。
+
+- 独立网络命名空间验证双栈 TUN、游戏 UID、热点、转发与热点 DNS 规则。验证拒绝仅按优先级删除，保留额外 UID 选择器和其他目标表，清理冲突后可以重试。
+- 守护进程测试使用临时目录、真实启动器和模拟内核，覆盖提前退出、PID 文件发布及已就绪状态、错误开机标识拒绝、断连回退、停止与锁释放。启动就绪指守护进程完成登记，代理通断另由健康检查确认。
+- 旧版仅有归属标记的会话仍走兼容清理。真实 Root 管理器启动、受限 Netlink 环境与长时间运行仍待验证。
+- 运行组件 SHA-256 `b4e60634f5039791391cb397b3760252d651798f7d6ce115fc2b107e020f97a1`
+- 完整包 SHA-256 `10a8057e26b3f0a5461e2fbf919cf48ef4524705dd92eaa43db2857531138122`
+
+### 1.3.9 r51 batch-test 守护调度与规则批处理
+
+先用 driver-test 在 NX769J 上通过 BusyBox runtime 4 组，再接入规则批处理。最终 batch-test 在 Windows 上通过 Rust 单测 30 项及项目测试 49 项，NX769J 系统 sh 和 KernelSU BusyBox 各通过 integration 11 组和 `--suite namespace --handoff-fixture`。完整包和运行组件清单已校验，两份运行组件逐字节一致。
+
+- 模拟控制器连续失败，确认旧内核退出后才创建第二个内核，守护进程 PID 不变，常驻 Rust 进程继续巡检。另测健康回执前后断连、停止、锁释放、启动失败回退和网络变化提前结束退避。
+- 独立网络命名空间内禁用逐条写入回退，按降序绑定 128 个 UID，在 IPv4、IPv6 各确认 128 条规则。删除一个 IPv6 UID 后补齐并按记录撤销。撤销前每个涉及的地址族读取一次内核规则列表。
+- 第二条 UID 预置相同规则触发冲突，第一条已生效，第三条和 IPv6 未写入。测试移除预置冲突后再清理，验证不存在的记录不会阻塞撤销。批量写入不是原子操作，仍按顺序逐条等待内核确认。完全相同的外部规则不能仅靠选择器区分归属。
+- 运行组件 SHA-256 `6e335411b540be296743e94dd74bf4c66fe5c74ec36de4c98027ecdcce79f27c`
+- 完整包 SHA-256 `5584810aabb3ec823d4200e10a3bcbc72c57e36222b91d10ab10fdbc8fef5fcb`
+
+### 1.3.9 r51 hotspot-test 热点与防火墙
+
+沿用构建 61、修订 51。Windows 上通过 38 项 Rust 单测、49 项项目测试。ARM64 运行组件已交叉编译，完整包和运行组件通过清单校验，内嵌与单独输出的运行组件逐字节一致。
+
+- 将 `module-src/supervisor.rs` 用 `rustc --edition=2024` 编译为本机程序。分别用 Bash 运行 `tests/hotspot-actions-check.sh` 和 `tests/hotspot-sharing-check.sh`，依次传入 `module/control.sh` 和本机程序路径。模拟内核命令，覆盖双栈转发、DNS 冲突、接口变更、规则被抢占、NAT66 不可用、探测失败、安装中断、撤销重试及设置恢复。
+- Rust 单测额外检查跨开机清理不会操作新内核，安装前未能检查的 IPv6 NAT 表在撤销时跳过。模拟命令无法验证设备的 Netlink 权限、iptables 输出格式或热点客户端流量。
+- 早期 firewall-test 在 NX769J 的共享模拟与独立网络命名空间测试未通过。已调整 NAT66 模拟和虚拟接口环境。当前包待用系统 sh 和 KernelSU BusyBox 复测 `--suite integration` 与 `--suite namespace --handoff-fixture`，再核对真实共享、直连、代理、DNS 和切网恢复。
+- 运行组件 SHA-256 `770319f51e1316bde40f9b46b8849ed48b1d7470a21747be9bf3f60845db88d3`
+- 完整包 SHA-256 `4c4da98da7777b4e67ba30a17e573716903e0b0ac2d686c9e58430649b84f3d7`
+
+### 1.3.9 r51 offload-test 加速设置与网络等待
+
+Windows 上通过 41 项 Rust 单测、49 项项目测试，以及热点开关、双栈共享、开机出口选择和运行恢复脚本。ARM64 完整包和独立运行组件均通过清单校验，两者的运行组件逐字节一致。
+
+- 用临时文件模拟 settings、device_config 和 dumpsys。检查写入前保存原值、二次开启失败、旧版单行备份、跨开机 BPF 缓存失效、用户改值后再次巡检以及部分恢复失败后的重试。缺少原生程序时保留应急恢复。
+- App 查询合并进程身份、热点状态及流量计数，忽略已失去归属的活动状态。开机等待和故障重试先订阅再读取出口，比较时忽略 Shell 去掉的末尾换行。网络消失后即使原出口恢复也立即返回。
+- 尚未在手机运行本包。独立网络命名空间新增默认路由唤醒、相同出口超时和禁用模块退出测试。需复测上阶段防火墙，另行核对设备上 Binder 读写、BPF 实际状态及真实热点客户端流量。
+- 运行组件 SHA-256 `e810be7ce98e9a3ad98821ed6cc0d98e73c01efa3f353e07b17be14ec6b9a30c`
+- 完整包 SHA-256 `a6deac45e81d0fb5e856dae38239560bd7529e57d4f266634b29640fe7df1485`
+
+后续验证清单
+
+- 在可更改网络的测试机上验证真实热点客户端、系统加速设置恢复、Wi-Fi 与蜂窝切换、直连、代理、DNS、健康长连接和 IPv6 外网连通性。
+- 实测 Root 管理器完整启动、旧版组件回滚、系统通知显示及长时间待机功耗。独立 BusyBox 测试没有覆盖这些项目。
+- 检查不同厂商的规则显示格式及受限网络。保持权限检查、实际路由写入与清理独立，遇到未知占用时不得追加重复 UID 规则。
+
 | 场景 | 检查入口 | 方式 |
 | --- | --- | --- |
 | 已装模块能力、旧 DNS 迁移、预览及备份、绕过清理、互斥和协议提示脱敏 | RustCompatibilityCheck.java | JVM，参数为测试输出目录 |

@@ -240,7 +240,6 @@ public final class MainActivity extends ThemedActivity {
     private boolean googleReachable;
     private boolean cloudflareReachable;
     private boolean nodeLatencyAvailable;
-    private boolean confirmNextLatency = true;
 
     private final View[] pages = new View[4];
     private BottomNavBar bottomNavBar;
@@ -834,7 +833,6 @@ public final class MainActivity extends ThemedActivity {
             scheduleLatency(0);
             requestStatusRefresh();
         }, nodePicker::networkChanged);
-        confirmNextLatency = true;
         if (!appPreferences().getBoolean("connected", false) && status == null && appPreferences().contains(ExperimentalFeatures.KEY)
             && !ExperimentalFeatures.enabled(this)) refresh();
         scheduleLatency(0);
@@ -1244,17 +1242,15 @@ public final class MainActivity extends ThemedActivity {
         googleReachable = false;
         cloudflareReachable = false;
         nodeLatencyAvailable = false;
-        boolean confirm = !manual && confirmNextLatency;
-        if (confirm) confirmNextLatency = false;
         updateNetworkCheckAction();
         for (NetworkCheck target : NetworkCheck.values()) {
             if (manual || networkCheckCard.currentText(target).equals("—")) {
                 showNetworkResult(target, "测速中", MUTED);
             }
         }
-        measureNetworkTarget(generation, "DIRECT", NetworkCheck.BAIDU, confirm);
+        measureNetworkTarget(generation, "DIRECT", NetworkCheck.BAIDU, false);
         if (!manual && proxySummary != null) {
-            measureProxyTargets(generation, proxySummary.probeOutlet(), confirm);
+            measureProxyTargets(generation, proxySummary.probeOutlet());
             return;
         }
         Module.Status current = status;
@@ -1270,55 +1266,55 @@ public final class MainActivity extends ThemedActivity {
                     resetNetworkChecks();
                     return;
                 }
-                measureProxyTargets(generation, outlet, confirm);
+                measureProxyTargets(generation, outlet);
             });
         });
     }
 
-    private void measureProxyTargets(int generation, String outlet, boolean confirm) {
+    private void measureProxyTargets(int generation, String outlet) {
         nodeLatencyAvailable = outlet != null;
         for (NetworkCheck target : NetworkCheck.values()) {
             if (target == NetworkCheck.BAIDU) continue;
-            if (outlet == null) finishNetworkCheck(generation, target, -1);
-            else measureNetworkTarget(generation, outlet, target, confirm);
+            if (outlet == null) finishNetworkCheck(target, null);
+            else measureNetworkTarget(generation, outlet, target, false);
         }
     }
 
-    private void measureNetworkTarget(int generation, String outlet, NetworkCheck target, boolean confirm) {
+    private void measureNetworkTarget(int generation, String outlet, NetworkCheck target, boolean retry) {
         networkWorker.execute(() -> {
             if (generation != networkCheckGeneration) return;
-            int delay;
-            try { delay = Controller.testDelay(outlet, target); }
-            catch (Exception ignored) { delay = 0; }
-            int result = delay;
+            ProbeOutcome result = Controller.overviewDelay(outlet, target, retry);
             main.post(() -> {
                 if (isDestroyed() || generation != networkCheckGeneration) return;
-                if (!confirm || result > 0 || !visible || selectedPage != 0) {
-                    finishNetworkCheck(generation, target, result);
+                if (!retry && result.kind() != ProbeOutcome.Kind.SUCCESS && visible && selectedPage == 0) {
+                    showNetworkResult(target, "复测中", MUTED);
+                    measureNetworkTarget(generation, outlet, target, true);
                     return;
                 }
-                showNetworkResult(target, "复测中", MUTED);
-                main.postDelayed(() -> {
-                    if (isDestroyed() || generation != networkCheckGeneration) return;
-                    if (visible && selectedPage == 0) measureNetworkTarget(generation, outlet, target, false);
-                    else finishNetworkCheck(generation, target, result);
-                }, 1200);
+                finishNetworkCheck(target, result);
             });
         });
     }
 
-    private void finishNetworkCheck(int generation, NetworkCheck target, int delay) {
-        if (isDestroyed() || generation != networkCheckGeneration) return;
+    private void finishNetworkCheck(NetworkCheck target, ProbeOutcome result) {
+        int delay = result == null ? 0 : result.delayMs();
         boolean reachable = delay > 0;
         if (target == NetworkCheck.GOOGLE) googleReachable = reachable;
         if (target == NetworkCheck.CLOUDFLARE) cloudflareReachable = reachable;
-        int color = !reachable ? (delay < 0 ? MUTED : AMBER) : delay < 200 ? MINT : delay < 500 ? AMBER : RED;
-        showNetworkResult(target, reachable ? delay + " ms" : delay < 0 ? "—" : "失败", color);
+        int color = result == null ? MUTED : !reachable ? AMBER : delay < 200 ? MINT : delay < 500 ? AMBER : RED;
+        String label = result == null ? "—" : switch (result.kind()) {
+            case SUCCESS -> delay + " ms";
+            case TIMEOUT -> "超时";
+            // The controller folds unexpected HTTP status and transport errors into one 503.
+            case FAILED -> "未通过";
+            case UNKNOWN -> "无结果";
+        };
+        showNetworkResult(target, label, color);
         if (--networkChecksPending == 0) {
             updateNetworkCheckAction();
             boolean foreignUnavailable = nodeLatencyAvailable && !googleReachable && !cloudflareReachable;
             if (hasProxyControl(status) && foreignUnavailable) {
-                networkCheckCard.showWarning("节点的 Google 和 Cloudflare 测速均未通过 · 点此查看诊断");
+                networkCheckCard.showWarning("两项代理测速均未通过，可能是超时或站点拒绝请求 · 查看诊断");
             } else {
                 networkCheckCard.showWarning("");
             }
@@ -1329,7 +1325,6 @@ public final class MainActivity extends ThemedActivity {
     private void resetNetworkChecks() {
         networkCheckGeneration++;
         networkChecksPending = 0;
-        confirmNextLatency = true;
         networkCheckCard.showWarning("");
         for (NetworkCheck target : NetworkCheck.values()) showNetworkResult(target, "—", MUTED);
         updateNetworkCheckAction();
@@ -3271,14 +3266,20 @@ public final class MainActivity extends ThemedActivity {
         renderModes.run();
         add(body, modeTrack, 8);
 
-        add(body, ui.sectionTitle("界面氛围"), 18);
-        SnowfallView.Mode[] snowModes = SnowfallView.Mode.values();
-        SnowfallView.Mode[] selectedSnow = {SnowfallView.Mode.current(this)};
+        Switch snowSwitch = new Switch(this);
+        snowSwitch.setText("下雪模式");
+        ui.styleSwitch(snowSwitch);
+        snowSwitch.setMinHeight(dp(48));
+        snowSwitch.setChecked(SnowfallView.Mode.current(this) != SnowfallView.Mode.OFF);
+        add(body, snowSwitch, 12);
+        SnowfallView.Mode[] snowModes = {SnowfallView.Mode.SUBTLE, SnowfallView.Mode.SNOW};
+        SnowfallView.Mode[] selectedSnow = {SnowfallView.Mode.intensity(this)};
         LinearLayout snowTrack = ui.row();
         snowTrack.setPadding(dp(4), dp(4), dp(4), dp(4));
         snowTrack.setBackground(ui.surface(SURFACE_ALT, 15));
         TextView[] snowCells = new TextView[snowModes.length];
         Runnable renderSnow = () -> {
+            snowTrack.setVisibility(snowSwitch.isChecked() ? View.VISIBLE : View.GONE);
             for (int i = 0; i < snowModes.length; i++) {
                 boolean active = snowModes[i] == selectedSnow[0];
                 snowCells[i].setSelected(active);
@@ -3287,6 +3288,15 @@ public final class MainActivity extends ThemedActivity {
                 snowCells[i].setBackground(active ? ui.outlined(AppUi.isLightMode() ? CARD : ACCENT_SOFT, 11, MINT, dp(1)) : null);
             }
         };
+        Runnable applySnow = () -> {
+            SnowfallView.Mode mode = snowSwitch.isChecked() ? selectedSnow[0] : SnowfallView.Mode.OFF;
+            SnowfallView.Mode.save(this, mode);
+            snowBackdrop.setMode(mode);
+            snowForeground.setMode(mode);
+            renderSnow.run();
+            updateLauncherIcon();
+        };
+        snowSwitch.setOnCheckedChangeListener((button, checked) -> applySnow.run());
         for (int i = 0; i < snowModes.length; i++) {
             SnowfallView.Mode nextSnow = snowModes[i];
             TextView cell = ui.line(13, MUTED, false);
@@ -3298,11 +3308,7 @@ public final class MainActivity extends ThemedActivity {
                 if (nextSnow == selectedSnow[0]) return;
                 AppHaptics.tick(view);
                 selectedSnow[0] = nextSnow;
-                SnowfallView.Mode.save(this, nextSnow);
-                if (snowBackdrop != null) snowBackdrop.setMode(nextSnow);
-                if (snowForeground != null) snowForeground.setMode(nextSnow);
-                renderSnow.run();
-                updateLauncherIcon();
+                applySnow.run();
             });
             snowCells[i] = cell;
             snowTrack.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
@@ -5738,6 +5744,8 @@ public final class MainActivity extends ThemedActivity {
 
     private LinearLayout page(FrameLayout parent, int index) {
         ScrollView scroll = new ScrollView(this);
+        LinearLayout body = column();
+        body.setPadding(dp(18), dp(index == 0 ? 8 : 14), dp(18), dp(24));
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
@@ -5759,11 +5767,15 @@ public final class MainActivity extends ThemedActivity {
                 right = insets.getSystemWindowInsetRight();
                 bottom = insets.getSystemWindowInsetBottom() + dp(82);
             }
+            // Keep the floating dock clearance in the measured content. Some
+            // ScrollViews ignore viewport padding when deciding to start a drag.
+            if (index == 0) {
+                body.setPadding(dp(18), dp(8), dp(18), dp(24) + bottom);
+                bottom = 0;
+            }
             view.setPadding(left, top, right, bottom);
             return insets;
         });
-        LinearLayout body = column();
-        body.setPadding(dp(18), dp(index == 0 ? 8 : 14), dp(18), dp(24));
         scroll.addView(body);
         parent.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         pages[index] = scroll;

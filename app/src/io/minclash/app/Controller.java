@@ -266,10 +266,23 @@ final class Controller {
     }
 
     private static String delayPath(String outlet, String provider, NetworkCheck target) {
+        return delayPath(outlet, provider, target, 3500);
+    }
+
+    static ProbeOutcome overviewDelay(String outlet, NetworkCheck target, boolean retry) {
+        try {
+            String path = delayPath(outlet, "", target, retry ? 7500 : 3500);
+            return ProbeOutcome.parse(exchange("GET", path, "", true), true);
+        } catch (Exception unavailable) {
+            return ProbeOutcome.UNKNOWN;
+        }
+    }
+
+    private static String delayPath(String outlet, String provider, NetworkCheck target, int timeoutMs) {
         String node = Uri.encode(outlet);
         String path = provider.isEmpty() ? "/proxies/" + node + "/delay"
             : "/providers/proxies/" + Uri.encode(provider) + "/" + node + "/healthcheck";
-        return path + "?timeout=3500&expected=" + target.expectedStatus + "&url=" + Uri.encode(target.endpoint.toString());
+        return path + "?timeout=" + timeoutMs + "&expected=" + target.expectedStatus + "&url=" + Uri.encode(target.endpoint.toString());
     }
 
     static String probeOutlet(List<String> route, String outlet) {

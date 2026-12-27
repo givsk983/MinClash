@@ -265,7 +265,7 @@ EOF
 
 hotspot_preflight() { return 0; }
 hotspot_offload() { return 0; }
-hotspot_ensure_offload() { return 0; }
+hotspot_ensure_offload() { bpf_state=false; }
 hotspot_bpf_ready() { return 0; }
 hotspot_interfaces() { echo ap_test; }
 MOCK
