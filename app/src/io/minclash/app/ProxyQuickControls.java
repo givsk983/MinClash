@@ -124,7 +124,10 @@ final class ProxyQuickControls extends Dialog {
             Controller.Mode mode = order[i];
             Button button = control(mode.label);
             modes[mode.ordinal()] = button;
-            button.setOnClickListener(view -> load(() -> Module.run(mode.command, null)));
+            button.setOnClickListener(view -> {
+                AppHaptics.tick(view);
+                load(() -> Module.run(mode.command, null));
+            });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(44), 1);
             if (i > 0) params.setMarginStart(dp(8));
             modeRow.addView(button, params);
@@ -198,6 +201,7 @@ final class ProxyQuickControls extends Dialog {
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, row, position, id) -> {
             if (busy) return;
+            AppHaptics.confirm(row);
             String option = options.get(position).value();
             if (rule != null) {
                 AppRouting.Choice choice = new AppRouting.Choice(option, false);
@@ -326,7 +330,10 @@ final class ProxyQuickControls extends Dialog {
                     }
                     restoreChoices("尚未保存 · " + choice.label() + "\n需要重启 TUN，所有应用的连接将短暂中断。");
                     apply.setText("保存并重启 TUN");
-                    apply.setOnClickListener(view -> saveAppRule(choice, true));
+                    apply.setOnClickListener(view -> {
+                        AppHaptics.confirm(view);
+                        saveAppRule(choice, true);
+                    });
                     apply.setVisibility(View.VISIBLE);
                 });
                 return;
@@ -391,7 +398,10 @@ final class ProxyQuickControls extends Dialog {
                     }
                     status.setText(feedback);
                     apply.setText("断开此应用旧连接（" + found.apps().get(0).oldConnections() + "）");
-                    apply.setOnClickListener(view -> disconnectOld(app.packageName(), cutoff, feedback));
+                    apply.setOnClickListener(view -> {
+                        AppHaptics.confirm(view);
+                        disconnectOld(app.packageName(), cutoff, feedback);
+                    });
                     apply.setVisibility(View.VISIBLE);
                     dismissAfterFeedback(true);
                 });

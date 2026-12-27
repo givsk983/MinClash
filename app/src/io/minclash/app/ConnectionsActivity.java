@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,6 +19,8 @@ import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -31,11 +34,11 @@ import java.util.concurrent.Executors;
 
 /** Live-only view. Snapshots and application labels never leave this Activity. */
 public final class ConnectionsActivity extends ThemedActivity {
-    private record AppName(String label, String name) {}
+    private record AppName(String label, String name, String packageName) {}
     private record Row(ConnectionSnapshot.Entry connection, AppName app) {
         String key() { return connection.id().isEmpty() ? connection.host() + connection.process() + connection.started() : connection.id(); }
     }
-    private record Card(TextView app, TextView host, TextView route, TextView flow, TextView protocol) {}
+    private record Card(ImageView icon, ImageView placeholder, TextView app, TextView host, TextView route, TextView flow, TextView protocol) {}
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ConnectionRefresh refresh = new ConnectionRefresh();
@@ -49,6 +52,7 @@ public final class ConnectionsActivity extends ThemedActivity {
     private int selectedField;
     private final TextView[] fieldChips = new TextView[4];
     private AppUi ui;
+    private AppIconLoader appIcons;
     private ConnectionSnapshot snapshot;
     private TextView status, count, uploaded, downloaded, matches, empty;
     private Button refreshButton, identifyButton, automaticButton;
@@ -65,6 +69,7 @@ public final class ConnectionsActivity extends ThemedActivity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         ui = new AppUi(this);
+        appIcons = new AppIconLoader(this);
         LinearLayout root = ui.column();
         root.setBackgroundColor(AppUi.BG);
         ThemedActivity.applyEdgeToEdge(root, 18, 12, 18, 10, true);
@@ -82,16 +87,23 @@ public final class ConnectionsActivity extends ThemedActivity {
 
         LinearLayout controls = new LinearLayout(this);
         refreshButton = ui.button("刷新");
-        refreshButton.setOnClickListener(view -> refresh());
+        refreshButton.setOnClickListener(view -> {
+            AppHaptics.tick(view);
+            refresh();
+        });
         automaticButton = ui.button("自动刷新");
         automaticButton.setOnClickListener(view -> {
+            AppHaptics.tick(view);
             automatic = !automatic;
             main.removeCallbacks(poll);
             renderControls();
             if (automatic) refresh(); else updateStatus();
         });
         identifyButton = ui.button("识别应用");
-        identifyButton.setOnClickListener(view -> identify());
+        identifyButton.setOnClickListener(view -> {
+            AppHaptics.tick(view);
+            identify();
+        });
         for (Button button : new Button[] {automaticButton, identifyButton, refreshButton}) {
             button.setTextSize(12);
             button.setMinHeight(ui.dp(42));
@@ -109,20 +121,23 @@ public final class ConnectionsActivity extends ThemedActivity {
             TextView chip = ui.line(12, AppUi.MUTED, false);
             chip.setText(FIELD_LABELS[i]);
             chip.setGravity(Gravity.CENTER);
-            chip.setMinHeight(ui.dp(36));
-            chip.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6));
+            chip.setMinHeight(ui.dp(48));
+            chip.setPadding(ui.dp(8), 0, ui.dp(8), 0);
             chip.setFocusable(true);
-            chip.setOnClickListener(view -> selectField(idx, true));
+            chip.setOnClickListener(view -> {
+                if (idx != selectedField) AppHaptics.tick(view);
+                selectField(idx, true);
+            });
             fieldChips[i] = chip;
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
             if (i > 0) params.setMarginStart(ui.dp(8));
             chips.addView(chip, params);
         }
-        ui.add(root, chips, 10);
+        ui.add(root, chips, 4);
 
         AppUi.SearchBar searchBar = ui.searchBar(FIELD_HINTS[0]);
         search = searchBar.input();
-        ui.add(root, searchBar.container(), 10);
+        ui.add(root, searchBar.container(), 4);
 
         status = ui.label("正在读取连接…", 11, AppUi.MUTED, false);
         status.setPadding(0, ui.dp(8), 0, ui.dp(4));
@@ -153,10 +168,23 @@ public final class ConnectionsActivity extends ThemedActivity {
                     card = existing;
                 } else {
                     row = ui.card(16);
-                    row.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
                     row.setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE),
                         ui.overviewCardSurface(), null));
+                    row.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
                     LinearLayout name = ui.row();
+                    FrameLayout iconBox = new FrameLayout(ConnectionsActivity.this);
+                    iconBox.setBackground(ui.surface(AppUi.SURFACE_ALT, 7));
+                    iconBox.setClipToOutline(true);
+                    ImageView placeholder = ui.icon(R.drawable.ic_connections, 13, AppUi.SUBTLE);
+                    iconBox.addView(placeholder, new FrameLayout.LayoutParams(ui.dp(13), ui.dp(13), Gravity.CENTER));
+                    ImageView icon = new ImageView(ConnectionsActivity.this);
+                    icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    icon.setVisibility(View.GONE);
+                    iconBox.addView(icon, new FrameLayout.LayoutParams(-1, -1));
+                    LinearLayout.LayoutParams iconBoxParams = new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24));
+                    iconBoxParams.setMarginEnd(ui.dp(8));
+                    name.addView(iconBox, iconBoxParams);
                     TextView app = ui.line(12, AppUi.MINT, true);
                     name.addView(app, new LinearLayout.LayoutParams(0, -2, 1));
                     TextView protocol = ui.pill("", AppUi.MUTED, AppUi.SURFACE_ALT);
@@ -171,10 +199,12 @@ public final class ConnectionsActivity extends ThemedActivity {
                     TextView flow = ui.line(11, AppUi.SUBTLE, false);
                     ui.tnum(flow);
                     ui.add(row, flow, 8);
-                    card = new Card(app, host, route, flow, protocol);
+                    card = new Card(icon, placeholder, app, host, route, flow, protocol);
                     row.setTag(card);
                 }
                 Row item = getItem(index);
+                card.icon().setTag(item.app().packageName());
+                applyIcon(row);
                 card.app().setText(item.app().label());
                 card.host().setText(item.connection().host());
                 card.route().setText("出口 · " + item.connection().route());
@@ -219,7 +249,11 @@ public final class ConnectionsActivity extends ThemedActivity {
             fieldChips[i].setTextColor(active ? AppUi.MINT : AppUi.MUTED);
             fieldChips[i].setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
             fieldChips[i].setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE),
-                active ? ui.outlined(AppUi.ACCENT_SOFT, 100, AppUi.MINT, ui.dp(1)) : ui.surface(AppUi.SURFACE_ALT, 100), null));
+                new InsetDrawable(active
+                    ? ui.outlined(AppUi.ACCENT_SOFT, 100, AppUi.MINT, ui.dp(1))
+                    : ui.surface(AppUi.SURFACE_ALT, 100), 0, ui.dp(6), 0, ui.dp(6)),
+                new InsetDrawable(ui.surface(0xFFFFFFFF, 100), 0, ui.dp(6), 0, ui.dp(6))));
+            fieldChips[i].setPadding(ui.dp(8), 0, ui.dp(8), 0);
         }
         search.setHint(FIELD_HINTS[selectedField]);
         if (refilter) filter(false);
@@ -247,9 +281,52 @@ public final class ConnectionsActivity extends ThemedActivity {
         super.onSaveInstanceState(saved);
     }
 
-    @Override protected void onResume() { super.onResume(); visible = true; refresh(); }
-    @Override protected void onPause() { visible = false; main.removeCallbacks(poll); super.onPause(); }
-    @Override protected void onDestroy() { main.removeCallbacksAndMessages(null); reader.shutdownNow(); if (details != null) details.dismiss(); super.onDestroy(); }
+    @Override protected void onResume() {
+        super.onResume();
+        visible = true;
+        appIcons.observe(this::refreshVisibleIcons);
+        refreshVisibleIcons();
+        refresh();
+    }
+    @Override protected void onPause() {
+        visible = false;
+        main.removeCallbacks(poll);
+        appIcons.stopObserving();
+        super.onPause();
+    }
+    @Override protected void onStop() {
+        appIcons.stopObserving();
+        super.onStop();
+    }
+    @Override protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
+        reader.shutdownNow();
+        if (details != null) details.dismiss();
+        appIcons.close();
+        super.onDestroy();
+    }
+
+    private void applyIcon(View row) {
+        if (row == null || !(row.getTag() instanceof Card card)) return;
+        String pkg = card.icon().getTag() instanceof String value ? value : "";
+        AppIconLoader.Result result = pkg.isEmpty() ? null : appIcons.get(pkg);
+        if (result == null && !pkg.isEmpty()) appIcons.request(pkg, false);
+        boolean loaded = result != null && result.bitmap() != null;
+        if (loaded) {
+            card.icon().setImageBitmap(result.bitmap());
+            card.icon().setVisibility(View.VISIBLE);
+            card.placeholder().setVisibility(View.GONE);
+        } else {
+            card.icon().setImageBitmap(null);
+            card.icon().setVisibility(View.GONE);
+            card.placeholder().setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void refreshVisibleIcons() {
+        if (isDestroyed() || list == null) return;
+        for (int i = 0; i < list.getChildCount(); i++) applyIcon(list.getChildAt(i));
+    }
 
     private void refresh() {
         main.removeCallbacks(poll);
@@ -352,9 +429,9 @@ public final class ConnectionsActivity extends ThemedActivity {
                 name = owners[0];
                 info = packages.getApplicationInfo(name, 0);
             }
-            if (entry.uid() >= 0 && info.uid != entry.uid()) result = new AppName("来源未识别 · UID " + entry.uid(), entry.process());
-            else result = new AppName(packages.getApplicationLabel(info).toString(), name);
-        } catch (Exception unavailable) { result = new AppName("来源未识别" + (entry.uid() >= 0 ? " · UID " + entry.uid() : ""), entry.process()); }
+            if (entry.uid() >= 0 && info.uid != entry.uid()) result = new AppName("来源未识别 · UID " + entry.uid(), entry.process(), "");
+            else result = new AppName(packages.getApplicationLabel(info).toString(), name, name);
+        } catch (Exception unavailable) { result = new AppName("来源未识别" + (entry.uid() >= 0 ? " · UID " + entry.uid() : ""), entry.process(), ""); }
         if (appNames.size() >= 6000) appNames.clear();
         appNames.put(key, result);
         return result;

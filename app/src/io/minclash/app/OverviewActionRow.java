@@ -8,11 +8,12 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** A single overview action with optional leading icon badge and wrapped summary value. */
+/** A single overview action with optional leading icon badge and summary chip. */
 final class OverviewActionRow extends LinearLayout {
     private final TextView detail;
 
@@ -43,23 +44,37 @@ final class OverviewActionRow extends LinearLayout {
         name.setDuplicateParentStateEnabled(true);
         name.setTextColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}},
             new int[] {AppUi.SUBTLE, AppUi.TEXT}));
-        detail = withSummary ? ui.label("—", 13, AppUi.MUTED, false) : null;
+
+        if (withSummary) {
+            detail = ui.line(12, AppUi.MUTED, false);
+            detail.setText("—");
+            detail.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+            detail.setBackground(ui.outlined(AppUi.SURFACE_ALT, 100, ui.tileStrokeColor(), ui.hairlinePx()));
+        } else {
+            detail = null;
+        }
+
         var configuration = getResources().getConfiguration();
         boolean stack = withSummary && (configuration.screenWidthDp < 360 || configuration.fontScale >= 1.3f);
         if (stack) {
             LinearLayout text = ui.column();
             text.setDuplicateParentStateEnabled(true);
             ui.add(text, name, 0);
-            ui.add(text, detail, 3);
+            LayoutParams chipParams = new LayoutParams(-2, -2);
+            chipParams.topMargin = ui.dp(4);
+            text.addView(detail, chipParams);
             addView(text, new LayoutParams(0, -2, 1));
+        } else if (withSummary) {
+            addView(name, new LayoutParams(-2, -2));
+            FrameLayout chipSlot = new FrameLayout(context);
+            chipSlot.addView(detail, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
+            LayoutParams slotParams = new LayoutParams(0, -2, 1);
+            slotParams.setMarginStart(ui.dp(10));
+            addView(chipSlot, slotParams);
         } else {
-            addView(name, new LayoutParams(0, -2, withSummary ? 2 : 1));
-            if (withSummary) {
-                detail.setGravity(Gravity.END);
-                detail.setPaddingRelative(ui.dp(8), 0, 0, 0);
-                addView(detail, new LayoutParams(0, -2, 3));
-            }
+            addView(name, new LayoutParams(0, -2, 1));
         }
+
         ImageView chevron = ui.icon(R.drawable.ic_chevron_right, 16, AppUi.SUBTLE);
         LayoutParams arrowParams = new LayoutParams(ui.dp(16), ui.dp(16));
         arrowParams.setMarginStart(ui.dp(8));
@@ -67,7 +82,11 @@ final class OverviewActionRow extends LinearLayout {
     }
 
     void summary(String value) {
-        if (detail != null && !TextUtils.equals(detail.getText(), value)) detail.setText(value);
+        if (detail == null) return;
+        String safe = value == null ? "—" : value;
+        if (!TextUtils.equals(detail.getText(), safe)) detail.setText(safe);
+        boolean unavailable = safe.isEmpty() || "—".equals(safe) || "暂不可用".equals(safe);
+        detail.setTextColor(unavailable ? AppUi.MUTED : AppUi.TEXT);
     }
 
     @Override public void setEnabled(boolean enabled) {

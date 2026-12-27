@@ -33,6 +33,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -107,13 +108,12 @@ public final class MainActivity extends ThemedActivity {
     private AppUi ui;
     private ConnectionHeroCard connectionHeroCard;
     private NetworkCheckCard networkCheckCard;
+    private enum MessageTone { SUCCESS, NEUTRAL, WARNING, ERROR }
     private TextView messageText;
     private LinearLayout messagePanel, messageActions;
-    private final Runnable dismissMessage = () -> {
-        messageText.setText("");
-        messageActions.removeAllViews();
-        messagePanel.setVisibility(View.GONE);
-    };
+    private int messageToken;
+    private boolean messageDismissing;
+    private final Runnable dismissMessage = () -> showMessage("");
     private Button importButton;
     private Button localProfilesButton;
     private String pendingLocalReplacement;
@@ -226,6 +226,7 @@ public final class MainActivity extends ThemedActivity {
     private Button backupImportButton;
     private LinearLayout aboutPage;
     private ImageView aboutLogo;
+    private TextView aboutCoreSpec;
     private Button installButton;
     private Button moduleMoreButton;
     private AlertDialog moduleTaskDialog;
@@ -243,6 +244,8 @@ public final class MainActivity extends ThemedActivity {
 
     private final View[] pages = new View[4];
     private BottomNavBar bottomNavBar;
+    private SnowfallView snowBackdrop;
+    private SnowfallView snowForeground;
     private int selectedPage;
     private SettingsNavigation settingsNavigation;
     private boolean settingsBackRegistered;
@@ -272,16 +275,24 @@ public final class MainActivity extends ThemedActivity {
         if (retained == null) sweepStaleCacheFiles();
         routingIcons = new AppIconLoader(this);
         subscriptionCatalog = new SubscriptionCatalog(appPreferences(), new RoutingStore(getApplicationContext()));
-        LinearLayout root = column();
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BG);
 
         setContentView(root);
+        SnowfallView.Mode snowMode = SnowfallView.Mode.current(this);
+        snowBackdrop = new SnowfallView(this, SnowfallView.Layer.BACKGROUND);
+        snowBackdrop.setMode(snowMode);
+        root.addView(snowBackdrop, new FrameLayout.LayoutParams(-1, -1));
         FrameLayout content = new FrameLayout(this);
-        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(content, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout overview = page(content, 0);
         LinearLayout overviewHeader = new LinearLayout(this);
         overviewHeader.setGravity(Gravity.CENTER_VERTICAL);
         overviewHeader.setMinimumHeight(dp(64));
+        View brandMark = ui.iconBadge(R.drawable.ic_launcher_mark, MINT, ACCENT_SOFT, 32, 20);
+        LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(dp(32), dp(32));
+        brandParams.setMarginEnd(dp(10));
+        overviewHeader.addView(brandMark, brandParams);
         TextView overviewTitle = ui.title("MinClash", 28);
         overviewTitle.setAccessibilityHeading(true);
         overviewHeader.addView(overviewTitle, new LinearLayout.LayoutParams(0, -2, 1));
@@ -294,7 +305,12 @@ public final class MainActivity extends ThemedActivity {
 
         setupHint = label("", 13, AMBER, true);
         setupHint.setPadding(dp(14), dp(12), dp(14), dp(12));
-        setupHint.setBackground(ui.outlined(AMBER_SOFT, 16, AppUi.tone(0xFF4D3B1A, 0xFFFDE68A), dp(1)));
+        setupHint.setMinimumHeight(dp(48));
+        setupHint.setFocusable(true);
+        setupHint.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(AppUi.tone(0x28FBBF24, 0x1FD97706)),
+            ui.outlined(AMBER_SOFT, 16, AppUi.tone(0xFF4D3B1A, 0xFFFDE68A), dp(1)),
+            null));
         setupHint.setGravity(Gravity.CENTER_VERTICAL);
         setupHint.setCompoundDrawablePadding(dp(10));
         Drawable hintLead = getDrawable(R.drawable.ic_module);
@@ -309,13 +325,14 @@ public final class MainActivity extends ThemedActivity {
             setupHint.setCompoundDrawablesRelative(hintLead, null, hintTrail, null);
         }
         setupHint.setOnClickListener(view -> {
+            AppHaptics.tick(view);
             if (moduleUpdateReady()) { showModulePrompt(); return; }
             selectPage(2);
             settingsNavigation.show("module");
         });
         add(overview, setupHint, 12);
 
-        LinearLayout firstSubscription = card(overview, 14);
+        LinearLayout firstSubscription = card(overview, 12);
         subscriptionGuide = firstSubscription;
         firstSubscription.setVisibility(View.GONE);
         LinearLayout guideHeader = ui.row();
@@ -353,13 +370,13 @@ public final class MainActivity extends ThemedActivity {
         ui.styleCardElevation(proxyControls);
         modeRow = new ProxyModeRow(this, this::changeProxyMode);
         groupsRow = new OverviewActionRow(this, "代理组与节点", true, R.drawable.ic_nodes, MINT, ACCENT_SOFT, () -> execute("", Controller::groups));
-        routingRow = new OverviewActionRow(this, "分流规则", false, R.drawable.ic_routing, INFO, INFO_SOFT, this::openAppRouting);
+        routingRow = new OverviewActionRow(this, "分流规则", false, R.drawable.ic_routing, VIOLET, VIOLET_SOFT, this::openAppRouting);
         add(proxyControls, modeRow, 0);
         addDivider(proxyControls, 58);
         add(proxyControls, groupsRow, 0);
         addDivider(proxyControls, 58);
         add(proxyControls, routingRow, 0);
-        add(overview, proxyControls, 14);
+        add(overview, proxyControls, 12);
         proxyHint = label("", 13, MUTED, false);
         add(overview, proxyHint, 8);
 
@@ -368,11 +385,17 @@ public final class MainActivity extends ThemedActivity {
         trafficCard.setOnClickListener(view -> startActivity(new Intent(this, TrafficActivity.class)));
         add(overview, trafficCard, 12);
 
-        LinearLayout current = card(overview, 14);
+        LinearLayout current = card(overview, 12);
         currentConfigCard = current;
-        add(current, label("当前配置", 15, TEXT, true), 0);
+        LinearLayout currentHeader = ui.row();
+        currentHeader.addView(ui.iconBadge(R.drawable.ic_folder, INFO, INFO_SOFT, 30, 16));
+        TextView currentTitle = label("当前配置", 15, TEXT, true);
+        LinearLayout.LayoutParams currentTitleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        currentTitleParams.setMarginStart(dp(10));
+        currentHeader.addView(currentTitle, currentTitleParams);
+        add(current, currentHeader, 0);
         profileSummary = label("尚未导入配置", 13, MUTED, false);
-        add(current, profileSummary, 6);
+        add(current, profileSummary, 8);
         Button manage = button("管理配置", false);
         manage.setOnClickListener(view -> selectPage(1));
         add(current, manage, 12);
@@ -381,7 +404,7 @@ public final class MainActivity extends ThemedActivity {
         connections.setBackground(ui.overviewCardSurface());
         connections.setClipToOutline(true);
         ui.styleCardElevation(connections);
-        connectionsRow = new OverviewActionRow(this, "连接管理", false, R.drawable.ic_connections, MINT, ACCENT_SOFT,
+        connectionsRow = new OverviewActionRow(this, "连接管理", false, R.drawable.ic_connections, INFO, INFO_SOFT,
             () -> startActivity(new Intent(this, ConnectionsActivity.class)));
         add(connections, connectionsRow, 0);
         add(overview, connections, 12);
@@ -433,14 +456,26 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout preferences = page(content, 2);
         preferences.setPadding(dp(18), dp(14), dp(18), dp(24));
         settingsNavigation = new SettingsNavigation(this, preferences, (ScrollView) pages[2], this::updateSettingsBack);
-        pendingSettingsCard = card(settingsNavigation.connectionNotice, 14);
+        pendingSettingsCard = column();
+        pendingSettingsCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        pendingSettingsCard.setBackground(ui.outlined(AMBER_SOFT, 20, AppUi.tone(0xFF4D3B1A, 0xFFFDE68A), dp(1)));
+        ui.styleCardElevation(pendingSettingsCard);
+        add(settingsNavigation.connectionNotice, pendingSettingsCard, 14);
         pendingSettingsCard.setVisibility(View.GONE);
-        pendingSettingsTitle = label("", 15, TEXT, true);
-        add(pendingSettingsCard, pendingSettingsTitle, 0);
-        add(pendingSettingsCard, label("下次启动 TUN 时自动生效。立即重连会短暂中断网络，可能影响下载和通话。", 13, MUTED, false), 6);
-        reconnectSettingsButton = button("立即重连并应用", false);
-        reconnectSettingsButton.setOnClickListener(view -> applyPendingConnectionSettings());
-        add(pendingSettingsCard, reconnectSettingsButton, 10);
+        LinearLayout pendingHeader = ui.row();
+        pendingHeader.addView(ui.iconBadge(R.drawable.ic_refresh, AMBER, AppUi.tone(0xFF3E3016, 0xFFFDE68A), 30, 15));
+        pendingSettingsTitle = label("", 15, AppUi.tone(AMBER, 0xFF92400E), true);
+        LinearLayout.LayoutParams pendingTitleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        pendingTitleParams.setMarginStart(dp(10));
+        pendingHeader.addView(pendingSettingsTitle, pendingTitleParams);
+        add(pendingSettingsCard, pendingHeader, 0);
+        add(pendingSettingsCard, label("下次启动 TUN 时自动生效。立即重连会短暂中断网络，可能影响下载和通话。", 13, MUTED, false), 8);
+        reconnectSettingsButton = button("立即重连并应用", true);
+        reconnectSettingsButton.setOnClickListener(view -> {
+            AppHaptics.confirm(view);
+            applyPendingConnectionSettings();
+        });
+        add(pendingSettingsCard, reconnectSettingsButton, 12);
         LinearLayout moduleSettings = settingsNavigation.group("模块与更新");
         LinearLayout modulePage = settingsNavigation.page(moduleSettings, "module", "内核与模块", "查看版本、更新与安装",
             R.drawable.ic_module, MINT, ACCENT_SOFT);
@@ -452,7 +487,7 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout privateNodesPage = settingsNavigation.page(commonSettings, "private-nodes", "私人节点", "为指定应用选用自己的节点",
             R.drawable.ic_server, AMBER, AMBER_SOFT);
         buildPrivateNodesSettings(privateNodesPage);
-        settingsNavigation.action(commonSettings, "appearance", "外观", "深浅色与桌面图标",
+        settingsNavigation.action(commonSettings, "appearance", "外观", "深浅色、氛围与桌面图标",
             R.drawable.ic_palette, INFO, INFO_SOFT, this::showAppearance);
         LinearLayout connectionSettings = settingsNavigation.group("连接");
         settingsNavigation.action(connectionSettings, "protection", "应用防泄漏保护 · 开发中", "指定应用使用代理，断线时暂停联网",
@@ -651,10 +686,12 @@ public final class MainActivity extends ThemedActivity {
         updateLauncherIcon();
 
         messageText = label("", 13, TEXT, false);
+        messageText.setGravity(Gravity.CENTER_VERTICAL);
+        messageText.setCompoundDrawablePadding(dp(10));
         messageText.setPadding(dp(16), dp(12), dp(16), dp(12));
         messagePanel = column();
-        messagePanel.setBackground(ui.outlined(SURFACE_ELEVATED, 14, AMBER, dp(1)));
-        messagePanel.setElevation(dp(4));
+        messagePanel.setBackground(ui.outlined(SURFACE_ELEVATED, 16, AppUi.tone(BORDER, 0xFFCBD5E1), dp(1)));
+        messagePanel.setElevation(dp(12));
         messagePanel.addView(messageText, -1, -2);
         messageActions = new LinearLayout(this);
         // Keep "view" in place if the background scan adds a disconnect action.
@@ -663,11 +700,39 @@ public final class MainActivity extends ThemedActivity {
         messageText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         messagePanel.setVisibility(View.GONE);
         messageText.setOnClickListener(view -> { main.removeCallbacks(dismissMessage); dismissMessage.run(); });
-        FrameLayout.LayoutParams toastParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        toastParams.setMargins(dp(16), 0, dp(16), dp(12));
-        content.addView(messagePanel, toastParams);
+        messageText.setClickable(false);
 
+        snowForeground = new SnowfallView(this, SnowfallView.Layer.FOREGROUND);
+        snowForeground.setMode(snowMode);
+        root.addView(snowForeground, new FrameLayout.LayoutParams(-1, -1));
         addNavigation(root);
+        FrameLayout.LayoutParams toastParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        toastParams.setMargins(dp(18), 0, dp(18), dp(82));
+        root.addView(messagePanel, toastParams);
+        messagePanel.setOnApplyWindowInsetsListener((view, insets) -> {
+            int left;
+            int right;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                left = safe.left;
+                right = safe.right;
+                bottom = safe.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
+            int nextLeft = dp(18) + left;
+            int nextRight = dp(18) + right;
+            int nextBottom = dp(82) + bottom;
+            if (params.leftMargin != nextLeft || params.rightMargin != nextRight || params.bottomMargin != nextBottom) {
+                params.setMargins(nextLeft, 0, nextRight, nextBottom);
+                view.setLayoutParams(params);
+            }
+            return insets;
+        });
         try { bundledModule = BundledModule.info(this); }
         catch (IOException error) { showMessage("无法读取内置模块信息，现有模块仍可继续运行。"); }
         moduleReleaseNotes = ModuleReleaseNotes.load(this);
@@ -705,6 +770,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void buildAbout(LinearLayout information) {
         AboutTabView about = new AboutTabView(this, information, appVersion(), LauncherIcon.current(this).drawable,
+            aboutCoreLabel(),
             new AboutTabView.Callbacks() {
                 @Override public void onCheckAppUpdate() {
                     if (UpdateInstallReceiver.installing) return;
@@ -735,6 +801,7 @@ public final class MainActivity extends ThemedActivity {
                 }
             });
         aboutLogo = about.aboutLogo;
+        aboutCoreSpec = about.coreSpecPill;
         checkAppUpdateButton = about.checkAppUpdateButton;
         refreshButton = about.refreshButton;
         logsButton = about.logsButton;
@@ -979,7 +1046,8 @@ public final class MainActivity extends ThemedActivity {
 
     private void showNotificationOptions() {
         String[] options = {"系统通知设置与置顶", "后台运行设置", "检查悬浮窗权限", "当前应用显示权限"};
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("通知栏控制")
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "通知栏控制", "系统通知、悬浮窗与后台权限"))
             .setItems(options, (view, which) -> {
                 switch (which) {
                     case 0 -> openControlNotificationSettings();
@@ -1064,6 +1132,8 @@ public final class MainActivity extends ThemedActivity {
         super.onResume();
         resumed = true;
         trafficCard.setActive(selectedPage == 0);
+        if (snowBackdrop != null) snowBackdrop.setActive(true);
+        if (snowForeground != null) snowForeground.setActive(true);
         if (subscriptionNotificationSettingsOpened) {
             subscriptionNotificationSettingsOpened = false;
             worker.execute(this::refreshSubscriptionCatalog);
@@ -1097,7 +1167,10 @@ public final class MainActivity extends ThemedActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        if (messageDismissing) hideMessageImmediately();
         trafficCard.setActive(false);
+        if (snowBackdrop != null) snowBackdrop.setActive(false);
+        if (snowForeground != null) snowForeground.setActive(false);
         background.stopObserving();
         UpdateInstallReceiver.listen(null);
         super.onPause();
@@ -1822,119 +1895,39 @@ public final class MainActivity extends ThemedActivity {
 
     private void chooseOutlet(String title, List<String> targets, String[] labels, int current,
                               Runnable connections, java.util.function.IntConsumer choose) {
-        LinearLayout form = column();
-        form.setPadding(dp(16),dp(6),dp(16),0);
-        EditText search = subscriptionInput("搜索订阅或代理组",InputType.TYPE_CLASS_TEXT);
-        add(form,search,0);
-        android.widget.ListView list = new android.widget.ListView(this);
-        form.addView(list,new LinearLayout.LayoutParams(-1,dp(340)));
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,android.R.layout.simple_list_item_1);
-        list.setAdapter(adapter);
-        Map<String,List<Integer>> sections = new java.util.LinkedHashMap<>();
-        for (int i=0;i<targets.size();i++) {
-            String t = targets.get(i);
-            String key = t.isEmpty() || t.equals("DIRECT") || t.equals("REJECT") ? "*" : SubscriptionMix.scope(t);
-            sections.computeIfAbsent(key,k -> new ArrayList<>()).add(i);
-        }
-        Set<String> expanded = new LinkedHashSet<>();
-        expanded.add(current < 0 ? "" : SubscriptionMix.scope(targets.get(current)));
-        List<Integer> indexes = new ArrayList<>();
-        List<String> headings = new ArrayList<>();
-        Runnable refresh = () -> {
-            String query = search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-            List<String> rows = new ArrayList<>();
-            indexes.clear(); headings.clear();
-            for (var section : sections.entrySet()) {
-                String key = section.getKey();
-                boolean common = key.equals("*");
-                boolean open = common || expanded.contains(key) || !query.isEmpty();
-                String name = common ? "" : SubscriptionMix.title(key);
-                List<Integer> matches = section.getValue().stream().filter(i ->
-                    (name+" "+labels[i]).toLowerCase(java.util.Locale.ROOT).contains(query)).collect(java.util.stream.Collectors.toList());
-                if (matches.isEmpty()) continue;
-                if (!common) {
-                    rows.add((open ? "▾  " : "▸  ")+name+" · "+matches.size());
-                    indexes.add(-1); headings.add(key);
-                }
-                if (open) for(int index:matches) {
-                    rows.add((current==index ? "✓  " : "    ")+(common ? labels[index] : SubscriptionMix.original(targets.get(index))));
-                    indexes.add(index); headings.add(key);
-                }
-            }
-            adapter.setNotifyOnChange(false); adapter.clear(); adapter.addAll(rows); adapter.notifyDataSetChanged();
-        };
-        search.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s,int a,int b,int c) {}
-            public void onTextChanged(CharSequence s,int a,int b,int c) {}
-            public void afterTextChanged(Editable s) { refresh.run(); }
-        });
-        refresh.run();
-        var builder = new AlertDialog.Builder(this).setTitle(title).setView(form).setNegativeButton("取消",null);
-        if (connections!=null) builder.setNeutralButton("当前连接",(d,i)->connections.run());
-        AlertDialog dialog = trackDialog(builder.show());
-        list.setOnItemClickListener((parent,view,i,row)->{
-            int selected = indexes.get(i);
-            if (selected<0) {
-                String key = headings.get(i);
-                if (!expanded.add(key)) expanded.remove(key);
-                refresh.run();
-            } else { dialog.dismiss(); choose.accept(selected); }
-        });
-        BottomSheetHelper.asBottomSheet(dialog);
-        BottomSheetHelper.enableSearchKeyboard(dialog);
+        OutletPickerDialog.show(this, ui, title, targets, labels, current, connections, choose, this::trackDialog);
     }
 
     private void showSubscriptionActions(SubscriptionCatalog.Entry entry) {
         ProfileRulesTarget target = new ProfileRulesTarget(entry.name(), entry.address(), true);
         boolean active = entry.address().equals(subscriptions.activeAddress());
         boolean failed = SubscriptionUpdateStatus.load(appPreferences(), entry.address()).failed();
-        String use = active ? (failed ? "重试更新订阅" : "更新订阅") : "切换到此订阅";
-        List<String> actions = new ArrayList<>();
-        if (canPreviewProfile()) {
-            actions.add(use);
-            actions.add(active ? "参与混用" : "更多");
-        }
-        actions.add("管理 YAML 规则");
-        actions.add("私人节点");
-        actions.add("应用分流");
-        actions.add("重命名");
-        actions.add("流量与有效期");
-        if (!active) actions.add("删除");
-        AlertDialog actionsDialog = new AlertDialog.Builder(this).setTitle(entry.name())
-            .setItems(actions.toArray(new String[0]), (dialog, index) -> {
-                String action = actions.get(index);
-                switch (action) {
-                    case "管理 YAML 规则" -> openYamlRules(target);
-                    case "参与混用" -> openMix();
-                    case "更多" -> showMoreSubscriptionActions(entry, failed);
-                    case "私人节点" -> openPrivateNodes(entry, target);
-                    case "应用分流" -> openAppRouting(target);
-                    case "流量与有效期" -> showUsage(entry);
-                    case "重命名" -> renameSubscription(entry);
-                    case "删除" -> {
-                        AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除订阅")
-                            .setMessage("删除「" + entry.name() + "」及其私人节点和个人规则？")
-                            .setNegativeButton("取消", null).setPositiveButton("删除", (view, which) -> deleteSubscription(entry)).show();
-                        BottomSheetHelper.styleAlert(confirm);
-                        trackManagement(confirm);
-                    }
-                    default -> activateSubscription(entry, !active);
-                }
-            }).setNegativeButton("返回", (dialog, which) -> showSubscriptions()).show();
-        trackManagement(actionsDialog);
-        BottomSheetHelper.asBottomSheet(actionsDialog);
-    }
-
-    private void showMoreSubscriptionActions(SubscriptionCatalog.Entry entry, boolean failed) {
-        String[] choices = {failed ? "重试下载并切换" : "下载最新配置并切换", "单独更新，不切换"};
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(entry.name())
-            .setItems(choices, (view, index) -> {
+        SubscriptionActionsSheet.Callbacks callbacks = new SubscriptionActionsSheet.Callbacks(
+            () -> activateSubscription(entry, !active),
+            () -> {
                 if (!canPreviewProfile()) { showMessage("当前无法更新订阅，请稍后重试。"); return; }
-                if (index == 0) activateSubscription(entry, false);
-                else refreshAuxiliary(entry);
-            }).setNegativeButton("返回", (view, which) -> showSubscriptionActions(entry)).show();
-        trackManagement(dialog);
-        BottomSheetHelper.asBottomSheet(dialog);
+                activateSubscription(entry, false);
+            },
+            () -> {
+                if (!canPreviewProfile()) { showMessage("当前无法更新订阅，请稍后重试。"); return; }
+                refreshAuxiliary(entry);
+            },
+            this::openMix,
+            () -> openYamlRules(target),
+            () -> openPrivateNodes(entry, target),
+            () -> openAppRouting(target),
+            () -> showUsage(entry),
+            () -> renameSubscription(entry),
+            () -> {
+                AlertDialog confirm = new AlertDialog.Builder(this).setTitle("删除订阅")
+                    .setMessage("删除「" + entry.name() + "」及其私人节点和个人规则？")
+                    .setNegativeButton("取消", null).setPositiveButton("删除", (view, which) -> deleteSubscription(entry)).show();
+                BottomSheetHelper.styleAlert(confirm);
+                trackManagement(confirm);
+            },
+            this::showSubscriptions
+        );
+        SubscriptionActionsSheet.show(this, ui, entry, active, failed, canPreviewProfile(), callbacks, this::trackManagement);
     }
 
     private void openPrivateNodes(SubscriptionCatalog.Entry entry, ProfileRulesTarget target) {
@@ -2513,7 +2506,8 @@ public final class MainActivity extends ThemedActivity {
         targets.addAll(preview.proxyDnsTargets());
         String[] labels = targets.toArray(String[]::new);
         labels[0] = "跟随原配置";
-        AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle("DNS 查询出口")
+        AlertDialog dialog = trackDialog(new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "DNS 查询出口", "选择 DNS 查询使用的代理出口"))
             .setSingleChoiceItems(labels, targets.indexOf(preview.rules().proxyDnsTarget()), (view, index) -> {
                 view.dismiss();
                 String target = targets.get(index);
@@ -2536,7 +2530,8 @@ public final class MainActivity extends ThemedActivity {
             chooseReplacement(result, preview, missing.get(0));
             return;
         }
-        AlertDialog shown = new AlertDialog.Builder(this).setTitle("选择要更换的旧出口")
+        AlertDialog shown = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "选择要更换的旧出口", "以下出口在新配置中已不存在"))
             .setItems(missing.toArray(new String[0]), (dialog, which) -> chooseReplacement(result, preview, missing.get(which)))
             .setNegativeButton("返回预览", null).show();
         BottomSheetHelper.asBottomSheet(shown);
@@ -2550,7 +2545,8 @@ public final class MainActivity extends ThemedActivity {
             case "REJECT" -> "拒绝连接（REJECT）";
             default -> target;
         }).toArray(String[]::new);
-        AlertDialog shown = new AlertDialog.Builder(this).setTitle("「" + oldTarget + "」的替代出口")
+        AlertDialog shown = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "「" + oldTarget + "」的替代出口", "选择要映射的新出口"))
             .setItems(names, (dialog, which) -> {
                 String target = targets.get(which);
                 runPreviewEdit(result, () -> preview.replaceTarget(oldTarget, target),
@@ -2565,7 +2561,8 @@ public final class MainActivity extends ThemedActivity {
             chooseProtectionReplacement(result, preview, missing.get(0));
             return;
         }
-        AlertDialog shown = new AlertDialog.Builder(this).setTitle("选择需要更换的保护出口")
+        AlertDialog shown = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "选择需要更换的保护出口", "为受保护应用指定新的代理组"))
             .setItems(missing.toArray(String[]::new), (dialog, index) -> chooseProtectionReplacement(result, preview, missing.get(index)))
             .setNegativeButton("返回预览", null).show();
         BottomSheetHelper.asBottomSheet(shown);
@@ -2581,14 +2578,19 @@ public final class MainActivity extends ThemedActivity {
                 main.post(() -> {
                     previewEditing = false;
                     if (!previewActive(result)) return;
-                    AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("为「" + alias + "」选择代理组")
+                    AlertDialog.Builder dialog = new AlertDialog.Builder(this)
                         .setNegativeButton("返回预览", null);
-                    if (targets.isEmpty()) dialog.setMessage("新配置中没有可用于此保护出口的代理组。");
-                    else dialog.setItems(targets.toArray(String[]::new), (view, index) -> {
-                        String target = targets.get(index);
-                        runPreviewEdit(result, () -> preview.withProtectionAlias(alias, target),
-                            null, this::showProtectionPreviewError);
-                    });
+                    if (targets.isEmpty()) {
+                        dialog.setTitle("为「" + alias + "」选择代理组")
+                            .setMessage("新配置中没有可用于此保护出口的代理组。");
+                    } else {
+                        dialog.setCustomTitle(BottomSheetHelper.sheetHeader(this, "为「" + alias + "」选择代理组", "用于受保护应用的替代出口"))
+                            .setItems(targets.toArray(String[]::new), (view, index) -> {
+                                String target = targets.get(index);
+                                runPreviewEdit(result, () -> preview.withProtectionAlias(alias, target),
+                                    null, this::showProtectionPreviewError);
+                            });
+                    }
                     AlertDialog shown = dialog.show();
                     if (targets.isEmpty()) BottomSheetHelper.styleAlert(shown);
                     else BottomSheetHelper.asBottomSheet(shown);
@@ -2659,7 +2661,8 @@ public final class MainActivity extends ThemedActivity {
         ProfileRulesTarget target = new ProfileRulesTarget(entry.name(), entry.id(), false);
         String[] actions = entry.active() ? new String[] {"管理 YAML 规则", "应用分流", "替换 YAML"}
             : new String[] {"切换到此配置", "管理 YAML 规则", "应用分流", "替换 YAML 并使用", "删除"};
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(entry.name())
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, entry.name(), entry.active() ? "当前使用 · 本地配置" : "本地配置"))
             .setItems(actions, (d, which) -> {
                 switch (actions[which]) {
                     case "切换到此配置" -> previewLocalProfile(null, entry.id());
@@ -2934,7 +2937,7 @@ public final class MainActivity extends ThemedActivity {
                     + "。保留原始 YAML 和备份文件。" : "")
                 + "\n\n将替换全部配置及其个人规则、订阅列表、分类、收藏和订阅自动更新／节点列表偏好。"
                 + "\n\n请先停止 TUN。恢复后不会自动启动 TUN；通知、图标、系统授权、开机与热点设置保留本机选择。";
-            AlertDialog dialog = textDialog("恢复备份 · 内容预览", summary)
+            AlertDialog dialog = textDialog("恢复备份 · 内容预览", "核对后替换当前配置", summary)
                 .setNegativeButton("取消", (view, which) -> dismissBackgroundResult(background.backup))
                 .setOnCancelListener(view -> dismissBackgroundResult(background.backup))
                 .setNeutralButton("停止 TUN", null)
@@ -2992,7 +2995,10 @@ public final class MainActivity extends ThemedActivity {
     private void updateLauncherIcon() {
         LauncherIcon icon = LauncherIcon.current(this);
         if (aboutLogo != null) aboutLogo.setImageResource(icon.drawable);
-        settingsNavigation.summary("appearance", AppUi.ColorMode.current(this).label + " · " + icon.label);
+        SnowfallView.Mode snow = SnowfallView.Mode.current(this);
+        String summary = AppUi.ColorMode.current(this).label + " · " + icon.label
+            + (snow == SnowfallView.Mode.OFF ? "" : " · " + snow.label);
+        settingsNavigation.summary("appearance", summary);
     }
 
     private TcpKeepAlive.Mode selectedKeepAliveLevel() {
@@ -3119,8 +3125,7 @@ public final class MainActivity extends ThemedActivity {
             .setAdapter(adapter, null).setNegativeButton("取消", null).setPositiveButton(game ? "下一步" : "保存规则", null).show();
         trackManagement(dialog);
         ui.styleList(dialog);
-        BottomSheetHelper.asBottomSheet(dialog);
-        BottomSheetHelper.enableSearchKeyboard(dialog);
+        BottomSheetHelper.asBottomSheet(dialog, true);
         Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         Runnable filter = () -> {
             String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
@@ -3266,6 +3271,46 @@ public final class MainActivity extends ThemedActivity {
         renderModes.run();
         add(body, modeTrack, 8);
 
+        add(body, ui.sectionTitle("界面氛围"), 18);
+        SnowfallView.Mode[] snowModes = SnowfallView.Mode.values();
+        SnowfallView.Mode[] selectedSnow = {SnowfallView.Mode.current(this)};
+        LinearLayout snowTrack = ui.row();
+        snowTrack.setPadding(dp(4), dp(4), dp(4), dp(4));
+        snowTrack.setBackground(ui.surface(SURFACE_ALT, 15));
+        TextView[] snowCells = new TextView[snowModes.length];
+        Runnable renderSnow = () -> {
+            for (int i = 0; i < snowModes.length; i++) {
+                boolean active = snowModes[i] == selectedSnow[0];
+                snowCells[i].setSelected(active);
+                snowCells[i].setTextColor(active ? MINT : MUTED);
+                snowCells[i].setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+                snowCells[i].setBackground(active ? ui.outlined(AppUi.isLightMode() ? CARD : ACCENT_SOFT, 11, MINT, dp(1)) : null);
+            }
+        };
+        for (int i = 0; i < snowModes.length; i++) {
+            SnowfallView.Mode nextSnow = snowModes[i];
+            TextView cell = ui.line(13, MUTED, false);
+            cell.setText(nextSnow.label);
+            cell.setGravity(Gravity.CENTER);
+            cell.setMinHeight(dp(42));
+            cell.setFocusable(true);
+            cell.setOnClickListener(view -> {
+                if (nextSnow == selectedSnow[0]) return;
+                AppHaptics.tick(view);
+                selectedSnow[0] = nextSnow;
+                SnowfallView.Mode.save(this, nextSnow);
+                if (snowBackdrop != null) snowBackdrop.setMode(nextSnow);
+                if (snowForeground != null) snowForeground.setMode(nextSnow);
+                renderSnow.run();
+                updateLauncherIcon();
+            });
+            snowCells[i] = cell;
+            snowTrack.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        renderSnow.run();
+        add(body, snowTrack, 8);
+        add(body, ui.label("顶栏微光与双层轻雪，省电模式或关闭系统动画时自动静默。", 12, MUTED, false), 6);
+
         add(body, ui.sectionTitle("桌面图标"), 18);
         LauncherIcon[] icons = LauncherIcon.values();
         LauncherIcon[] selectedIcon = {LauncherIcon.current(this)};
@@ -3330,7 +3375,7 @@ public final class MainActivity extends ThemedActivity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
         AlertDialog dialog = new AlertDialog.Builder(this)
-            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "外观", "切换深浅主题与桌面应用图标"))
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "外观", "切换深浅主题、界面氛围与桌面图标"))
             .setView(scroll).setNegativeButton("关闭", null).show();
         holder[0] = dialog;
         BottomSheetHelper.asBottomSheet(dialog);
@@ -3359,7 +3404,8 @@ public final class MainActivity extends ThemedActivity {
             return;
         }
         List<String> keys = new ArrayList<>(sections.keySet());
-        var dialog = trackDialog(new AlertDialog.Builder(this).setTitle("按订阅查看代理组")
+        var dialog = trackDialog(new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, "按订阅查看代理组", sections.size() + " 个订阅范围"))
             .setItems(keys.stream().map(k -> SubscriptionMix.title(k)+" · "+sections.get(k).size()+" 组").toArray(String[]::new),
                 (d,i) -> nodePicker.showGroups(sections.get(keys.get(i)),group -> showNodes(group,groups,()->showGroups(groups))))
             .setNegativeButton("关闭",null).show());
@@ -3880,8 +3926,7 @@ public final class MainActivity extends ThemedActivity {
                 filter.run();
             });
         });
-        BottomSheetHelper.asBottomSheet(dialog);
-        BottomSheetHelper.enableSearchKeyboard(dialog);
+        BottomSheetHelper.asBottomSheet(dialog, true, false);
     }
 
     private void bindAppRoutingBack(AlertDialog dialog, Runnable closeRouting) {
@@ -3969,7 +4014,8 @@ public final class MainActivity extends ThemedActivity {
             @Override public void afterTextChanged(Editable text) {}
         });
         filter.run();
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(existing == null ? "新建分类" : "编辑分类")
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, existing == null ? "新建分类" : "编辑分类", "设置分类名称与包含的应用"))
             .setView(form).setNegativeButton("取消", null).setPositiveButton("保存", null);
         if (existing != null) builder.setNeutralButton("删除分类", (dialog, which) -> {
             AlertDialog confirmDelete = trackDialog(new AlertDialog.Builder(this).setTitle("删除「" + existing.name() + "」？")
@@ -4111,7 +4157,7 @@ public final class MainActivity extends ThemedActivity {
                 return new ProxyDnsSaved(method, Module.status());
             }, error -> {
                 complete.accept(error);
-                if (error instanceof RoutingStore.SelectionRestoreFailure) showMessage(error.getMessage());
+                if (error instanceof RoutingStore.SelectionRestoreFailure) showMessage(error.getMessage(), MessageTone.ERROR);
             });
         }));
     }
@@ -4222,14 +4268,14 @@ public final class MainActivity extends ThemedActivity {
         AlertDialog shown = builder.show();
         holder[0] = shown;
         trackManagement(shown); ui.styleList(shown);
-        BottomSheetHelper.asBottomSheet(shown);
-        BottomSheetHelper.enableSearchKeyboard(shown);
+        BottomSheetHelper.asBottomSheet(shown, true);
         shown.getListView().setOnItemClickListener((parent, view, position, id) -> {
             AppUi.Summary row = adapter.getItem(position); if (row == null) return;
             int index = row.sourceIndex(); shown.dismiss();
             List<String> actions = new ArrayList<>(); actions.add("编辑");
             if (index > 0) actions.add("上移"); if (index + 1 < rules.size()) actions.add("下移"); actions.add("删除");
-            AlertDialog actionSheet = new AlertDialog.Builder(this).setTitle(rules.get(index).value())
+            AlertDialog actionSheet = new AlertDialog.Builder(this)
+                .setCustomTitle(BottomSheetHelper.sheetHeader(this, rules.get(index).value(), "规则操作 · 第 " + (index + 1) + " 条"))
                 .setItems(actions.toArray(new String[0]), (selection, which) -> {
                     String choice = actions.get(which);
                     if (choice.equals("编辑")) { editPersonalRule(screen, index); return; }
@@ -4402,8 +4448,7 @@ public final class MainActivity extends ThemedActivity {
             dialog.setCanceledOnTouchOutside(false);
             dialog.setOnCancelListener(view -> close());
             ui.styleList(dialog);
-            BottomSheetHelper.asBottomSheet(dialog);
-            BottomSheetHelper.enableSearchKeyboard(dialog);
+            BottomSheetHelper.asBottomSheet(dialog, true, false);
             trackManagement(dialog);
             dialog.getListView().setSelection(Math.min(firstVisible, adapter.getCount() - 1));
             dialog.getListView().setOnItemClickListener((parent, view, position, id) -> {
@@ -4422,7 +4467,8 @@ public final class MainActivity extends ThemedActivity {
             if (index > 0) actions.add("上移");
             if (index + 1 < rules.size()) actions.add("下移");
             actions.add("删除");
-            AlertDialog actionSheet = new AlertDialog.Builder(MainActivity.this).setTitle("第 " + (index + 1) + " 条规则")
+            AlertDialog actionSheet = new AlertDialog.Builder(MainActivity.this)
+                .setCustomTitle(BottomSheetHelper.sheetHeader(MainActivity.this, "第 " + (index + 1) + " 条规则", rules.get(index)))
                 .setItems(actions.toArray(new String[0]), (view, which) -> {
                     switch (actions.get(which)) {
                         case "编辑" -> { edit(index); return; }
@@ -4761,7 +4807,7 @@ public final class MainActivity extends ThemedActivity {
                 return new TunSettingsSaved(method, Module.status());
             }, error -> {
                 complete.accept(error);
-                if (error instanceof RoutingStore.SelectionRestoreFailure) showMessage(error.getMessage());
+                if (error instanceof RoutingStore.SelectionRestoreFailure) showMessage(error.getMessage(), MessageTone.ERROR);
             });
         }));
     }
@@ -4917,7 +4963,7 @@ public final class MainActivity extends ThemedActivity {
             execute("", true, () -> SplitActions.run(getApplicationContext(),
                 appPreferences(), action, snapshot, bundledModule), error -> {
                     submittingAction = null;
-                    if (error != null) showMessage(error.getMessage() == null ? "任务提交失败，请检查模块状态。" : error.getMessage());
+                    if (error != null) showMessage(error.getMessage() == null ? "任务提交失败，请检查模块状态。" : error.getMessage(), MessageTone.ERROR);
                 });
         };
         if (confirmed || action == SplitActions.Action.QUERY) submit.run();
@@ -5038,7 +5084,7 @@ public final class MainActivity extends ThemedActivity {
                             .setNeutralButton("域名与 IP",(d,i)->execute("",this::readPersonalRules))
                             .setPositiveButton("应用分流",(d,i)->openAppRouting()).show()));
                     else if (visible && error instanceof Module.ProfileFailure failure) showProfileFailure(failure);
-                    else showMessage(error.getMessage() == null ? "操作失败，请重新检测环境。" : error.getMessage());
+                    else showMessage(error.getMessage() == null ? "操作失败，请重新检测环境。" : error.getMessage(), MessageTone.ERROR);
                     if (checkConnection) scheduleLatency(0);
                     schedulePoll();
                     if (visible && error instanceof Subscription.NetworkFailure failure) showSubscriptionNetworkFailure(failure);
@@ -5085,12 +5131,24 @@ public final class MainActivity extends ThemedActivity {
             case 2 -> renderSettings(installed, enabled);
             case 3 -> renderAbout();
         }
+        if (bottomNavBar != null) {
+            boolean pendingModule = status != null && status.hasPendingModule();
+            boolean pendingModuleUpdate = pendingModule && !bundledModule.split() && bundledModule.valid()
+                && status.pendingUpdateAvailable(bundledModule.revision());
+            boolean settingsAlert = (status != null && (pendingModule ? pendingModuleUpdate
+                : (moduleUpdateReady() || bundledModule.offersUpdate(status))))
+                || (installed && !status.pendingConnectionSettings().isEmpty());
+            boolean appUpdateAlert = pendingUpdate != null
+                || (background.updateCheck.outcome() != null && background.updateCheck.outcome().value() != null);
+            bottomNavBar.setBadge(2, settingsAlert, AMBER);
+            bottomNavBar.setBadge(3, appUpdateAlert, INFO);
+        }
         if (notificationReady && visible && !busy && status != null && syncedNotificationStatus != status) {
             syncedNotificationStatus = status;
             ProxyNotificationService.sync(this, cachedNotificationEnabled && enabled && isActive());
             NotificationRecovery.sync(this, status, cachedNotificationEnabled);
         }
-        messagePanel.setVisibility(messageText.length() == 0 ? View.GONE : View.VISIBLE);
+        if (!messageDismissing) messagePanel.setVisibility(messageText.length() == 0 ? View.GONE : View.VISIBLE);
         warmAppRouting();
         if (!modulePromptShown && resumed && visible && !busy && hasWindowFocus()
                 && !isFinishing() && !isDestroyed() && moduleUpdateReady()) {
@@ -5431,8 +5489,21 @@ public final class MainActivity extends ThemedActivity {
             : running ? "已开启 · " + status.keepAlive.configured().label : "已选择" + status.keepAlive.configured().label + " · 下次启动生效");
     }
 
+    private String aboutCoreLabel() {
+        if (status != null && status.installed()) {
+            return switch (status.dnsBackend()) {
+                case RUST -> "Rust 内核";
+                case DUAL -> "Rust / Mihomo 双内核";
+                case MIHOMO -> "Mihomo 内核";
+            };
+        }
+        if (bundledModule.valid() && (bundledModule.rustOnly() || bundledModule.split())) return "Rust 内核";
+        return "兼容 Clash / Mihomo";
+    }
+
     private void renderAbout() {
         if (refreshButton == null || selectedPage != 3) return;
+        if (aboutCoreSpec != null) aboutCoreSpec.setText(aboutCoreLabel());
         boolean installed = status != null && status.installed();
         refreshButton.setText(busy ? "处理中…" : installed ? "刷新状态" : "检测环境");
         refreshButton.setEnabled(!busy);
@@ -5504,19 +5575,92 @@ public final class MainActivity extends ThemedActivity {
         connectionHeroCard.render(title, detail.toString(), buttonText, running, pulsing, beaconColor, !active, buttonEnabled);
     }
 
+    private static MessageTone classifyMessage(String text) {
+        if (text == null || text.isEmpty()) return MessageTone.NEUTRAL;
+        if (text.contains("失败") || text.contains("无法") || text.contains("不能")
+            || text.contains("错误") || text.contains("无效") || text.contains("拒绝")
+            || text.contains("超时") || text.contains("受限") || text.contains("异常")
+            || text.contains("不支持")) {
+            return MessageTone.ERROR;
+        }
+        if (text.contains("请先") || text.contains("请等待") || text.contains("请检查")
+            || text.contains("请重新") || text.contains("请核对") || text.contains("已变化")
+            || text.contains("待生效") || text.contains("未就绪") || text.contains("暂不可用")
+            || text.contains("尚未") || text.contains("没有可") || text.contains("未配置")
+            || text.contains("旧连接")) {
+            return MessageTone.WARNING;
+        }
+        if ((text.startsWith("已") && !text.startsWith("已取消"))
+            || text.contains("已生效") || text.contains("已保存")
+            || text.contains("已更新") || text.contains("已修复")) {
+            return MessageTone.SUCCESS;
+        }
+        return MessageTone.NEUTRAL;
+    }
+
     private void showMessage(String text) {
+        showMessage(text, classifyMessage(text));
+    }
+
+    private void hideMessageImmediately() {
+        main.removeCallbacks(dismissMessage);
+        ++messageToken;
+        messagePanel.animate().cancel();
+        messageDismissing = false;
+        messageText.setText("");
+        messageText.setClickable(false);
+        messagePanel.setVisibility(View.GONE);
+        messagePanel.setAlpha(1f);
+        messagePanel.setTranslationY(0f);
+    }
+
+    private void showMessage(String text, MessageTone tone) {
         main.removeCallbacks(dismissMessage);
         messageActions.removeAllViews();
-        messagePanel.animate().cancel();
-        messageText.setText(text);
         if (text == null || text.isEmpty()) {
-            messagePanel.setVisibility(View.GONE);
-        } else {
-            messagePanel.setAlpha(0f);
-            messagePanel.setVisibility(View.VISIBLE);
-            messagePanel.animate().alpha(1f).setDuration(180).start();
-            scheduleMessageDismiss();
+            if (messagePanel.getVisibility() == View.GONE || messageDismissing) return;
+            int token = ++messageToken;
+            messageDismissing = true;
+            messageText.setClickable(false);
+            messagePanel.animate().cancel();
+            messagePanel.animate().alpha(0f).translationY(dp(8)).setDuration(150).withEndAction(() -> {
+                if (token != messageToken) return;
+                messageDismissing = false;
+                messageText.setText("");
+                messagePanel.setVisibility(View.GONE);
+                messagePanel.setAlpha(1f);
+                messagePanel.setTranslationY(0f);
+            }).start();
+            return;
         }
+        messagePanel.animate().cancel();
+        ++messageToken;
+        messageDismissing = false;
+        messageText.setClickable(true);
+        int accent = switch (tone) {
+            case SUCCESS -> MINT;
+            case WARNING -> AMBER;
+            case ERROR -> RED;
+            case NEUTRAL -> AppUi.tone(BORDER, 0xFFCBD5E1);
+        };
+        int dotColor = tone == MessageTone.NEUTRAL ? MUTED : accent;
+        messagePanel.setBackground(ui.outlined(SURFACE_ELEVATED, 16, accent, dp(1)));
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(dotColor);
+        dot.setBounds(0, 0, dp(7), dp(7));
+        messageText.setCompoundDrawablesRelative(dot, null, null, null);
+        messageText.setText(text);
+        if (tone == MessageTone.ERROR) AppHaptics.reject(messagePanel);
+        boolean wasHidden = messagePanel.getVisibility() != View.VISIBLE;
+        messagePanel.setVisibility(View.VISIBLE);
+        if (wasHidden) {
+            messagePanel.setAlpha(0f);
+            messagePanel.setTranslationY(dp(8));
+        }
+        messagePanel.animate().alpha(1f).translationY(0f).setDuration(180)
+            .setInterpolator(new DecelerateInterpolator()).start();
+        scheduleMessageDismiss();
     }
 
     private void scheduleMessageDismiss() {
@@ -5549,7 +5693,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showLogs(String logs) {
-        AlertDialog dialog = trackDialog(textDialog("内核日志", logs.isEmpty() ? "暂无内核日志。" : logs)
+        AlertDialog dialog = trackDialog(textDialog("内核日志", "当前运行会话", logs.isEmpty() ? "暂无内核日志。" : logs)
             .setPositiveButton("关闭", null).show());
         BottomSheetHelper.asBottomSheet(dialog);
     }
@@ -5561,7 +5705,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showDiagnosticReport(String report) {
-        backgroundDialog = textDialog("诊断报告 · 公开分享版", report)
+        backgroundDialog = textDialog("诊断报告 · 公开分享版", "已脱敏，可复制或分享排查", report)
             .setNegativeButton("关闭", (dialog, which) -> dismissBackgroundResult(background.diagnostics))
             .setOnCancelListener(dialog -> dismissBackgroundResult(background.diagnostics))
             .setNeutralButton("复制", (dialog, which) -> {
@@ -5576,14 +5720,16 @@ public final class MainActivity extends ThemedActivity {
         BottomSheetHelper.asBottomSheet(backgroundDialog);
     }
 
-    private AlertDialog.Builder textDialog(String title, String text) {
+    private AlertDialog.Builder textDialog(String title, String subtitle, String text) {
         TextView content = label(text, 12, TEXT, false);
         content.setTypeface(Typeface.MONOSPACE);
         content.setPadding(dp(20), dp(12), dp(20), dp(14));
         content.setTextIsSelectable(true);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
-        return new AlertDialog.Builder(this).setTitle(title).setView(scroll);
+        return new AlertDialog.Builder(this)
+            .setCustomTitle(BottomSheetHelper.sheetHeader(this, title, subtitle))
+            .setView(scroll);
     }
 
     private LinearLayout column() {
@@ -5599,21 +5745,25 @@ public final class MainActivity extends ThemedActivity {
             int left;
             int top;
             int right;
+            int bottom;
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 left = safe.left;
                 top = safe.top;
                 right = safe.right;
+                int imeBottom = index == 2 ? insets.getInsets(WindowInsets.Type.ime()).bottom : 0;
+                bottom = index == 2 ? Math.max(safe.bottom + dp(82), imeBottom + dp(16)) : safe.bottom + dp(82);
             } else {
                 left = insets.getSystemWindowInsetLeft();
                 top = insets.getSystemWindowInsetTop();
                 right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom() + dp(82);
             }
-            view.setPadding(left, top, right, 0);
+            view.setPadding(left, top, right, bottom);
             return insets;
         });
         LinearLayout body = column();
-        body.setPadding(dp(18), dp(index == 0 ? 8 : 14), dp(18), dp(28));
+        body.setPadding(dp(18), dp(index == 0 ? 8 : 14), dp(18), dp(24));
         scroll.addView(body);
         parent.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         pages[index] = scroll;
@@ -5624,14 +5774,24 @@ public final class MainActivity extends ThemedActivity {
         parent.addView(ui.divider(inset, 16));
     }
 
-    private void addNavigation(LinearLayout root) {
+    private void addNavigation(FrameLayout root) {
         String[] titles = {"概览", "配置", "设置", "关于"};
         int[] icons = {R.drawable.ic_nav_overview, R.drawable.ic_nav_profiles, R.drawable.ic_nav_settings, R.drawable.ic_nav_about};
-        bottomNavBar = new BottomNavBar(this, titles, icons, index -> {
-            if (index == 2 && selectedPage == 2) settingsNavigation.back();
+        int[] selectedIcons = {R.drawable.ic_nav_overview_selected, R.drawable.ic_nav_profiles_selected,
+            R.drawable.ic_nav_settings_selected, R.drawable.ic_nav_about_selected};
+        bottomNavBar = new BottomNavBar(this, titles, icons, selectedIcons, index -> {
+            if (index == selectedPage) {
+                if (index == 2 && settingsNavigation.back()) {
+                    AppHaptics.tick(bottomNavBar);
+                    return;
+                }
+                AppHaptics.tick(bottomNavBar);
+                if (pages[selectedPage] instanceof ScrollView scroll) scroll.smoothScrollTo(0, 0);
+                return;
+            }
             selectPage(index);
         });
-        root.addView(bottomNavBar);
+        root.addView(bottomNavBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
     }
 
     private void selectPage(int index) {
@@ -5640,11 +5800,32 @@ public final class MainActivity extends ThemedActivity {
         if (previous == 0 && index != 0) resetNetworkChecks();
         selectedPage = Math.max(0, Math.min(pages.length - 1, index));
         if (selectedPage == 3 && refreshButton == null) buildAbout(aboutPage);
+        boolean switched = previous != selectedPage;
         for (int i = 0; i < pages.length; i++) {
-            pages[i].setVisibility(i == selectedPage ? View.VISIBLE : View.GONE);
+            View pageView = pages[i];
+            pageView.animate().cancel();
+            if (i == selectedPage) {
+                pageView.setVisibility(View.VISIBLE);
+                if (switched) {
+                    pageView.setAlpha(0.88f);
+                    pageView.setTranslationY(dp(4));
+                    pageView.animate().alpha(1f).translationY(0f).setDuration(140)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+                } else {
+                    pageView.setAlpha(1f);
+                    pageView.setTranslationY(0f);
+                }
+            } else {
+                pageView.setVisibility(View.GONE);
+                pageView.setAlpha(1f);
+                pageView.setTranslationY(0f);
+            }
         }
         bottomNavBar.select(selectedPage);
         trafficCard.setActive(resumed && selectedPage == 0);
+        boolean showcasePage = selectedPage == 0 || selectedPage == 3;
+        if (snowBackdrop != null) snowBackdrop.setEmphasis(showcasePage ? 1f : 0.48f);
+        if (snowForeground != null) snowForeground.setEmphasis(showcasePage ? 1f : 0.32f);
         updateSettingsBack();
         scheduleLatency(0);
         if (selectedPage != previous) {

@@ -113,7 +113,8 @@ final class BackgroundConnectionGuide {
         } else if (installed.size() > 1) {
             String[] choices = installed.stream().map(name -> name.endsWith(".web")
                 ? "Telegram（官网版）" : "Telegram（Google Play 版）").toArray(String[]::new);
-            AlertDialog shown = new AlertDialog.Builder(activity).setTitle("选择要排查的 Telegram")
+            AlertDialog shown = new AlertDialog.Builder(activity)
+                .setCustomTitle(BottomSheetHelper.sheetHeader(activity, "选择要排查的 Telegram", "请选择当前安装的版本"))
                 .setItems(choices, (dialog, which) -> openDetails(installed.get(which)))
                 .setNegativeButton("取消", null).show();
             BottomSheetHelper.asBottomSheet(shown);

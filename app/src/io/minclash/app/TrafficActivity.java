@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
@@ -12,6 +13,8 @@ import android.graphics.Path;
 import android.graphics.PathEffect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
@@ -93,18 +96,21 @@ public final class TrafficActivity extends ThemedActivity {
         trendHeader.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
 
         LinearLayout rangeTrack = ui.row();
-        rangeTrack.setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3));
-        rangeTrack.setBackground(ui.surface(AppUi.SURFACE_ALT, 12));
+        rangeTrack.setBackground(new InsetDrawable(ui.surface(AppUi.SURFACE_ALT, 12), 0, ui.dp(5), 0, ui.dp(5)));
+        rangeTrack.setPadding(ui.dp(3), 0, ui.dp(3), 0);
         String[] rangeLabels = {"1 分钟", "10 分钟"};
         for (int i = 0; i < rangeLabels.length; i++) {
             int idx = i;
             TextView tab = ui.line(12, AppUi.MUTED, false);
             tab.setText(rangeLabels[i]);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
-            tab.setMinHeight(ui.dp(32));
+            tab.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+            tab.setMinHeight(ui.dp(48));
             tab.setFocusable(true);
-            tab.setOnClickListener(view -> selectRange(idx));
+            tab.setOnClickListener(view -> {
+                if (idx != selectedRange) AppHaptics.tick(view);
+                selectRange(idx);
+            });
             rangeTabs[i] = tab;
             rangeTrack.addView(tab, new LinearLayout.LayoutParams(-2, -2));
         }
@@ -150,7 +156,7 @@ public final class TrafficActivity extends ThemedActivity {
         TextView historyTitle = ui.label("近 7 天流量", 16, AppUi.TEXT, true);
         historyTitle.setAccessibilityHeading(true);
         ui.add(history, historyTitle, 0);
-        ui.add(history, ui.label("本机按日保存 Mihomo 采样。跨日缺少采样或内核重启时，部分流量可能未记入。",
+        ui.add(history, ui.label("本机按日保存内核采样。跨日缺少采样或内核重启时，部分流量可能未记入。",
             12, AppUi.MUTED, false), 6);
         for (int i = 0; i < DailyTraffic.DAYS; i++) {
             LinearLayout item = ui.column();
@@ -187,9 +193,11 @@ public final class TrafficActivity extends ThemedActivity {
             rangeTabs[i].setSelected(active);
             rangeTabs[i].setTextColor(active ? AppUi.MINT : AppUi.MUTED);
             rangeTabs[i].setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
-            rangeTabs[i].setBackground(active
-                ? ui.outlined(AppUi.isLightMode() ? AppUi.CARD : AppUi.ACCENT_SOFT, 9, AppUi.MINT, ui.dp(1))
-                : null);
+            rangeTabs[i].setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE),
+                active ? new InsetDrawable(ui.outlined(AppUi.isLightMode() ? AppUi.CARD : AppUi.ACCENT_SOFT, 9, AppUi.MINT, ui.dp(1)),
+                    0, ui.dp(8), 0, ui.dp(8)) : null,
+                new InsetDrawable(ui.surface(0xFFFFFFFF, 9), 0, ui.dp(8), 0, ui.dp(8))));
+            rangeTabs[i].setPadding(ui.dp(12), 0, ui.dp(12), 0);
         }
         chart.setContentDescription(selectedRange == 0
             ? "最近一分钟上传和下载速度趋势，未采样时段留空"

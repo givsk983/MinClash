@@ -6,6 +6,8 @@ import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -21,6 +23,9 @@ import java.util.function.Consumer;
 
 /** The selected segment follows the core's actual mode. A drag previews one choice until release. */
 final class ProxyModeRow extends LinearLayout {
+    private static final Typeface OPTION_NORMAL = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface OPTION_BOLD = Typeface.create("sans-serif-medium", Typeface.BOLD);
+
     private final Segments segments;
 
     ProxyModeRow(Context context, Consumer<Controller.Mode> changeMode) {
@@ -34,7 +39,7 @@ final class ProxyModeRow extends LinearLayout {
         setPaddingRelative(ui.dp(16), rowPadding, ui.dp(16), rowPadding);
 
         LinearLayout titleRow = ui.row();
-        titleRow.addView(ui.iconBadge(R.drawable.ic_tune, AppUi.MINT, AppUi.ACCENT_SOFT, 32, 16));
+        titleRow.addView(ui.iconBadge(R.drawable.ic_tune, AppUi.INFO, AppUi.INFO_SOFT, 32, 16));
         TextView title = ui.label("代理模式", 14, AppUi.TEXT, true);
         LayoutParams titleParams = new LayoutParams(-2, -2);
         titleParams.setMarginStart(ui.dp(10));
@@ -56,11 +61,22 @@ final class ProxyModeRow extends LinearLayout {
         segments.render(mode, enabled);
     }
 
+    private static int modeColor(Controller.Mode mode) {
+        return switch (mode) {
+            case DIRECT -> AppUi.INFO;
+            case RULE -> AppUi.MINT;
+            case GLOBAL -> AppUi.AMBER;
+        };
+    }
+
     private static final class Segments extends LinearLayout {
         private final Controller.Mode[] order = {Controller.Mode.DIRECT, Controller.Mode.RULE, Controller.Mode.GLOBAL};
         private final Consumer<Controller.Mode> changeMode;
         private final Paint highlight = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint highlightStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF thumbRect = new RectF();
         private final int radius;
+        private final float halfStroke;
         private final int touchSlop;
         private final int inset;
         private final int verticalInset;
@@ -80,10 +96,12 @@ final class ProxyModeRow extends LinearLayout {
             inset = ui.dp(3);
             verticalInset = ui.dp(stacked ? 2 : 5);
             radius = ui.dp(11);
+            int strokePx = ui.hairlinePx();
+            halfStroke = strokePx / 2f;
+            highlightStroke.setStyle(Paint.Style.STROKE);
+            highlightStroke.setStrokeWidth(strokePx);
             touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-            GradientDrawable track = new GradientDrawable();
-            track.setCornerRadius(ui.dp(14));
-            track.setColor(AppUi.SURFACE_ALT);
+            GradientDrawable track = ui.outlined(AppUi.SURFACE_ALT, 14, ui.tileStrokeColor(), strokePx);
             setBackground(new InsetDrawable(track, 0, verticalInset, 0, verticalInset));
             setPadding(inset, 0, inset, 0);
 
@@ -92,7 +110,7 @@ final class ProxyModeRow extends LinearLayout {
                 option.setText(mode.label);
                 option.setContentDescription(mode.label + "模式");
                 option.setTextSize(13);
-                option.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+                option.setTypeface(OPTION_NORMAL);
                 option.setAllCaps(false);
                 option.setMinWidth(0);
                 option.setMinimumWidth(0);
@@ -102,7 +120,10 @@ final class ProxyModeRow extends LinearLayout {
                 option.setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE_NEUTRAL), null,
                     new InsetDrawable(ui.surface(Color.WHITE, 11), 0, verticalInset + inset, 0, verticalInset + inset)));
                 option.setPadding(0, 0, 0, 0);
-                option.setOnClickListener(view -> select(mode));
+                option.setOnClickListener(view -> {
+                    if (isEnabled() && mode != current) AppHaptics.tick(view);
+                    select(mode);
+                });
                 addView(option, stacked ? new LayoutParams(0, -2, 1) : new LayoutParams(ui.dp(56), -2));
             }
         }
@@ -158,13 +179,19 @@ final class ProxyModeRow extends LinearLayout {
 
         private void updateHighlight() {
             int active = highlightedIndex();
+            int accent = active >= 0 ? modeColor(order[active]) : AppUi.MINT;
             for (int i = 0; i < order.length; i++) {
                 Button option = (Button) getChildAt(i);
-                int color = i == active && isEnabled() ? AppUi.ACCENT_ON
-                    : i == active ? AppUi.TEXT : AppUi.MUTED;
+                boolean isSelected = i == active;
+                int color = isSelected && isEnabled() ? accent
+                    : isSelected ? AppUi.TEXT : AppUi.MUTED;
                 option.setTextColor(color);
+                option.setTypeface(isSelected ? OPTION_BOLD : OPTION_NORMAL);
             }
-            highlight.setColor(isEnabled() ? AppUi.MINT : AppUi.BORDER);
+            highlight.setColor(AppUi.tone(0xFF252D38, 0xFFFFFFFF));
+            highlightStroke.setColor(AppUi.isLightMode()
+                ? 0x180F172A
+                : (isEnabled() ? ((accent & 0x00FFFFFF) | 0x44000000) : AppUi.BORDER));
             invalidate();
         }
 
@@ -179,7 +206,10 @@ final class ProxyModeRow extends LinearLayout {
                 float left = leftView.getLeft() + (rightView.getLeft() - leftView.getLeft()) * frac;
                 float right = leftView.getRight() + (rightView.getRight() - leftView.getRight()) * frac;
                 int top = verticalInset + inset;
-                canvas.drawRoundRect(left, top, right, getHeight() - top, radius, radius, highlight);
+                thumbRect.set(left, top, right, getHeight() - top);
+                canvas.drawRoundRect(thumbRect, radius, radius, highlight);
+                thumbRect.inset(halfStroke, halfStroke);
+                canvas.drawRoundRect(thumbRect, radius - halfStroke, radius - halfStroke, highlightStroke);
             }
             super.dispatchDraw(canvas);
         }
@@ -228,6 +258,7 @@ final class ProxyModeRow extends LinearLayout {
                     pointer = -1;
                     if (dragging) getParent().requestDisallowInterceptTouchEvent(false);
                     dragging = false;
+                    if (next != current) AppHaptics.confirm(this);
                     select(next);
                     if (next == current) animatePillTo(highlightedIndex(), true);
                 }
@@ -255,6 +286,7 @@ final class ProxyModeRow extends LinearLayout {
         private void preview(float x) {
             int next = indexAt(x);
             if (next == preview) return;
+            if (preview >= 0) AppHaptics.tick(this);
             if (slideAnimator != null) slideAnimator.cancel();
             preview = next;
             animatedIndex = next;

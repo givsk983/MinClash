@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -126,11 +127,7 @@ final class NodePickerDialog {
                                 BiConsumer<AlertDialog, Integer> onPick, Runnable reset, Runnable browseGroups,
                                 java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
         if (policyDialog != null) policyDialog.dismiss();
-        LinearLayout header = ui.column();
-        header.setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(10));
-        header.addView(BottomSheetHelper.grabber(activity), new LinearLayout.LayoutParams(-1, -2));
-        ui.add(header, ui.title(title, 20), 4);
-        ui.add(header, ui.label(subtitle, 12, MUTED, false), 6);
+        LinearLayout header = BottomSheetHelper.sheetHeader(activity, title, subtitle);
         PolicyAdapter adapter = new PolicyAdapter(items, testName, nodePicker, provider);
         if (nodePicker) adapter.addControls(header);
         AppUi.SearchBar searchBar = ui.searchBar(hint);
@@ -164,13 +161,17 @@ final class NodePickerDialog {
         dialog.getListView().setOnItemClickListener((parent, view, index, id) -> {
             if (adapter.configGeneration != RoutingStore.generation(activity)) { adapter.refreshItems(); return; }
             PolicyItem item = adapter.getItem(index);
-            if (item != null && item.index() >= 0 && !busy.getAsBoolean()) onPick.accept(dialog, item.index());
+            if (item != null && item.index() >= 0 && !busy.getAsBoolean()) {
+                AppHaptics.confirm(view);
+                onPick.accept(dialog, item.index());
+            }
         });
-        BottomSheetHelper.asBottomSheet(dialog);
-        BottomSheetHelper.enableSearchKeyboard(dialog);
+        BottomSheetHelper.asBottomSheet(dialog, true);
+        adapter.scrollToSelectedOnce();
     }
 
-    private record PolicyRow(LinearLayout card, TextView title, TextView detail, ImageView favorite, TextView badge, ImageView arrow) {}
+    private record PolicyRow(LinearLayout card, TextView title, TextView detail, ImageView favorite,
+                             FrameLayout badgeHit, TextView badge, ImageView arrow) {}
 
     private final class PolicyAdapter extends BaseAdapter {
         private final List<PolicyItem> entries = new ArrayList<>();
@@ -189,9 +190,12 @@ final class NodePickerDialog {
         private boolean sortByDelay;
         private boolean hideFailed;
         private boolean closed;
+        private boolean scrolledToSelected;
         private final int configGeneration = RoutingStore.generation(activity);
         private Button batchButton;
         private TextView progress;
+        private FrameLayout progressTrack;
+        private View progressFill;
         private final Runnable update = () -> refreshItems(true);
 
         PolicyAdapter(List<PolicyItem> items, java.util.function.IntFunction<String> testName, boolean nodePicker, String provider) {
@@ -229,11 +233,14 @@ final class NodePickerDialog {
             LinearLayout controls = new LinearLayout(activity);
             batchButton = pickerControl("测本组", false);
             batchButton.setOnClickListener(view -> {
+                AppHaptics.tick(view);
                 if (measurement.running()) tests.cancel();
                 else if (!busy.getAsBoolean()) tests.start(names);
             });
             Button order = pickerControl("延迟排序", sortByDelay);
             order.setOnClickListener(view -> {
+                AppHaptics.tick(view);
+                scrolledToSelected = true;
                 sortByDelay = !sortByDelay;
                 prefs.edit().putBoolean("node_sort_delay", sortByDelay).apply();
                 stylePickerChip(order, sortByDelay);
@@ -241,6 +248,8 @@ final class NodePickerDialog {
             });
             Button hide = pickerControl("隐藏失败", hideFailed);
             hide.setOnClickListener(view -> {
+                AppHaptics.tick(view);
+                scrolledToSelected = true;
                 hideFailed = !hideFailed;
                 prefs.edit().putBoolean("node_hide_failed", hideFailed).apply();
                 stylePickerChip(hide, hideFailed);
@@ -254,6 +263,59 @@ final class NodePickerDialog {
             ui.add(header, controls, 12);
             progress = ui.label("Google 204 延迟 · 点击星标收藏并置顶", 11, MUTED, false);
             ui.add(header, progress, 8);
+            progressTrack = new FrameLayout(activity);
+            progressTrack.setBackground(ui.surface(BORDER, 100));
+            progressTrack.setClipToOutline(true);
+            progressFill = new View(activity);
+            progressFill.setBackground(ui.surface(MINT, 100));
+            progressTrack.addView(progressFill, new FrameLayout.LayoutParams(0, -1));
+            progressTrack.setVisibility(View.GONE);
+            LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(-1, ui.dp(3));
+            trackParams.topMargin = ui.dp(6);
+            header.addView(progressTrack, trackParams);
+        }
+
+        private void updateProgressBar() {
+            if (progressTrack == null || progressFill == null) return;
+            boolean show = measurement.running() && measurement.total() > 0;
+            if (!show) {
+                progressTrack.setVisibility(View.GONE);
+                return;
+            }
+            progressTrack.setVisibility(View.VISIBLE);
+            float fraction = Math.max(0f, Math.min(1f, (float) measurement.completed() / measurement.total()));
+            Runnable applyWidth = () -> {
+                if (closed || progressTrack == null || progressFill == null) return;
+                int trackWidth = progressTrack.getWidth();
+                if (trackWidth <= 0) return;
+                ViewGroup.LayoutParams lp = progressFill.getLayoutParams();
+                int targetWidth = Math.max(ui.dp(6), Math.round(trackWidth * fraction));
+                if (lp.width != targetWidth) {
+                    lp.width = targetWidth;
+                    progressFill.setLayoutParams(lp);
+                }
+            };
+            if (progressTrack.getWidth() > 0) applyWidth.run();
+            else progressTrack.post(applyWidth);
+        }
+
+        void scrollToSelectedOnce() {
+            if (!nodePicker || scrolledToSelected || !query.isEmpty() || list == null) return;
+            list.post(() -> {
+                if (closed || scrolledToSelected || !query.isEmpty() || list == null || activity.isDestroyed()) return;
+                int target = -1;
+                for (int i = 0; i < entries.size(); i++) {
+                    if (entries.get(i).selected()) {
+                        target = i;
+                        break;
+                    }
+                }
+                scrolledToSelected = true;
+                if (target < 0) return;
+                int height = list.getHeight();
+                int offset = height > 0 ? Math.max(0, (height - ui.dp(72)) / 3) : ui.dp(120);
+                list.setSelectionFromTop(target, offset);
+            });
         }
 
         private Button pickerControl(String title, boolean active) {
@@ -285,6 +347,7 @@ final class NodePickerDialog {
         }
 
         void filter(String query) {
+            if (!query.isEmpty()) scrolledToSelected = true;
             this.query = query;
             refreshItems(false);
         }
@@ -318,11 +381,12 @@ final class NodePickerDialog {
                 String count = measurement.total() == 0 ? "" : (measurement.running() ? "测速中 " : "已测 ")
                     + measurement.completed() + "/" + measurement.total() + " · ";
                 progress.setText(count + "Google 204 延迟 · 收藏置顶");
+                updateProgressBar();
             }
             if (progressOnly && list != null && (!nodePicker || order != null)) {
                 for (int i = 0; i < list.getChildCount(); i++) {
                     View row = list.getChildAt(i);
-                    if (row.getTag() instanceof PolicyRow holder && holder.badge().getTag() instanceof PolicyItem item) {
+                    if (row.getTag() instanceof PolicyRow holder && holder.badgeHit().getTag() instanceof PolicyItem item) {
                         bindMeasurement(holder, item, testName.apply(item.index()));
                     }
                 }
@@ -374,10 +438,11 @@ final class NodePickerDialog {
                 holder = existing;
             } else {
                 row = ui.column();
+                row.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
                 row.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
                 LinearLayout card = new LinearLayout(activity);
                 card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(ui.dp(14), ui.dp(13), ui.dp(12), ui.dp(13));
+                card.setPadding(ui.dp(14), ui.dp(11), ui.dp(12), ui.dp(11));
                 card.setDuplicateParentStateEnabled(true);
                 LinearLayout details = ui.column();
                 card.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
@@ -391,26 +456,35 @@ final class NodePickerDialog {
                 ui.add(details, detail, 5);
                 ImageView favorite = new ImageView(activity);
                 favorite.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                favorite.setFocusable(false);
                 favorite.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(12));
                 favorite.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_NEUTRAL), null, ui.surface(Color.WHITE, 20)));
                 card.addView(favorite, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(44)));
+                FrameLayout badgeHit = new FrameLayout(activity);
+                badgeHit.setFocusable(false);
+                badgeHit.setMinimumWidth(ui.dp(54));
+                badgeHit.setMinimumHeight(ui.dp(46));
+                badgeHit.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_NEUTRAL), null, ui.surface(Color.WHITE, 14)));
                 TextView badge = ui.label("", 11, MINT, true);
                 ui.tnum(badge);
                 badge.setSingleLine(true);
                 badge.setGravity(Gravity.CENTER);
-                badge.setMinHeight(ui.dp(32));
-                badge.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
-                LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-2, -2);
-                badgeParams.setMarginStart(ui.dp(6));
-                card.addView(badge, badgeParams);
+                badge.setMinHeight(ui.dp(26));
+                badge.setPadding(ui.dp(9), ui.dp(4), ui.dp(9), ui.dp(4));
+                badge.setClickable(false);
+                badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                badgeHit.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+                LinearLayout.LayoutParams hitParams = new LinearLayout.LayoutParams(-2, ui.dp(46));
+                hitParams.setMarginStart(ui.dp(2));
+                card.addView(badgeHit, hitParams);
                 ImageView arrow = new ImageView(activity);
                 arrow.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 LinearLayout.LayoutParams arrowParams = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
-                arrowParams.setMarginStart(ui.dp(8));
+                arrowParams.setMarginStart(ui.dp(6));
                 card.addView(arrow, arrowParams);
                 ui.add(row, card, 0);
-                holder = new PolicyRow(card, name, detail, favorite, badge, arrow);
+                holder = new PolicyRow(card, name, detail, favorite, badgeHit, badge, arrow);
                 row.setTag(holder);
             }
             holder.title().setText(item.title());
@@ -428,6 +502,8 @@ final class NodePickerDialog {
             holder.favorite().setContentDescription((favorite ? "取消收藏 " : "收藏 ") + item.title());
             holder.favorite().setOnClickListener(view -> {
                 if (configGeneration != RoutingStore.generation(activity)) return;
+                scrolledToSelected = true;
+                AppHaptics.toggle(view, !favorite);
                 String key = SubscriptionMix.favoritesKey(SubscriptionMix.scope(name),favoritesKey);
                 String original = SubscriptionMix.original(name);
                 Set<String> stored = new LinkedHashSet<>(prefs.getStringSet(key,java.util.Collections.emptySet()));
@@ -436,7 +512,8 @@ final class NodePickerDialog {
                 prefs.edit().putStringSet(key,stored).apply();
                 refreshItems();
             });
-            holder.badge().setTag(item);
+            holder.favorite().setFocusable(false);
+            holder.badgeHit().setTag(item);
             bindMeasurement(holder, item, name);
             holder.card().setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),
                 ui.outlined(item.selected() ? ACCENT_SOFT : SURFACE_ALT, 16,
@@ -460,19 +537,25 @@ final class NodePickerDialog {
             Integer delay = measurement.delays().get(name);
             if (!measurable) {
                 holder.badge().setText(item.badge());
-                holder.badge().setVisibility(item.badge().isEmpty() ? View.GONE : View.VISIBLE);
-                holder.badge().setContentDescription(item.badge());
-                holder.badge().setEnabled(false);
-                holder.badge().setClickable(false);
-                holder.badge().setOnClickListener(null);
+                holder.badgeHit().setVisibility(item.badge().isEmpty() ? View.GONE : View.VISIBLE);
+                holder.badgeHit().setContentDescription(item.badge());
+                holder.badgeHit().setOnClickListener(null);
+                holder.badgeHit().setEnabled(false);
+                holder.badgeHit().setClickable(false);
+                holder.badgeHit().setFocusable(false);
             } else {
-                holder.badge().setText(measurement.pending().contains(name) ? "…"
-                    : delay == null ? "测速" : delay > 0 ? delay + " ms" : "失败");
-                holder.badge().setVisibility(View.VISIBLE);
-                holder.badge().setContentDescription(item.title() + " · Google 204 延迟测速 · " + holder.badge().getText());
-                holder.badge().setEnabled(!measurement.running());
-                holder.badge().setClickable(true);
-                holder.badge().setOnClickListener(view -> measure(item.index()));
+                String label = measurement.pending().contains(name) ? "…"
+                    : delay == null ? "测速" : delay > 0 ? delay + " ms" : "失败";
+                holder.badge().setText(label);
+                holder.badgeHit().setVisibility(View.VISIBLE);
+                holder.badgeHit().setContentDescription(item.title() + " · Google 204 延迟测速 · " + label);
+                holder.badgeHit().setEnabled(!measurement.running());
+                holder.badgeHit().setOnClickListener(view -> {
+                    AppHaptics.tick(view);
+                    measure(item.index());
+                });
+                holder.badgeHit().setClickable(true);
+                holder.badgeHit().setFocusable(false);
             }
             int badgeTextColor;
             int badgeBgColor;
@@ -495,6 +578,7 @@ final class NodePickerDialog {
             }
             holder.badge().setTextColor(badgeTextColor);
             holder.badge().setBackground(ui.surface(badgeBgColor, 100));
+            holder.badge().setPadding(ui.dp(9), ui.dp(4), ui.dp(9), ui.dp(4));
         }
     }
 }

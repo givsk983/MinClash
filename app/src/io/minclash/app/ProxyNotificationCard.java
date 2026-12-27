@@ -14,8 +14,7 @@ final class ProxyNotificationCard {
         view.setTextViewText(R.id.notification_app, app);
         view.setTextViewText(R.id.notification_mode, mode + " ›");
         view.setTextViewText(R.id.notification_node, node);
-        view.setTextViewText(R.id.notification_down, "↓ " + speed.down());
-        view.setTextViewText(R.id.notification_up, "↑ " + speed.up());
+        view.setTextViewText(R.id.notification_speed, "↓ " + speed.down() + "  ↑ " + speed.up());
         view.setContentDescription(R.id.notification_mode_target, "切换代理模式，" + mode + "，当前应用 " + app);
         view.setContentDescription(R.id.notification_node_target, "打开节点浮窗，" + node
             + "，下载 " + speed.down() + "，上传 " + speed.up());

@@ -17,6 +17,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
@@ -295,7 +296,8 @@ public final class ProtectionActivity extends ThemedActivity {
                 row.setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE),
                     ui.surface(AppUi.SURFACE_ALT, 14), null));
                 row.setOnClickListener(v -> {
-                    AlertDialog actions = trackDialog(new AlertDialog.Builder(this).setTitle(name)
+                    AlertDialog actions = trackDialog(new AlertDialog.Builder(this)
+                        .setCustomTitle(BottomSheetHelper.sheetHeader(this, name, "受保护应用 · 当前出口 " + app.target()))
                         .setItems(new String[]{"更改代理出口", "移除保护（保存后生效）"}, (d, w) -> {
                             if (w == 0) chooseTarget(app.target(), t -> setProtectedApp(new ProtectionPolicy.App(app.packageName(), app.uid(), t)));
                             else { model.draft.apps.remove(index); model.dirty = true; render(); }
@@ -337,14 +339,20 @@ public final class ProtectionActivity extends ThemedActivity {
         advHeader.setMinimumHeight(ui.dp(44));
         advHeader.setFocusable(true);
         advHeader.setBackground(new RippleDrawable(ColorStateList.valueOf(AppUi.RIPPLE), null, ui.surface(0xFFFFFFFF, 12)));
-        advHeader.setOnClickListener(v -> { model.advanced = !model.advanced; render(); });
+        advHeader.setOnClickListener(v -> {
+            AppHaptics.tick(v);
+            model.advanced = !model.advanced;
+            render();
+        });
         advHeader.addView(ui.label("高级设置 · 域名查询保护", 15, AppUi.TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
         advHeader.addView(ui.pill(model.draft.strictDns ? "已开启" : "未开启",
             model.draft.strictDns ? AppUi.MINT : AppUi.MUTED,
             model.draft.strictDns ? AppUi.ACCENT_SOFT : AppUi.SURFACE_ALT));
         LinearLayout.LayoutParams advChev = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
         advChev.setMarginStart(ui.dp(8));
-        advHeader.addView(ui.icon(R.drawable.ic_chevron_right, 16, AppUi.SUBTLE), advChev);
+        ImageView advChevron = ui.icon(R.drawable.ic_chevron_right, 16, AppUi.SUBTLE);
+        advChevron.setRotation(model.advanced ? 90f : 0f);
+        advHeader.addView(advChevron, advChev);
         ui.add(advCard, advHeader, 0);
 
         if (model.advanced) {

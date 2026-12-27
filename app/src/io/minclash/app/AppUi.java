@@ -113,7 +113,10 @@ final class AppUi {
     static int RED = 0xFFFB7185;
     static int RED_SOFT = 0xFF31171D;
     static int INFO = 0xFF60A5FA;
+    static int INFO_ON = 0xFF071D3B;
     static int INFO_SOFT = 0xFF152438;
+    static int VIOLET = 0xFFA78BFA;
+    static int VIOLET_SOFT = 0xFF231D36;
     static int RIPPLE = 0x2434D399;
     static int RIPPLE_NEUTRAL = 0x16FFFFFF;
 
@@ -148,7 +151,10 @@ final class AppUi {
         RED = tone(0xFFFB7185, 0xFFE11D48);
         RED_SOFT = tone(0xFF31171D, 0xFFFFE4E6);
         INFO = tone(0xFF60A5FA, 0xFF2563EB);
+        INFO_ON = tone(0xFF071D3B, 0xFFFFFFFF);
         INFO_SOFT = tone(0xFF152438, 0xFFEFF6FF);
+        VIOLET = tone(0xFFA78BFA, 0xFF7C3AED);
+        VIOLET_SOFT = tone(0xFF231D36, 0xFFF3EEFF);
         RIPPLE = tone(0x2434D399, 0x1A059669);
         RIPPLE_NEUTRAL = tone(0x16FFFFFF, 0x10000000);
     }
@@ -185,8 +191,33 @@ final class AppUi {
         return surface(color, radiusDp);
     }
 
+    int hairlinePx() {
+        return Math.max(1, Math.round(dpf(0.65f)));
+    }
+
+    int cardStrokeColor() {
+        return tone(0x16FFFFFF, 0x100F172A);
+    }
+
+    int tileStrokeColor() {
+        return tone(0x10FFFFFF, 0x0C0F172A);
+    }
+
+    GradientDrawable tileSurface(int radiusDp) {
+        return outlined(SURFACE_ALT, radiusDp, tileStrokeColor(), hairlinePx());
+    }
+
+    static int lerpColor(int from, int to, float t) {
+        float clamped = t <= 0f ? 0f : t >= 1f ? 1f : t;
+        int a = Math.round(((from >>> 24) & 0xFF) + (((to >>> 24) & 0xFF) - ((from >>> 24) & 0xFF)) * clamped);
+        int r = Math.round(((from >>> 16) & 0xFF) + (((to >>> 16) & 0xFF) - ((from >>> 16) & 0xFF)) * clamped);
+        int g = Math.round(((from >>> 8) & 0xFF) + (((to >>> 8) & 0xFF) - ((from >>> 8) & 0xFF)) * clamped);
+        int b = Math.round((from & 0xFF) + ((to & 0xFF) - (from & 0xFF)) * clamped);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
     GradientDrawable overviewCardSurface() {
-        return light ? surface(CARD, 20) : outlined(CARD, 20, BORDER, dp(1));
+        return outlined(CARD, 22, cardStrokeColor(), hairlinePx());
     }
 
     void styleCardElevation(View view) {
@@ -219,7 +250,7 @@ final class AppUi {
     LinearLayout card(int radiusDp) {
         LinearLayout view = column();
         view.setPadding(dp(16), dp(16), dp(16), dp(16));
-        view.setBackground(light ? surface(CARD, radiusDp) : outlined(CARD, radiusDp, BORDER, dp(1)));
+        view.setBackground(outlined(CARD, radiusDp, cardStrokeColor(), hairlinePx()));
         styleCardElevation(view);
         return view;
     }
@@ -286,7 +317,8 @@ final class AppUi {
 
     FrameLayout iconBadge(int resId, int tint, int bgColor, int boxDp, int iconDp) {
         FrameLayout box = new FrameLayout(context);
-        box.setBackground(surface(bgColor, Math.max(8, boxDp / 3)));
+        int strokeColor = (tint & 0x00FFFFFF) | (light ? 0x1A000000 : 0x24000000);
+        box.setBackground(outlined(bgColor, Math.max(9, Math.round(boxDp * 0.34f)), strokeColor, hairlinePx()));
         ImageView image = icon(resId, iconDp, tint);
         int iconSize = dp(iconDp);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER);
@@ -428,7 +460,9 @@ final class AppUi {
         LinearLayout container = row();
         container.setMinimumHeight(dp(46));
         container.setPaddingRelative(dp(12), 0, dp(6), 0);
-        container.setBackground(outlined(SURFACE_ALT, 14, BORDER, light ? 0 : dp(1)));
+        GradientDrawable unfocused = outlined(SURFACE_ALT, 14, BORDER, light ? 0 : dp(1));
+        GradientDrawable focused = outlined(SURFACE_ALT, 14, MINT, dp(1));
+        container.setBackground(unfocused);
 
         ImageView leading = icon(R.drawable.ic_search, 18, MUTED);
         container.addView(leading);
@@ -443,6 +477,11 @@ final class AppUi {
         input.setMinHeight(dp(44));
         input.setPaddingRelative(dp(8), dp(8), dp(4), dp(8));
         input.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setOnFocusChangeListener((view, hasFocus) -> {
+            container.setBackground(hasFocus ? focused : unfocused);
+            Drawable iconDrawable = leading.getDrawable();
+            if (iconDrawable != null) iconDrawable.setTint(hasFocus ? MINT : MUTED);
+        });
         container.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
 
         FrameLayout clear = new FrameLayout(context);
@@ -499,6 +538,7 @@ final class AppUi {
         toggle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         toggle.setTextColor(new ColorStateList(new int[][] {{-android.R.attr.state_enabled}, {}},
             new int[] {SUBTLE, TEXT}));
+        toggle.setOnClickListener(view -> AppHaptics.toggle(view, toggle.isChecked()));
     }
 
     void styleSpinner(Spinner spinner) {
@@ -509,8 +549,8 @@ final class AppUi {
 
     View divider(int insetStartDp, int insetEndDp) {
         View line = new View(context);
-        line.setBackgroundColor(DIVIDER);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        line.setBackgroundColor(tone(0x14FFFFFF, 0x100F172A));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, hairlinePx());
         params.setMarginStart(dp(insetStartDp));
         params.setMarginEnd(dp(insetEndDp));
         line.setLayoutParams(params);
