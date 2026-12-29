@@ -25,7 +25,7 @@ esac
 '''
 
 
-def fixture(path, stage, legacy=None, *, published=False):
+def fixture(path, stage, legacy=None, *, published=False, protection=helper):
     with ZipFile(path) as z:
         outer = {name: z.read(name) for name in z.namelist()}
     assert outer.pop("bootstrap/files.sha256") == pkg.manifest(outer)
@@ -49,7 +49,7 @@ def fixture(path, stage, legacy=None, *, published=False):
         recovery["legacy-control.sh"] = recovery["control.sh"]
         recovery["control.sh"] = outer["bootstrap/legacy-control.sh"]
         outer["bootstrap/a.sha256"] = pkg.manifest(recovery)
-    outer["bootstrap/protection"] = helper
+    outer["bootstrap/protection"] = protection
     outer["bootstrap/b.sha256"] = pkg.manifest(inner)
     if not published:
         outer["payload/runtime.zip"] = pkg.pack(inner)
@@ -173,6 +173,51 @@ def nova_first_install():
         assert "candidate=" + key in (work / "runtime/state").read_text()
         assert (work / "config.yaml").read_bytes() == b"mode: rule\n"
         print("PASS Nova saved configuration without active directory or runtime state", flush=True)
+
+
+def staged_mirror():
+    # KernelSU copies a staged module.prop over the active one before reboot.
+    # Non-prepare operations must still pass the bootstrap self-check.
+    probe = b'#!/usr/bin/env bash\necho >> "$1/policy-reads"\ncat "$1/protection.json"\n'
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        stage, active = work / "pending", work / "active"
+        fixture(new, stage, published=True, protection=probe)
+        (work / "uuid").write_bytes(os.urandom(32))
+        (work / "protection.json").write_bytes(b'{"policy":{"strictDns":true}}')
+        (work / "config.yaml").write_bytes(b"mode: rule\n")
+        run(work, "pending/bootstrap/deploy.sh", "prepare")
+        stage.rename(active)
+        run(work, "active/bootstrap/deploy.sh", "takeover")
+        reads = work / "policy-reads"
+
+        def checked():
+            before = reads.read_bytes().count(b"\n") if reads.exists() else 0
+            # The probe runs right after the self-check. The wrong transaction
+            # then stops the offline step, so its exit status is not checked.
+            subprocess.run([shell, "-c", 'export TEST_DATA=$PWD; bash "$@"', "test",
+                            "active/bootstrap/deploy.sh", "cancel", "f" * 64], cwd=work, capture_output=True)
+            return reads.read_bytes().count(b"\n") > before
+
+        prop = active / "module.prop"
+        original = prop.read_bytes()
+        staged = original.replace(b"version=", b"version=9.") + b"staged\n"
+        assert checked(), "intact active module"
+        prop.write_bytes(staged)
+        assert not checked(), "modified descriptor without staged module"
+        stage.mkdir()
+        (stage / "module.prop").write_bytes(staged)
+        assert checked(), "descriptor mirrored from staged module"
+        (stage / "module.prop").write_bytes(staged + b"other\n")
+        assert not checked(), "descriptor differs from staged module"
+        (stage / "module.prop").unlink()
+        (stage / "module.prop").symlink_to(prop)
+        assert not checked(), "staged descriptor is a symlink"
+        (stage / "module.prop").unlink()
+        (stage / "module.prop").write_bytes(staged)
+        (active / "control.sh").write_bytes((active / "control.sh").read_bytes() + b"# modified\n")
+        assert not checked(), "mirrored descriptor does not excuse other files"
+        print("PASS staged module.prop mirror keeps active self-check", flush=True)
 
 
 def scenario(old, stable, orphan=False):
@@ -343,6 +388,7 @@ if lab.exists():
 if "--test-upgrade-only" in sys.argv:
     sys.exit(0)
 nova_first_install()
+staged_mirror()
 for release in ("4.6.6", "4.6.5", "4.6.4", "4.6.3", "4.6.2", "4.6.1", "4.6.0"):
     path = next((ROOT / "dist" / ("release-" + release)).glob("*rust-split.zip"), None)
     if path:

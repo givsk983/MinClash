@@ -1,5 +1,6 @@
 package io.minclash.app;
 
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Handler;
@@ -44,8 +45,21 @@ public final class TunTileService extends TileService {
         super.onClick();
         if (!listening || operating || !canToggle(status)) return;
         boolean start = !active(status);
-        if (isLocked()) unlockAndRun(() -> toggle(start));
-        else toggle(start);
+        Runnable action = !start && status.restartBlockedUntilReboot() ? this::confirmBlockedStop : () -> toggle(start);
+        if (isLocked()) unlockAndRun(action);
+        else action.run();
+    }
+
+    /** M16: stopping now would leave TUN down until the phone restarts. */
+    private void confirmBlockedStop() {
+        if (status == null) return;
+        showDialog(new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("停止后需要重启手机")
+            .setMessage(status.restartBlockedMessage())
+            .setNegativeButton("取消", null)
+            .setPositiveButton("仍要停止", (dialog, which) -> {
+                if (!operating && active(status)) toggle(false);
+            }).create());
     }
 
     private void refresh() {

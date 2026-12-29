@@ -1213,6 +1213,28 @@ public final class MainActivity extends ThemedActivity {
             return;
         }
         boolean stop = isActive();
+        if (stop && status.restartBlockedUntilReboot()) {
+            confirmBlockedStop(this::stopTun);
+            return;
+        }
+        if (stop) stopTun();
+        else startTun();
+    }
+
+    /** M16: a staged package blocks restarting on older bootstraps until reboot. */
+    private void confirmBlockedStop(Runnable stop) {
+        AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle("停止后需要重启手机")
+            .setMessage(status.restartBlockedMessage() + "\n\n建议先重启手机让新模块生效，再停止或重连。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("仍要停止", (d, which) -> stop.run()).show());
+        BottomSheetHelper.styleAlert(dialog);
+    }
+
+    private void stopTun() { switchTun(true); }
+
+    private void startTun() { switchTun(false); }
+
+    private void switchTun(boolean stop) {
         Context appContext = getApplicationContext();
         mutate("", true, () -> {
             Module.Status current = Module.status();
@@ -2997,10 +3019,12 @@ public final class MainActivity extends ThemedActivity {
             backgroundDialog = dialog;
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
                 if (busy || status == null || !status.active()) return;
-                mutate("TUN 已停止，可确认恢复备份。", () -> {
+                Runnable stop = () -> mutate("TUN 已停止，可确认恢复备份。", () -> {
                     Module.run(Module.Command.STOP, null);
                     return Module.status();
                 });
+                if (status.restartBlockedUntilReboot()) confirmBlockedStop(stop);
+                else stop.run();
             });
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 if (busy) return;

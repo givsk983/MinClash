@@ -1078,6 +1078,9 @@ final class RoutingStore {
             for (var group : remembered) if (!live.contains(group.name())) nextSelections.add(group);
         }
         boolean reload = canReload(before, saved, state, previous, recreateTun, oldTun);
+        // A failed restart here would leave TUN down until reboot. Hot reload keeps the session.
+        // Refuse before asking the user to approve a restart.
+        if (reconnect && !reload && !deferred) before.requireRestartable();
         requireRestartApproval(reconnect, reload, deferred, allowRestart);
         ProfileApplyJournal.Pending pending = state == null || restoringBackup ? null : new ProfileApplyJournal.Pending(
             ProfileApplyJournal.digest(previous), ProfileApplyJournal.digest(merged), ProfileApplyJournal.digest(snapshot()),
@@ -1145,6 +1148,7 @@ final class RoutingStore {
                 public void restoreSelections() throws Exception { Controller.restoreSelections(nextSelections); }
                 public void rollback() throws Exception {
                     requireSafeRollback(pending);
+                    before.requireRestartable();
                     Module.run(Module.Command.STOP, null);
                     Module.run(Module.Command.IMPORT, previous);
                     restart(before.control);
@@ -1277,6 +1281,7 @@ final class RoutingStore {
     }
 
     static void reconnect(Module.Status before) throws Exception {
+        before.requireRestartable();
         List<Controller.Group> selections = before.control ? Controller.groups().values() : Collections.emptyList();
         Module.run(Module.Command.STOP, null);
         restart(before.control);

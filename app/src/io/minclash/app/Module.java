@@ -257,6 +257,21 @@ final class Module {
 
         boolean hasPendingModule() { return !pendingVersion.isEmpty(); }
 
+        /** Managers copy a staged module.prop over the active one. Split bootstraps
+         *  without staged_start then fail their self-check on start until reboot (M16). */
+        boolean restartBlockedUntilReboot() {
+            return hasPendingModule() && split != null && !split.stagedStart();
+        }
+
+        String restartBlockedMessage() {
+            return "模块 " + pendingVersion + " 已暂存，等待重启手机。当前引导在此期间无法重新启动 TUN，停止后要重启手机才能恢复。";
+        }
+
+        void requireRestartable() throws IOException {
+            if (restartBlockedUntilReboot())
+                throw new IOException(restartBlockedMessage() + "此更改需要重连 TUN，请先重启手机再操作。");
+        }
+
         int pendingFunctionalRevision() {
             if (!hasPendingModule()) return 0;
             return ModuleUpdatePlan.Component.legacyRevision(pendingVersion, pendingRevision, true);

@@ -21,6 +21,18 @@ public final class ModuleStatusCheck {
         require(initial.split.firstUse() && !initial.split.repair() && !initial.split.writable()
             && initial.functionalRevision() == 0 && initial.split.summary().contains("首次启动"),
             "first install without a confirmed runtime");
+        String live = split + "state=running\nenabled=1\nsplit_live=1\n";
+        Module.Status oldBoot = Module.parseStatus(live + "pending=1.3.10\n");
+        require(oldBoot.restartBlockedUntilReboot() && oldBoot.restartBlockedMessage().contains("1.3.10"),
+            "staged package blocks restart on bootstraps without staged_start");
+        try { oldBoot.requireRestartable(); throw new AssertionError("restart allowed"); }
+        catch (IOException expected) { require(expected.getMessage().contains("重启手机"), "restart refusal wording"); }
+        require(!Module.parseStatus(live + "pending=1.3.11\nstaged_start=1\n").restartBlockedUntilReboot(),
+            "fixed bootstrap restarts with a staged package");
+        require(!Module.parseStatus(live).restartBlockedUntilReboot(), "nothing staged");
+        require(!Module.parseStatus("version=0.0.1\nstate=running\nenabled=1\npending=0.0.2\n").restartBlockedUntilReboot(),
+            "legacy layout is not affected by M16");
+        Module.parseStatus(live + "staged_start=1\n").requireRestartable();
         Module.Status missingHelper = Module.parseStatus(split + prepared + "split_live=1\n");
         require(missingHelper.requiresProtectionCheck(), "missing first-use helper cannot disable checks");
         try { Module.firstPolicyScript(missingHelper.split); throw new AssertionError("missing identities"); }

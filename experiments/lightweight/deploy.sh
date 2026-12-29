@@ -51,6 +51,14 @@ fi
 reason="Package integrity check failed. Re-export the full split ZIP."
 task_progress checking
 boot=$mod/bootstrap
+# A manager staging the next package copies its module.prop over the active
+# one until reboot. Only accept that exact copy. These operations never read
+# the active descriptor, and every other active file is still checked.
+mirrored=0
+if [ "$1" != prepare ] && [ ! -L "$pending" ] && regular "$mod/module.prop" &&
+    regular "$pending/module.prop" && cmp -s "$mod/module.prop" "$pending/module.prop"; then
+    mirrored=1
+fi
 # The payload is removed after preparation. Recheck the remaining bootstrap.
 (
     cd "$mod"
@@ -59,7 +67,7 @@ boot=$mod/bootstrap
         sed '/  payload\/runtime.zip$/d; /  customize\.sh$/d' bootstrap/files.sha256
     else
         sed '/  payload\/runtime.zip$/d' bootstrap/files.sha256
-    fi | sha256sum -c - >/dev/null
+    fi | if [ "$mirrored" = 1 ]; then sed '/  module\.prop$/d'; else cat; fi | sha256sum -c - >/dev/null
 )
 b=$(cut -d ' ' -f1 "$boot/runtime.sha256")
 digest "$b"

@@ -57,7 +57,10 @@ final class ExperimentalFeatures {
             try { selections = Controller.groups().values(); }
             catch (Exception ignored) { }
         }
-        if (reconnect) Module.run(Module.Command.STOP, null);
+        if (reconnect) {
+            before.requireRestartable();
+            Module.run(Module.Command.STOP, null);
+        }
 
         Exception failure = null;
         try {
