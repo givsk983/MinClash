@@ -465,7 +465,12 @@ pub mod android_direct;''')
     scheduler = common + "socket_protect.rs"
     plan.replace(scheduler, "    let mut next = Instant::now();", '''    #[cfg(target_os = "android")]
     let mut recovery = crate::android_direct::Recovery::default();
+    // A recovered endpoint may start once beyond the two-way limit.
+    let mut extra = false;
     let mut next = Instant::now();''')
+    plan.replace(scheduler, "        if pending.is_empty() || (pending.len() < 2 && now >= next) {",
+                 '''        let extra_now = std::mem::take(&mut extra);
+        if extra_now || pending.is_empty() || (pending.len() < 2 && now >= next) {''')
     plan.replace(scheduler, "                    match timeout_at(attempt_deadline, &mut attempt).await {",
                  "                    let result = match timeout_at(attempt_deadline, &mut attempt).await {")
     plan.replace(scheduler, '''                    }
@@ -499,8 +504,11 @@ pub mod android_direct;''')
                 { return recovery.next().await; }
                 #[cfg(not(target_os = "android"))]
                 std::future::pending::<SocketAddr>().await
-            }, if pending.len() == 1 && ordered.is_empty() => {
-                ordered.push_back(addr);
+            }, if !pending.is_empty() => {
+                // Another dial to this exact endpoint just succeeded. Retry it
+                // first even while two other candidates are still pending.
+                ordered.push_front(addr);
+                extra = true;
                 next = Instant::now();
             }''')
 
@@ -667,7 +675,7 @@ def apply_udp_uplink(tun, replace):
         let (tx, rx) = mpsc::channel(FLOW_QUEUE);''')
     replace(udp, "    drop(_route);", '''    drop(_route);
     #[cfg(target_os = "android")]
-    direct.store(conn.minclash_raw_udp(), Ordering::Relaxed);''')
+    direct.store(conn.minclash_raw_udp(), Ordering::Release);''')
     replace(udp, "        let data = match flows.get(&key) {", "        let data = match current_entry {")
     replace(udp, "                match entry.tx.try_send(data) {", '''                #[cfg(target_os = "android")]
                 if !entry.uplink.admit(entry.tx.capacity(), data.len()) && !entry.tx.is_closed() {

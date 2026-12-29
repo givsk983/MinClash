@@ -211,6 +211,58 @@ async fn recovery_needs_exact_success_and_one_live_alternative() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn recovery_starts_beyond_two_pending_and_survives_lag() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // Port 9443 is private to this test: the broadcast is process wide.
+    let a4 = SocketAddr::new(v4(), 9443);
+    let b4 = SocketAddr::new("8.8.4.4".parse().unwrap(), 9443);
+    let a6 = SocketAddr::new(v6(7), 9443);
+    let b6 = SocketAddr::new(v6(8), 9443);
+    let other = SocketAddr::new(v4(), 9999);
+    for (name, addrs, noise, retried) in [
+        ("1+1", vec![a4, a6], 0, true),
+        ("2+1", vec![a6, a4, b6], 0, true),
+        ("1+2", vec![a4, a6, b4], 0, true),
+        ("2+2", vec![a4, a6, b4, b6], 0, true),
+        ("lag", vec![a6, a4, b6], 100, true),
+        ("single", vec![a4], 0, false),
+    ] {
+        let attempts = AtomicUsize::new(0);
+        let start = Instant::now();
+        let race = async {
+            let outcome = DIRECT.scope(true, updated(addrs, start + Duration::from_secs(1), |a| {
+                let attempts = &attempts;
+                async move {
+                    if a != a4 { pending::<()>().await; }
+                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Err(io::ErrorKind::NetworkUnreachable.into());
+                    }
+                    Ok(a)
+                }
+            })).await;
+            (outcome, start.elapsed().as_millis())
+        };
+        let signal = DIRECT.scope(true, async {
+            sleep(Duration::from_millis(120)).await;
+            for _ in 0..noise { connected(other); }
+            connected(a4);
+        });
+        let ((outcome, elapsed), ()) = tokio::join!(race, signal);
+        println!("recovery {name} {outcome:?} {elapsed}ms");
+        if retried {
+            assert_eq!(outcome.unwrap(), a4, "{name}");
+            assert_eq!(elapsed, 120, "{name}");
+            assert_eq!(attempts.load(Ordering::SeqCst), 2, "{name}");
+        } else {
+            // One family without a route still fails at once.
+            assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::NetworkUnreachable);
+            assert_eq!(elapsed, 0);
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn bypass_and_expiry() {
     let addr = SocketAddr::new(v6(1), 443);
     let start = Instant::now();

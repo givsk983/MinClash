@@ -43,18 +43,24 @@ impl Recovery {
             || error.kind() != io::ErrorKind::NetworkUnreachable {
             return;
         }
-        let tx = WINS.get_or_init(|| tokio::sync::broadcast::channel(16).0);
+        let tx = WINS.get_or_init(|| tokio::sync::broadcast::channel(64).0);
         self.waiting = Some((addr, tx.subscribe()));
         self.used = true;
     }
 
     pub async fn next(&mut self) -> SocketAddr {
         if let Some((addr, rx)) = self.waiting.as_mut() {
-            while let Ok(winner) = rx.recv().await {
-                if winner == *addr {
-                    let retry = *addr;
-                    self.waiting = None;
-                    return retry;
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match rx.recv().await {
+                    Ok(winner) if winner == *addr => {
+                        let retry = *addr;
+                        self.waiting = None;
+                        return retry;
+                    }
+                    // A burst of unrelated wins must not end the wait.
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
                 }
             }
             self.waiting = None;

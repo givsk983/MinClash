@@ -26,7 +26,22 @@
                     && stream.ssl().selected_alpn_protocol() == Some(b"h2")
                 {
                     let conn = self.doh_h2_connect(stream, generation).await?;
-                    return self.doh_h2_exchange(&conn, wire, expected).await;
+                    let answer = self.doh_h2_exchange(&conn, wire, expected).await?;
+                    // The extra dial proved a working path while the shared
+                    // conn stalled. Hand it to later queries so they skip the
+                    // 550 ms wait. A live dial publishes its own conn; queries
+                    // in flight keep their reference to the old one.
+                    if !self.tls_pool_disabled {
+                        let mut slot = self.doh_h2.lock();
+                        let current = self.tls_pool.generation();
+                        let dialing = matches!(&*slot,
+                            DohH2Slot::Dialing(active, pending)
+                                if *active == current && pending.has_changed().is_ok());
+                        if conn.generation == current && !dialing {
+                            *slot = DohH2Slot::Ready(Arc::clone(&conn));
+                        }
+                    }
+                    return Ok(answer);
                 }
                 let start = Instant::now();
                 let (response, reusable) = self.tls_message_exchange(&mut stream, wire, expected).await?;

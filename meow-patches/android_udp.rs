@@ -26,31 +26,31 @@ pub(super) struct Grant(std::sync::atomic::AtomicBool);
 
 impl Grant {
     pub(super) fn drained(&self, free: usize) {
-        use std::sync::atomic::Ordering::Relaxed;
-        if free > EXTRA && self.0.load(Relaxed) && self.0.swap(false, Relaxed) {
-            ACTIVE.fetch_sub(1, Relaxed);
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        if free > EXTRA && self.0.load(Acquire) && self.0.swap(false, AcqRel) {
+            ACTIVE.fetch_sub(1, AcqRel);
         }
     }
 }
 
 impl Uplink {
     pub(super) fn admit(&mut self, free: usize, bytes: usize) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
         if free > EXTRA {
             self.grant.drained(free);
             return true;
         }
-        if free == 0 || bytes > 1500 || !self.direct.load(Relaxed) {
+        if free == 0 || bytes > 1500 || !self.direct.load(Acquire) {
             return false;
         }
         // Only the single ingress task acquires grants. Either side can
         // return one as soon as the original queue has headroom again.
-        if !self.grant.0.load(Relaxed) {
-            if ACTIVE.fetch_add(1, Relaxed) >= MAX_BURSTS {
-                ACTIVE.fetch_sub(1, Relaxed);
+        if !self.grant.0.load(Acquire) {
+            if ACTIVE.fetch_add(1, AcqRel) >= MAX_BURSTS {
+                ACTIVE.fetch_sub(1, AcqRel);
                 return false;
             }
-            self.grant.0.store(true, Relaxed);
+            self.grant.0.store(true, Release);
         }
         true
     }
