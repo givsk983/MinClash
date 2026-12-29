@@ -36,6 +36,13 @@ public final class PersonalRulesCheck {
         List<PersonalRules.Rule> personal = List.of(domain, ip, v6);
         Map<String, String> apps = Map.of("com.example.app", "US");
         byte[] merged = Profile.withPersonalRules(source, apps, personal);
+        // An empty `rules:` is YAML null and must behave like `rules: []` or no key.
+        for (String tail : List.of("rules:\n", "rules: []\n", "")) {
+            byte[] empty = Profile.normalize(("proxies: [{name: node, type: socks5, server: 127.0.0.1, port: 9}]\n"
+                + "proxy-groups: [{name: US, type: select, proxies: [node]}]\n" + tail).getBytes(StandardCharsets.UTF_8));
+            Map<?, ?> out = new Yaml().load(new String(Profile.withAppRules(empty, apps), StandardCharsets.UTF_8));
+            require(((List<?>) out.get("rules")).contains("PROCESS-NAME,com.example.app,US"), "empty rules: " + tail.trim());
+        }
         Map<?, ?> yaml = new Yaml().load(new String(merged, StandardCharsets.UTF_8));
         List<?> rules = (List<?>) yaml.get("rules");
         require(rules.get(0).equals("PROCESS-NAME,com.example.app,US") && rules.get(1).equals(domain.line())

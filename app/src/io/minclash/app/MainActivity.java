@@ -1633,6 +1633,13 @@ public final class MainActivity extends ThemedActivity {
             refreshAppRouting(appPreferences().getBoolean(ROOT_INVENTORY, false), background.routingTarget);
             return;
         }
+        var auxiliary = background.auxiliary.outcome();
+        if (auxiliary != null && auxiliary.error() == null) {
+            background.auxiliary.clearResult();
+            applyAuxiliary(auxiliary.value());
+            return;
+        }
+        if (auxiliary != null) worker.execute(this::refreshSubscriptionCatalog);
         var saved = background.subscriptionSave.outcome();
         if (saved != null && saved.error() == null) {
             background.subscriptionSave.clearResult();
@@ -1640,7 +1647,8 @@ public final class MainActivity extends ThemedActivity {
             showMessage("订阅已保存。");
         }
         if (showBackgroundError(background.backup) || showBackgroundError(background.updateDownload) || showBackgroundError(background.preview)
-            || showBackgroundError(background.subscriptionSave) || showBackgroundError(background.updateCheck)) {
+            || showBackgroundError(background.subscriptionSave) || showBackgroundError(background.updateCheck)
+            || showBackgroundError(background.auxiliary)) {
             render();
             return;
         }
@@ -1879,26 +1887,56 @@ public final class MainActivity extends ThemedActivity {
         BottomSheetHelper.styleAlert(dialog);
     }
 
+    // A slow subscription source must not hold the control queue: tiles, the overlay
+    // and other actions stay responsive while it downloads.
     private void refreshAuxiliary(SubscriptionCatalog.Entry entry) {
+        if (background.auxiliary.running() || background.auxiliary.outcome() != null) {
+            showMessage("另一个订阅正在单独更新，请稍后重试。");
+            return;
+        }
         int generation = RoutingStore.generation(this);
-        execute("订阅已更新，主订阅保持不变。",true,()->{
+        SharedPreferences prefs = appPreferences();
+        DownloadRequest request = new DownloadRequest();
+        if (background.auxiliary.start(BackgroundWork.DOWNLOADS, () -> {
             long attempt = SubscriptionUpdateStatus.begin();
-            boolean downloaded = false;
-            try (DownloadRequest request = new DownloadRequest()) {
-                var download = Subscription.download(entry.address(),request);
-                downloaded = true;
-                RoutingMutations.run(this,()->{
-                    if (subscriptionCatalog.load().entries().stream().noneMatch(e->e.address().equals(entry.address())))
+            try (request) {
+                return new BackgroundWork.AuxiliaryDownload(entry, generation, attempt,
+                    Subscription.download(entry.address(), request));
+            } catch (Exception error) {
+                SubscriptionUpdateStatus.complete(prefs, entry.address(), attempt, SubscriptionUpdateStatus.downloadFailure(error));
+                throw error;
+            }
+        }, request::cancel)) {
+            showMessage("正在下载订阅…");
+            render();
+        } else request.close();
+    }
+
+    private void applyAuxiliary(BackgroundWork.AuxiliaryDownload result) {
+        String address = result.entry().address();
+        var download = result.download();
+        execute("订阅已更新，主订阅保持不变。", true, () -> {
+            SharedPreferences prefs = appPreferences();
+            try {
+                RoutingMutations.run(this, () -> {
+                    if (subscriptionCatalog.load().entries().stream().noneMatch(e -> e.address().equals(address)))
                         throw new IOException("订阅已移除。");
-                    new RoutingStore(this).updateAuxiliary(entry.address(), download.source(), generation);
-                    download.usage().cache(appPreferences(),entry.address());
+                    try { new RoutingStore(this).updateAuxiliary(address, download.source(), result.generation()); }
+                    catch (RoutingStore.SelectionRestoreFailure warning) {
+                        download.usage().cache(prefs, address);
+                        throw warning;
+                    }
+                    download.usage().cache(prefs, address);
                     return null;
                 });
-                SubscriptionUpdateStatus.complete(appPreferences(),entry.address(),attempt,"");
+                SubscriptionUpdateStatus.complete(prefs, address, result.attempt(), "");
                 return Module.status();
+            } catch (RoutingStore.SelectionRestoreFailure warning) {
+                // The subscription was updated and applied; only group selections need a look.
+                SubscriptionUpdateStatus.complete(prefs, address, result.attempt(), "");
+                throw new IOException("订阅已更新，主订阅保持不变。部分节点选择未能恢复，请检查节点选择。", warning);
             } catch (Exception error) {
-                SubscriptionUpdateStatus.complete(appPreferences(),entry.address(),attempt, downloaded
-                    ? SubscriptionUpdateStatus.applyFailure(error) : SubscriptionUpdateStatus.downloadFailure(error));
+                SubscriptionUpdateStatus.complete(prefs, address, result.attempt(), SubscriptionUpdateStatus.applyFailure(error));
                 throw error;
             } finally { refreshSubscriptionCatalog(); }
         });

@@ -338,6 +338,8 @@ final class ProxyQuickControls extends Dialog {
                 });
                 return;
             } catch (RoutingStore.SelectionRestoreFailure error) {
+                // Still applied: keep the method so the result and actions match it.
+                method = error.method;
                 warning = "\n" + error.getMessage();
             } catch (Exception error) {
                 main.post(() -> {
@@ -363,8 +365,9 @@ final class ProxyQuickControls extends Dialog {
                 boolean allowRoot = SelectionProvider.flag(context, MainActivity.ROOT_INVENTORY);
                 effect = AppRouting.Effect.read(context, List.of(entry), allowRoot);
             }
-            var result = effect == null ? new AppRouting.QuickResult(choice, method, null)
-                : new AppRouting.QuickResult(choice, method, effect.mode(), effect.notice());
+            boolean selectionWarning = !warning.isEmpty();
+            var result = effect == null ? new AppRouting.QuickResult(choice, method, null, "", selectionWarning)
+                : new AppRouting.QuickResult(choice, method, effect.mode(), effect.notice(), selectionWarning);
             String feedback = result.feedback() + warning;
             main.post(() -> showSavedRule(result, feedback, cutoff));
         });
@@ -391,7 +394,7 @@ final class ProxyQuickControls extends Dialog {
                     if (!isShowing()) return;
                     if (found.apps().isEmpty()) {
                         status.setText(found.uncertain() ? feedback + "\n暂时无法确认旧连接。" : feedback);
-                        dismissAfterFeedback(false);
+                        if (!result.selectionWarning()) dismissAfterFeedback(false);
                         return;
                     }
                     status.setText(feedback);
@@ -401,7 +404,7 @@ final class ProxyQuickControls extends Dialog {
                         disconnectOld(app.packageName(), cutoff, feedback);
                     });
                     apply.setVisibility(View.VISIBLE);
-                    dismissAfterFeedback(true);
+                    if (!result.selectionWarning()) dismissAfterFeedback(true);
                 });
             });
         } else if (result.autoDismiss()) dismissAfterFeedback(false);

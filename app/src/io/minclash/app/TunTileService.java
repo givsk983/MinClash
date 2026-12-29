@@ -96,6 +96,14 @@ public final class TunTileService extends TileService {
                 });
                 SharedPreferences preferences = getSharedPreferences("MainActivity", MODE_PRIVATE);
                 preferences.edit().putBoolean("connected", true).apply();
+                if (start && active(result)) {
+                    // Apply node selections saved while stopped without opening the App.
+                    if (result.running() && result.control) {
+                        try { SelectorMemory.restorePending(this); }
+                        catch (Exception later) { /* The job or the App retries. */ }
+                    }
+                    SelectionRestoreJob.schedule(this);
+                }
                 completeToggle(result, false);
             } catch (Exception error) {
                 Module.Status current;

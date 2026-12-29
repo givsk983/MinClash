@@ -34,7 +34,7 @@ final class RuntimeStatusCache {
         try (RandomAccessFile file = new RandomAccessFile(path(context), "rw");
              FileLock lock = file.getChannel().tryLock()) {
             if (lock != null) {
-                Module.Status status = cached(file);
+                Module.Status status = cached(file, invalidated(context));
                 if (status != null) {
                     if (!notification) return status;
                     notificationSupported = status.runtime.notificationRecovery();
@@ -47,42 +47,74 @@ final class RuntimeStatusCache {
                     }
                 }
                 fetch = true;
-                return fresh(file, notification);
+                return fresh(context, file, notification);
             }
         } catch (IOException error) { if (fetch) throw error; }
-        return fresh(null, notification);
+        return fresh(context, null, notification);
     }
 
-    private static Module.Status cached(RandomAccessFile file) {
+    // A snapshot is usable while fresh and only if its read began after the last change.
+    // Every process shares elapsedRealtime, so the marker works across processes.
+    static boolean usable(long written, long wallWritten, long started, long now, long wallNow, long invalidated) {
+        long elapsed = now - written;
+        long wall = wallNow - wallWritten;
+        return elapsed >= 0 && elapsed < FRESH_MS && wall >= 0 && wall < FRESH_MS
+            && started <= written && started > invalidated;
+    }
+
+    private static Module.Status cached(RandomAccessFile file, long invalidated) {
         try {
-            if (file.length() < Long.BYTES * 2 || file.length() > MAX_SIZE) return null;
-            long elapsed = SystemClock.elapsedRealtime() - file.readLong();
-            long wall = System.currentTimeMillis() - file.readLong();
-            if (elapsed < 0 || elapsed >= FRESH_MS || wall < 0 || wall >= FRESH_MS) return null;
+            if (file.length() < Long.BYTES * 3 || file.length() > MAX_SIZE) return null;
+            long written = file.readLong();
+            long wallWritten = file.readLong();
+            long started = file.readLong();
+            if (!usable(written, wallWritten, started, SystemClock.elapsedRealtime(), System.currentTimeMillis(), invalidated)) {
+                return null;
+            }
             return Module.parseStatus(file.readUTF());
         } catch (IOException ignored) {
             return null;
         }
     }
 
-    private static Module.Status fresh(RandomAccessFile file, boolean notification) throws Exception {
+    private static Module.Status fresh(Context context, RandomAccessFile file, boolean notification) throws Exception {
+        long started = SystemClock.elapsedRealtime();
         String output = Module.run(notification && notificationSupported
             ? Module.Command.STATUS_NOTIFICATION : Module.Command.STATUS, null);
         Module.Status status = Module.parseStatus(output);
         if (notification) notificationSupported = status.runtime.notificationRecovery();
-        if (file != null) {
+        // A change during this read may have been missed: return it, but never cache it.
+        if (file != null && started > invalidated(context)) {
             try {
                 file.seek(0);
                 file.setLength(0);
                 file.writeLong(SystemClock.elapsedRealtime());
                 file.writeLong(System.currentTimeMillis());
+                file.writeLong(started);
                 file.writeUTF(output);
             } catch (IOException ignored) { }
         }
         return status;
     }
 
+    // Unreadable means unknown: treat every snapshot as stale.
+    private static long invalidated(Context context) {
+        File marker = marker(context);
+        if (!marker.exists()) return 0;
+        try (RandomAccessFile file = new RandomAccessFile(marker, "r")) {
+            return file.length() == Long.BYTES ? file.readLong() : Long.MAX_VALUE;
+        } catch (IOException | RuntimeException unreadable) {
+            return Long.MAX_VALUE;
+        }
+    }
+
     static void invalidate(Context context) {
+        // Always record the change, even while another read holds the cache lock.
+        try (RandomAccessFile file = new RandomAccessFile(marker(context), "rw")) {
+            file.seek(0);
+            file.writeLong(SystemClock.elapsedRealtime());
+            file.setLength(Long.BYTES);
+        } catch (IOException | RuntimeException ignored) { }
         if (!LOCAL.tryLock()) return;
         try (RandomAccessFile file = new RandomAccessFile(path(context), "rw");
              FileLock lock = file.getChannel().tryLock()) {
@@ -92,5 +124,6 @@ final class RuntimeStatusCache {
     }
 
     private static File path(Context context) { return new File(context.getCacheDir(), "runtime-status"); }
+    private static File marker(Context context) { return new File(context.getCacheDir(), "runtime-status-changed"); }
     private RuntimeStatusCache() {}
 }

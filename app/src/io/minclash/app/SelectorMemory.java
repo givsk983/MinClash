@@ -64,6 +64,10 @@ final class SelectorMemory {
         return prefs(context).getString(KEY,"{}");
     }
 
+    static boolean pending(Context context) {
+        return prefs(context).getBoolean(PENDING,false);
+    }
+
     static void markPending(Context context) {
         prefs(context).edit().putBoolean(PENDING,true).apply();
     }

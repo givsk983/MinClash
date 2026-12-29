@@ -14,7 +14,10 @@ final class SubscriptionRequests {
     enum Origin { MANUAL, AUTO, USAGE, NAME, REMINDER }
     private static final Logger LOG = Logger.getLogger("MinClash.Subscription");
     private static final Map<String, SubscriptionRequests> active = new HashMap<>();
+    // System.nanoTime() deadlines: a wall clock change must not shorten or extend a cooldown.
     private static final Map<String, Long> retryAt = new HashMap<>();
+    // Parses Retry-After. Replaced only by checks that simulate a clock change.
+    static java.util.function.LongSupplier wallClock = System::currentTimeMillis;
 
     private final String key;
     private final Origin origin;
@@ -36,9 +39,10 @@ final class SubscriptionRequests {
         SubscriptionRequests transfer;
         synchronized (active) {
             long now = System.currentTimeMillis();
-            retryAt.values().removeIf(until -> until <= now);
+            long tick = System.nanoTime();
+            retryAt.values().removeIf(until -> until - tick <= 0);
             Long until = retryAt.get(key);
-            if (until != null) throw new Subscription.HttpFailure(429, seconds(until - now));
+            if (until != null) throw new Subscription.HttpFailure(429, seconds((until - tick + 999_999) / 1_000_000));
             transfer = active.get(key);
             if (transfer == null) {
                 transfer = new SubscriptionRequests(key, origin);
@@ -99,10 +103,12 @@ final class SubscriptionRequests {
     }
 
     Subscription.HttpFailure limited(String header) {
-        long now = System.currentTimeMillis();
+        long now = wallClock.getAsLong();
         long until = boundedDeadline(header, now);
         if (until > now) {
-            synchronized (active) { retryAt.merge(key, until, Math::max); }
+            // At most one day, so the nanosecond offset cannot overflow.
+            long due = System.nanoTime() + (until - now) * 1_000_000L;
+            synchronized (active) { retryAt.merge(key, due, (a, b) -> a - b >= 0 ? a : b); }
         }
         return new Subscription.HttpFailure(429, until > now ? seconds(until - now) : 0);
     }

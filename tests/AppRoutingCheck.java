@@ -441,6 +441,17 @@ public final class AppRoutingCheck {
             "failed mode query preserves save result");
         var warning = new AppRouting.QuickResult(direct, null, Controller.Mode.RULE);
         require(!warning.autoDismiss() && !warning.canDisconnect(), "keep selection restore warnings open");
+        // A selection restore failure still applied the profile: keep its method.
+        var failed = new RoutingStore.SelectionRestoreFailure(new IOException("group"), reloaded);
+        var reloadWarning = new AppRouting.QuickResult(direct, failed.method, Controller.Mode.RULE, "", true);
+        require(reloadWarning.canDisconnect() && !reloadWarning.autoDismiss()
+            && reloadWarning.feedback().contains("仅对新连接"), "reload warning keeps disconnect and stays open");
+        require(failed.getMessage().contains("配置已应用") && !failed.getMessage().contains("TUN 已恢复"), "reload warning wording");
+        var restarted = new RoutingStore.SelectionRestoreFailure(new IOException("group"), RoutingStore.ApplyMethod.RESTARTED);
+        var restartWarning = new AppRouting.QuickResult(direct, restarted.method, Controller.Mode.RULE, "", true);
+        require(!restartWarning.canDisconnect() && !restartWarning.autoDismiss()
+            && restartWarning.feedback().contains("TUN 已重建") && restarted.getMessage().contains("TUN 已恢复"),
+            "restart warning wording");
         var offline = new AppRouting.QuickResult(direct, RoutingStore.ApplyMethod.SAVED, null);
         require(offline.autoDismiss() && offline.feedback().contains("下次启动"), "offline save waits for startup");
         checkRoutingEffect();

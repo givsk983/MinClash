@@ -52,9 +52,15 @@ final class RoutingStore {
 
     private static synchronized void changed() { generation++; }
 
+    // The profile is applied; only group selections failed. Keep how it was applied.
     static final class SelectionRestoreFailure extends IOException {
-        SelectionRestoreFailure(Exception cause) {
-            super("配置已保存，TUN 已恢复，但部分节点选择未能恢复。请检查代理组。", cause);
+        final ApplyMethod method;
+
+        SelectionRestoreFailure(Exception cause, ApplyMethod method) {
+            super(method == ApplyMethod.RELOADED
+                ? "配置已应用，但部分节点选择未能恢复。请检查代理组。"
+                : "配置已保存，TUN 已恢复，但部分节点选择未能恢复。请检查代理组。", cause);
+            this.method = method;
         }
     }
 
@@ -1197,7 +1203,7 @@ final class RoutingStore {
         if (reconnect) {
             try { Controller.restoreSelections(nextSelections); }
             catch (Exception error) {
-                throw new SelectionRestoreFailure(error);
+                throw new SelectionRestoreFailure(error, ApplyMethod.RESTARTED);
             }
         }
         return reconnect ? ApplyMethod.RESTARTED : ApplyMethod.SAVED;
@@ -1267,7 +1273,7 @@ final class RoutingStore {
             }
             throw new IOException("快速应用失败，已恢复原配置和连接。", error);
         }
-        if (selectionError != null) throw new SelectionRestoreFailure(selectionError);
+        if (selectionError != null) throw new SelectionRestoreFailure(selectionError, ApplyMethod.RELOADED);
     }
 
     static void reconnect(Module.Status before) throws Exception {

@@ -95,7 +95,10 @@ public final class LiveRoutingCheck {
             && LiveProfile.preflightFailure(null) == null, "ambiguous apply still requires rollback");
         Fake selection = new Fake("selections");
         try { RoutingStore.applyLive(selection); throw new AssertionError("selection failure hidden"); }
-        catch (RoutingStore.SelectionRestoreFailure expected) { require(selection.steps.contains("commit") && !selection.steps.contains("rollback"), "saved config remains and selection warning is surfaced"); }
+        catch (RoutingStore.SelectionRestoreFailure expected) {
+            require(selection.steps.contains("commit") && !selection.steps.contains("rollback"), "saved config remains and selection warning is surfaced");
+            require(expected.method == RoutingStore.ApplyMethod.RELOADED, "live selection warning keeps the reload method");
+        }
         Fake recovery = new Fake("rollback");
         try { RoutingStore.applyLive(recovery); throw new AssertionError("recovery failure hidden"); }
         catch (IOException expected) { require(expected.getMessage().contains("恢复也未完成"), "failed recovery is never called success"); }

@@ -160,9 +160,7 @@ final class Subscription {
                     connection.getHeaderField("Content-Disposition"), host);
                 Download metadata = new Download(null, usage, name);
                 if (!transfer.headers(metadata)) return metadata;
-                if (connection.getContentLengthLong() > Profile.MAX_BYTES) {
-                    throw new IOException("订阅配置最大为 2 MiB。");
-                }
+                if (connection.getContentLengthLong() > Profile.MAX_BYTES) throw new Profile.TooLarge();
                 byte[] content;
                 String encoding = connection.getContentEncoding();
                 if (encoding != null && !encoding.equalsIgnoreCase("identity") && !encoding.equalsIgnoreCase("gzip")) {

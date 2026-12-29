@@ -206,6 +206,30 @@
 | V2 | `socket-request` 请求未发完对端就关闭时退出码为 0，调用方误判成功。 | 读到 EOF、未收到响应且请求被拒或仍有待发数据时返回 BrokenPipe。请求发送前对端关闭仍返回 0，与旧 C 版一致。判定逻辑主机单测，UnixListener 用例仅在 Linux/Android 编译运行。 |
 | V12 | `socket-request.rs` 在 macOS 主机无法编译。 | `cfg(unix)` 收窄为 Linux/Android，其他平台为空 main。macOS 上 `rustc --edition 2024 --test` 和普通编译通过。 |
 
+### r52 复核表第二批：内核补丁
+
+2026-12-28，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。上游 meow-rs 按构建脚本锁定的提交和 SHA-256 对照。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机实验和 ARM64 完整构建通过，真机切网未运行。
+
+| 复核编号 | 范围与证据 | 处理与验证 |
+|---|---|---|
+| V5（关联 D03） | DoH 走 HTTP/2 时，550 ms 后的补拨即使成功，也不替换卡住的共享连接。旧连接延迟高于约 137 ms 时（如蜂窝切 Wi-Fi），之后每次查询多等约 550 ms 再加一次握手，直到 TCP 报错。 | 补拨成功、代次未变且没有进行中的拨号时，把共享槽换成新连接；已失效的拨号槽也可替换。进行中的查询仍持有旧连接。[dns_recovery_check.py](tests/dns_recovery_check.py) 增加 `doh-h2` 构建，覆盖 Ready、空槽、失效拨号、进行中拨号、补拨期间重置和连接池禁用；旧补丁下新用例失败。 |
+| V4（关联 N09） | 双栈直连一族无路由后，二次补拨只在“仅剩 1 个等待且队列为空”时触发，2+1、1+2、2+2 组合完全不触发。广播缓冲 16 条，溢出 `Lagged` 后放弃等待。 | 守卫放宽为“仍有等待中的连接”。唤醒后把地址放回队首，允许超出两路并发一次，标志在判断前取出，不会被短路保留。`Lagged` 继续等待，缓冲扩到 64。[direct_lab.rs](tests/direct_lab.rs) 新增 1+1、2+1、1+2、2+2、100 条无关通知和单族无路由；旧补丁下 2+1 在 1000 ms 后失败，新补丁 120 ms 补拨成功。 |
+| V10 | `android_udp.rs` 突发额度使用 Relaxed，理论上可能偶尔多拒一次突发名额。 | 改为 Acquire/Release/AcqRel，配套的 `direct` 写入改为 Release。无单独回归，随 ARM64 完整构建编译。 |
+
+### r52 复核表第三批：App
+
+2026-12-28，只改 App，不动模块版本、功能修订和模块更新提示。App 版本号仍为已发布的 4.6.6（105），发布前需另定。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机 JVM 检查通过，设备未运行。
+
+| 复核编号 | 范围与证据 | 处理与验证 |
+|---|---|---|
+| V6 | 辅订阅“单独更新，不切换”在控制队列里下载，最长 60 秒期间磁贴和浮窗操作排队。节点恢复失败时配置已生效，却记为更新失败，用量缓存也被跳过。 | 下载移到 `BackgroundWork.DOWNLOADS` 的保留任务，结果回来后才交给控制队列应用。节点恢复失败时记成功、写入用量缓存，提示检查节点选择。下载期间配置变化时沿用原有的“请重试”拒绝。MainActivity 无主机测试，设备待验证。 |
+| V9 | 配置写着空的 `rules:`（YAML null）时，加了应用分流、自定义规则或绕过就保存失败。 | 按空列表处理。[PersonalRulesCheck](tests/PersonalRulesCheck.java) 覆盖 `rules:`、`rules: []` 和不写三种情况，旧代码下报“rules 必须是规则列表”。 |
+| V7 | 停止时改的节点选择，经磁贴或开机启动后不恢复，要等打开 App。 | 磁贴启动后若已可控制立即恢复。磁贴和开机路径都安排一次性 [SelectionRestoreJob](app/src/io/minclash/app/SelectionRestoreJob.java)，最多等 30 秒，超时保留待恢复标记，交给 App。[SelectionRestoreJobCheck](tests/SelectionRestoreJobCheck.java) 用模拟时钟覆盖就绪、重试、超时和停止。 |
+| V8 | 浮窗遇到节点恢复失败时丢失应用方式，不显示“断开旧连接”，文案可能不对。 | `SelectionRestoreFailure` 带上 RELOADED 或 RESTARTED，热重载提示改为“配置已应用”。`QuickResult` 增加警告标记，保留断开按钮但不自动关闭。[AppRoutingCheck](tests/AppRoutingCheck.java)、[LiveRoutingCheck](tests/LiveRoutingCheck.java) 覆盖。 |
+| V15 | 订阅 `Content-Length` 超过 2 MiB 时提示成普通网络错误。 | 改抛 `Profile.TooLarge`，状态显示“订阅配置超过 2 MiB”。[SubscriptionRequestsCheck](tests/SubscriptionRequestsCheck.java) 覆盖。 |
+| V16 | HTTP 429 冷却截止时间按系统时钟保存，回拨时钟会延长冷却，前调会提前结束。 | 截止时间改存 `System.nanoTime()`，只在解析 Retry-After 时使用系统时钟。SubscriptionRequestsCheck 覆盖回拨 1 小时和前调 2 分钟。 |
+| V14 | 状态缓存失效时只尝试拿锁，正在读取时失效被跳过，读到的旧状态最多再用 1.25 秒。 | 失效时总写入按 `elapsedRealtime` 计时的跨进程标记。缓存记录读取开始时间，开始不晚于标记的读取既不提供也不写入。[RuntimeStatusCacheCheck](tests/RuntimeStatusCacheCheck.java) 覆盖判定。 |
+
 ## 新增和关闭问题
 
 1. 先搜索症状、反馈码和历史编号。同一原因复发时保留原证据并补版本差异；不同原因另分编号。表中 H 编号指热点，网络专项 Hxx/H10-xx 使用原文档链接区分。

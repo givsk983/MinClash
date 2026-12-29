@@ -1107,6 +1107,8 @@ final class Profile {
         }
         for (NodeTuple tuple : root.getValue()) {
             if (!keyOf(tuple).equals("rules")) continue;
+            // An empty `rules:` is YAML null. Treat it like `rules: []`.
+            if (Tag.NULL.equals(tuple.getValueNode().getTag())) continue;
             if (!(tuple.getValueNode() instanceof SequenceNode imported)) {
                 throw new IOException("配置中的 rules 必须是规则列表。");
             }

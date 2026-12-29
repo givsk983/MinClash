@@ -184,7 +184,13 @@ final class AppRouting {
         }
     }
 
-    record QuickResult(Choice choice, RoutingStore.ApplyMethod method, Controller.Mode mode, String notice) {
+    // selectionWarning: applied, but some group selections were not restored. Keep it visible.
+    record QuickResult(Choice choice, RoutingStore.ApplyMethod method, Controller.Mode mode, String notice,
+                       boolean selectionWarning) {
+        QuickResult(Choice choice, RoutingStore.ApplyMethod method, Controller.Mode mode, String notice) {
+            this(choice, method, mode, notice, false);
+        }
+
         QuickResult(Choice choice, RoutingStore.ApplyMethod method, Controller.Mode mode) {
             this(choice, method, mode, "");
         }
@@ -194,7 +200,8 @@ final class AppRouting {
         }
 
         boolean autoDismiss() {
-            return notice.isEmpty() && (method == RoutingStore.ApplyMethod.SAVED || method != null && mode == Controller.Mode.RULE);
+            return !selectionWarning && notice.isEmpty()
+                && (method == RoutingStore.ApplyMethod.SAVED || method != null && mode == Controller.Mode.RULE);
         }
 
         String feedback() {

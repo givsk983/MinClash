@@ -23,6 +23,8 @@ public final class NotificationRestoreReceiver extends BroadcastReceiver {
     private void restore(Context context, Intent intent) {
         ProxyNotificationService.restore(context);
         SubscriptionReminders.request(context);
+        // Managed modules start themselves at boot. Restore saved selections once they run.
+        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) SelectionRestoreJob.schedule(context);
         if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
             && context.getSharedPreferences("standalone", Context.MODE_PRIVATE).getBoolean("boot", false)) {
             try {
@@ -39,6 +41,8 @@ public final class NotificationRestoreReceiver extends BroadcastReceiver {
                     [ -f "$MODDIR/.boot-on" ] && [ -s /data/adb/minclash/config.yaml ] || exit 0
                     /system/bin/nohup /system/bin/sh "$MODDIR/control.sh" start </dev/null >>/data/adb/minclash/core.log 2>&1 &
                     """, null, null, 7);
+                // Restart the bounded wait from the start request.
+                SelectionRestoreJob.schedule(context);
             } catch (Exception error) {
                 android.util.Log.w("MinClash", "Standalone boot request failed", error);
             }

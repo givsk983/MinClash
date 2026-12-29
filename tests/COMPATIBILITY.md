@@ -560,6 +560,15 @@ PROBES count=35 elapsed_us=3578955 helper_cpu_us=36382
 - 用 NDK clang 以 `--target=aarch64-linux-android28 -Wall -Wextra -Werror` 编译 `tests/dup-rule-fixture.c`，并以 `rustc --target=aarch64-linux-android` 交叉编译 socket-request（含 `--test`）和 supervisor `--test`，仅确认可链接，产物未保留。隔离运行前需将夹具输出到 `build/dup-rule-fixture`。
 - 未运行：`tests/core-manager-check.sh` 新坏记录场景（Android 隔离 `--suite lifecycle`）；`tests/route-namespace-check.sh` 重复规则场景（`--suite namespace --dup-rule-fixture`）；socket-request 的四个 UnixListener 用例（仅 Linux/Android 编译）；真机切网、停止与重启。
 
+### r52 复核表第二批内核补丁与第三批 App
+
+2026-12-28，V5、V4、V10 并入 Rust 1.3.10（62，r52）；V6、V7、V8、V9、V14、V15、V16 只改 App，版本号未改。未打包 APK、未安装。问题摘要见[问题库](../KNOWN_ISSUES.md#r52-复核表第二批内核补丁)。
+
+- 内核补丁：`python3 tests/dns_recovery_check.py` 默认与 `--features doh-h2` 两次运行通过。`python3 -m tests.direct_lab` 16/16 通过，新增用例记录 1+1、2+1、1+2、2+2 和 100 条无关通知后均 120 ms 补拨成功，单族无路由 0 ms 失败。用旧补丁复跑时，DoH 槽位用例与 2+1 用例失败。`python3 -m unittest tests/test_build.py tests/test_split.py tests/test_meow_patches.py` 50 项通过，跳过 6 项。
+- ARM64 完整构建：`python3 build_rust_core.py --target aarch64-linux-android` 通过，补丁锚点全部命中。主机缺 cmake，本次用 `build/` 下临时虚拟环境的 cmake 4.5.2；构建前为锁定的 1.98.1 工具链补装 Android 目标。3 条编译警告均在未改动的代码。产物未打包、未安装。
+- App：用 aapt2 生成的 R.java 与 SnakeYAML 2.5、org.json 20240303 在主机 JVM 编译全部 App 源码并运行 49 项检查（不含需设备的 Android* 和需分包夹具的 SplitPayloadCheck），全部通过。新增 SelectionRestoreJobCheck、RuntimeStatusCacheCheck，扩充 PersonalRulesCheck、SubscriptionRequestsCheck、AppRoutingCheck、LiveRoutingCheck。
+- 未运行：真机蜂窝与 Wi-Fi 互切时直连 IPv4/IPv6、代理和 DNS 的首个成功时间；慢速订阅源单独更新期间磁贴与浮窗的响应；停止时改选择后经磁贴或开机启动的恢复；浮窗节点恢复失败的按钮与文案；跨进程状态缓存失效。
+
 ### 1.3.10 r52 controller-test 控制接口、模式与状态
 
 - 51 项 Rust 单测和 49 项 Python 测试通过。覆盖 HTTP 状态行和响应头校验、未知模式、拒绝切换后保留旧偏好、离线就绪与开机等待的区别。

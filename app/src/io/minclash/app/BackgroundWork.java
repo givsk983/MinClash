@@ -14,6 +14,9 @@ final class BackgroundWork {
     final RetainedTask<Void> updateDownload = new RetainedTask<>();
     final RetainedTask<Object> backup = new RetainedTask<>();
     final RetainedTask<Void> usage = new RetainedTask<>();
+    // A secondary subscription downloads here; only the short apply joins the control queue.
+    final RetainedTask<AuxiliaryDownload> auxiliary = new RetainedTask<>();
+    record AuxiliaryDownload(SubscriptionCatalog.Entry entry, int generation, long attempt, Subscription.Download download) {}
     String usageAddress;
     final RetainedTask<DiagnosticReport> diagnostics = new RetainedTask<>();
     record ProfilePreview(SubscriptionPreview changes, RoutingStore.State copyFrom, List<String> missingProtectionTargets,
@@ -36,6 +39,7 @@ final class BackgroundWork {
         updateDownload.observe(dispatcher, callback);
         backup.observe(dispatcher, callback);
         usage.observe(dispatcher, callback);
+        auxiliary.observe(dispatcher, callback);
         diagnostics.observe(dispatcher, callback);
     }
 
@@ -46,6 +50,7 @@ final class BackgroundWork {
         updateDownload.stopObserving();
         backup.stopObserving();
         usage.stopObserving();
+        auxiliary.stopObserving();
         diagnostics.stopObserving();
     }
 }

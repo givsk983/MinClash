@@ -56,6 +56,18 @@ public final class SubscriptionRequestsCheck {
                 exchange.sendResponseHeaders(429, -1);
             }
         });
+        server.createContext("/huge", exchange -> {
+            try (exchange) { exchange.sendResponseHeaders(200, Profile.MAX_BYTES + 1L); }
+            catch (java.io.IOException ignored) {}
+        });
+        var rolled = new AtomicInteger();
+        server.createContext("/rolled", exchange -> {
+            try (exchange) {
+                rolled.incrementAndGet();
+                exchange.getResponseHeaders().set("Retry-After", "60");
+                exchange.sendResponseHeaders(429, -1);
+            }
+        });
         server.createContext("/unspecified", exchange -> {
             try (exchange) {
                 unspecified.incrementAndGet();
@@ -122,6 +134,29 @@ public final class SubscriptionRequestsCheck {
                 }
             }
             require(limited.get() == 1 && unspecified.get() == 2, "incorrect Retry-After scope");
+            try {
+                Subscription.download(base + "/huge");
+                throw new AssertionError("oversized Content-Length accepted");
+            } catch (Profile.TooLarge expected) {
+                // Reported as "订阅配置超过 2 MiB", not as a network error.
+            }
+            // The cooldown follows elapsed time, not the wall clock: rolling the
+            // clock back neither extends it, nor does moving it forward end it.
+            long real = System.currentTimeMillis();
+            for (long shift : new long[]{0, -3_600_000L, 120_000L}) {
+                SubscriptionRequests.wallClock = () -> System.currentTimeMillis() + shift;
+                try {
+                    Subscription.usage(base + "/rolled");
+                    throw new AssertionError("429 ignored after clock shift " + shift);
+                } catch (Subscription.HttpFailure failure) {
+                    require(failure.status == 429, "status after clock shift");
+                    var wait = java.util.regex.Pattern.compile("在 ([0-9]+) 秒").matcher(failure.getMessage());
+                    require(wait.find() && Long.parseLong(wait.group(1)) <= 60, "cooldown extended: " + failure.getMessage());
+                }
+            }
+            SubscriptionRequests.wallClock = System::currentTimeMillis;
+            require(rolled.get() == 1, "clock shift reopened a cooling subscription");
+            require(System.currentTimeMillis() - real < 30_000, "clock checks too slow");
             require(SubscriptionRequests.retryDeadline("Wed, 21 Oct 2015 07:28:00 GMT", 0)
                 == Instant.parse("2015-10-21T07:28:00Z").toEpochMilli(), "HTTP date");
             require(SubscriptionRequests.retryDeadline("999999999999999999", 1) == 0, "overflow");
