@@ -596,6 +596,7 @@ PROBES count=35 elapsed_us=3578955 helper_cpu_us=36382
 - 结论边界：V4 的双栈补拨需要 Wi-Fi 有 IPv6，本次未覆盖。V5 针对旧 HTTP/2 连接仍存活但延迟高的情况（如蜂窝切 Wi-Fi），同一 Wi-Fi 关开会直接断开旧连接，本次只能说明恢复后无额外约 550 ms 的等待、无回归，不能证明修复生效。本机蜂窝仅 IMS，无法做蜂窝↔Wi-Fi 互切。
 - M16 真机验证：用 ksud 刷入修复后的完整包 `363e4d82…`（两份描述相同，暂存本身不触发 M16）并重启，状态输出 `staged_start=1`，运行组件仍为 `873e9b…`。另建仅描述不同的测试包 `0e949a1f…` 用 ksud 暂存，KernelSU 把暂存描述复制到活动目录（两者 SHA-256 前缀均为 `7c3ec8b2`）并创建 `update` 标记，即 M16 条件。`deploy.sh start` 的跟踪中 `mirrored=1`。`control.sh stop` 后紧接 `start` 首次返回 1（见问题库 M17），直接 `deploy.sh start` 成功；之后停止紧接启动 4/4 成功。实验 App 停止不弹提示，显示“已暂存”，停止 1 秒、再启动 3 秒，直连 200。随后删除暂存目录与 `update` 标记，恢复原描述、`next-install`，删除测试包的 prepare 记录，自检通过。
 - M17 排查（再次重启后）：开机约 34 秒、TUN 运行后第一次停止紧接启动成功（启动约 10 秒）；用 ksud 暂存测试包后立即停止、启动也成功（约 13 秒），两次启动前仅守护进程持 `daemon.lock`。用后台进程对 `runtime/update.lock` 持共享锁 5 秒，此时 `control.sh start` 0.36 秒返回 1、无输出、状态仍为 stopped，释放后重试成功。正式版 App 通知进程的 `notification-heartbeat` 间隔约 10.6 秒（30 秒内 4 次），以 root 直接调用 5 次耗时 450–580 ms，期间持共享锁。测试包暂存已撤销，描述与 `next-install` 已恢复，自检通过。
+- M17 修复（主机）：通知标记命令不再持更新锁，`start`、`boot`、`watch` 对更新锁有界等待约 8 秒后输出 `MINCLASH_BUSY`。完整包 `3f995163a11337712898bba5f0239673c9e9e3aaf28a8a576cc414780d9534e0`，运行组件仍为 `873e9b…`，实验 APK `52cae22e40582819661052b7ffce828e0d536af5b55a8de52e00bd4b3de2fcd1`。`split-install-check.py` 4 组通过，新增用例在 `363e4d82…` 上失败；Python 单测 50 项通过、跳过 6 项；JVM 检查 49 项通过。未刷入设备。
 - 测试结束时：TUN 运行，规则模式，HK 为 01，运行组件 `873e9b…`（上一槽 `fad18e1b…`），引导为含 M16 修复的 1.3.10 r52（完整包 `363e4d82…`），无暂存包。实验包、其 Root 授权、快捷设置磁贴和备份保留在手机上，待确认后清理。
 
 ### 1.3.10 r52 controller-test 控制接口、模式与状态

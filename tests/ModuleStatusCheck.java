@@ -6,6 +6,9 @@ public final class ModuleStatusCheck {
     public static void main(String[] args) throws Exception {
         require(Module.commandFailure(Module.Command.START, "Enable the MinClash module in Magisk first.")
             .getMessage().contains("Root 管理器"), "manager-neutral error for published runtimes");
+        require(Module.commandFailure(Module.Command.START,
+                "MinClash: Update lock unavailable. Wait for the current operation and retry.\nMINCLASH_BUSY\n")
+            .getMessage().contains("稍后重试"), "busy start asks for a retry (M17)");
         Module.Status active = Module.parseStatus("version=0.0.1\nstate=running\nprofile=1\nboot=1\nenabled=1\ncontrol=1\n");
         require(active.installed() && active.state.equals("running") && active.profile && active.boot
             && active.enabled && active.control && active.version.equals("0.0.1"), "active module");

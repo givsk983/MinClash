@@ -27,6 +27,9 @@ locked=0
 if [ -f "$boot/split-only-test" ] && [ -f "$data/.split-lab" ]; then
     case "$1" in
         status|status-notification|start|stop|boot|protection-watch|runtime-dir) ;;
+        # Notification markers live in the data directory only and arrive every
+        # few seconds. Holding the update lock made a concurrent start fail (M17).
+        notification-heartbeat|notification-on|notification-off) ;;
         *)
             exec 4<"$data/runtime/update.lock"
             flock -s -n 0 <&4 || exit 1

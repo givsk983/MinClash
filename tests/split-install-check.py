@@ -220,6 +220,53 @@ def staged_mirror():
         print("PASS staged module.prop mirror keeps active self-check", flush=True)
 
 
+def start_lock_wait():
+    # M17: a session start waits for short holders of update.lock and then
+    # reports busy explicitly. Update operations keep failing fast.
+    import time
+    probe = b'#!/usr/bin/env bash\necho >> "$1/policy-reads"\ncat "$1/protection.json"\n'
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        stage, active = work / "pending", work / "active"
+        fixture(new, stage, published=True, protection=probe)
+        (work / "uuid").write_bytes(os.urandom(32))
+        (work / "protection.json").write_bytes(b'{"policy":{"strictDns":true}}')
+        (work / "config.yaml").write_bytes(b"mode: rule\n")
+        run(work, "pending/bootstrap/deploy.sh", "prepare")
+        stage.rename(active)
+        run(work, "active/bootstrap/deploy.sh", "takeover")
+        reads, busy = work / "policy-reads", work / "busy"
+
+        def attempt(*args, release=None):
+            before = reads.read_bytes().count(b"\n") if reads.exists() else 0
+            busy.touch()
+            proc = subprocess.Popen([shell, "-c", 'export TEST_DATA=$PWD; bash "$@"', "test",
+                                     "active/bootstrap/deploy.sh", *args],
+                                    cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            began = time.monotonic()
+            if release is not None:
+                time.sleep(release)
+                busy.unlink()
+            try:
+                _, err = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:  # The host cannot run a real session.
+                proc.kill()
+                _, err = proc.communicate()
+            if busy.exists():
+                busy.unlink()
+            passed = reads.read_bytes().count(b"\n") > before if reads.exists() else False
+            return time.monotonic() - began, proc.returncode, err, passed
+
+        elapsed, code, err, passed = attempt("start")
+        assert code != 0 and not passed and err.rstrip().endswith(b"MINCLASH_BUSY"), err
+        assert b"Update lock unavailable" in err and 7 <= elapsed < 15, elapsed
+        elapsed, code, err, passed = attempt("start", release=1)
+        assert passed and b"MINCLASH_BUSY" not in err, err
+        elapsed, code, err, passed = attempt("cancel", "f" * 64)
+        assert code != 0 and not passed and b"MINCLASH_BUSY" not in err and elapsed < 3, (elapsed, err)
+        print("PASS session start waits for update.lock, reports busy, update stays fast", flush=True)
+
+
 def scenario(old, stable, orphan=False):
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
         work = Path(tmp)
@@ -389,6 +436,7 @@ if "--test-upgrade-only" in sys.argv:
     sys.exit(0)
 nova_first_install()
 staged_mirror()
+start_lock_wait()
 for release in ("4.6.6", "4.6.5", "4.6.4", "4.6.3", "4.6.2", "4.6.1", "4.6.0"):
     path = next((ROOT / "dist" / ("release-" + release)).glob("*rust-split.zip"), None)
     if path:

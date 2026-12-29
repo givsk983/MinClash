@@ -33,7 +33,20 @@ absent "$rt/update.lock" || regular "$rt/update.lock" || exit 1
 # Android mksh may close descriptors above 2 on exec. Lock a duplicate of
 # the same open file description while the parent retains descriptor 8.
 exec 8>"$rt/update.lock"
-flock -n 0 <&8 || { task_error=busy; exit 1; }
+# Session starts outlast short shared holders such as App control requests
+# (M17). Toybox flock has no timeout, so poll for about 8 seconds. Update
+# tasks keep failing fast and report busy through their receipt.
+tries=1
+case "$1" in start|boot|watch) [ "${0##*/}" = task.sh ] || tries=80 ;; esac
+until flock -n 0 <&8; do
+    tries=$((tries-1))
+    if [ "$tries" -le 0 ]; then
+        task_error=busy
+        case "$1" in start|boot|watch) printf 'MinClash: %s\nMINCLASH_BUSY\n' "$reason" >&2 ;; esac
+        exit 1
+    fi
+    sleep 0.1
+done
 if [ "${0##*/}" = task.sh ]; then
     # The job lock protects this private scratch directory across attempts.
     mkdir "$job/work"

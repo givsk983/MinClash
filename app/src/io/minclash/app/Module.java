@@ -694,6 +694,9 @@ final class Module {
                 : "模块命令执行失败，请检查模块状态和日志后重试。");
         }
         String status = result.substring(result.lastIndexOf('\n') + 1);
+        if (status.equals("MINCLASH_BUSY")) {
+            return new IOException("另一项模块操作仍在进行，TUN 暂未启动。请稍后重试。");
+        }
         if (command == Command.START && status.equals(ProfileDiagnostics.RUST_START)) {
             return new ProfileFailure(true, ProfileDiagnostics.diagnose(log, true));
         }
