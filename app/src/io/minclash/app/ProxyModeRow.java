@@ -260,7 +260,8 @@ final class ProxyModeRow extends LinearLayout {
                     dragging = false;
                     if (next != current) AppHaptics.confirm(this);
                     select(next);
-                    if (next == current) animatePillTo(highlightedIndex(), true);
+                    updateHighlight();
+                    animatePillTo(highlightedIndex(), true);
                 }
                 case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> resetDrag();
                 default -> { }

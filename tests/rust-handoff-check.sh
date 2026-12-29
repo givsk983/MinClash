@@ -90,6 +90,36 @@ mock_ip() {
     esac
 }
 
+# Exercise the shell path independently of native Netlink.
+(
+    scenario=offline clock=10 deletes=0 v6=1
+    rust_trial_routes ''
+    [ "$v6:$deletes" = 1:0 ] || fail 'Lost IPv6 capture while offline'
+    rust_trial_routes '-4 wlan0 default'
+    [ "$v6:$deletes" = 1:0 ] || fail 'Lost IPv6 capture during partial Wi-Fi recovery'
+    rust_trial_routes '-4 wlan0 default'
+    [ "$v6:$deletes" = 1:0 ] || fail 'Repeated event removed IPv6 during recovery'
+    clock=11
+    rust_trial_routes '-4 wlan0 default'
+    [ "$v6:$deletes" = 1:0 ] || fail 'Rounded uptime ended recovery too early'
+    clock=12
+    rust_trial_routes '-4 wlan0 default'
+    [ "$v6:$deletes" = 0:1 ] || fail 'IPv4-only cleanup was skipped'
+    rust_trial_routes ''
+    [ "$v6:$deletes" = 0:1 ] || fail 'Offline created an IPv6 route'
+    rust_trial_routes '-4 wlan0 default'
+    [ "$v6:$deletes" = 0:1 ] || fail 'Partial recovery invented IPv6'
+    clock=15
+    rust_trial_routes '-4 wlan0 default
+-6 wlan0 default'
+    [ "$v6" = 1 ] || fail 'Dual stack did not restore immediately'
+    rust_trial_routes ''
+    rust_trial_routes '-4 wlan0 default'
+    rust_trial_routes '-4 wlan0 default
+-6 wlan0 default'
+    rust_trial_routes '-4 wlan0 default'
+    [ "$v6:$deletes" = 0:2 ] || fail 'Confirmed dual stack left a stale recovery window'
+)
 run_case() (
     scenario=$1
     : > "$LOG"

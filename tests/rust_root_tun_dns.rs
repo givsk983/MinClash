@@ -12,6 +12,30 @@ const RESOLVERS: [(&str, &str); 2] = [
     ("[::]:0", "[2001:db8:ffff::77]:53"),
 ];
 const WITNESS: &[u8] = b"plain-dns-witness";
+const RACE: &[u8] = b"\x13\x37\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04race\x04test\x00\x00\x01\x00\x01";
+
+fn race_client(id: &str) -> io::Result<()> {
+    if !matches!(id, "old" | "new") { return Err(io::Error::other("bad race nonce")); }
+    let begin = std::time::Instant::now();
+    let udp = UdpSocket::bind("0.0.0.0:0")?;
+    udp.set_read_timeout(Some(TIMEOUT))?;
+    udp.connect(RESOLVERS[0].1)?;
+    udp.send(RACE)?;
+    let mut buf = [0; 512];
+    let size = udp.recv(&mut buf)?;
+    let Some([198,19,a,b]) = answer(RACE, &buf[..size]) else {
+        return Err(io::Error::other("missing fake IPv4 for race.test"));
+    };
+    let mut stream = TcpStream::connect_timeout(&([198,19,*a,*b],43988).into(),TIMEOUT)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.write_all(id.as_bytes())?;
+    let mut reply = [0; 3];
+    stream.read_exact(&mut reply)?;
+    if reply != id.as_bytes() { return Err(io::Error::other("wrong echo")); }
+    println!("H10-04 {id} elapsed_ms={}",begin.elapsed().as_millis());
+    Ok(())
+}
 
 // These probes send one question and expect one matching IN record.
 fn matches_question(query: &[u8], wire: &[u8]) -> bool {
@@ -66,7 +90,8 @@ fn write_tcp_frame(stream: &mut TcpStream, wire: &[u8]) -> io::Result<()> {
 
 fn exchange(query: &[u8], mut check: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<()> {
     for (local, resolver) in RESOLVERS {
-        let resolver = resolver.parse().map_err(io::Error::other)?;
+        let resolver: std::net::SocketAddr = resolver.parse().map_err(io::Error::other)?;
+        let begin = std::time::Instant::now();
         let udp = UdpSocket::bind(local)?;
         udp.set_read_timeout(Some(TIMEOUT))?;
         udp.connect(resolver)?;
@@ -75,7 +100,10 @@ fn exchange(query: &[u8], mut check: impl FnMut(&str, &[u8]) -> io::Result<()>) 
         let n = udp.recv(&mut response)
             .map_err(|error| io::Error::other(format!("UDP {resolver}: {error}")))?;
         check("UDP", &response[..n])?;
+        let family = if resolver.is_ipv4() { 4 } else { 6 };
+        println!("DNS IPv{family} UDP reply_us={}", begin.elapsed().as_micros());
 
+        let begin = std::time::Instant::now();
         let mut tcp = TcpStream::connect_timeout(&resolver, TIMEOUT)?;
         tcp.set_read_timeout(Some(TIMEOUT))?;
         tcp.set_write_timeout(Some(TIMEOUT))?;
@@ -83,6 +111,7 @@ fn exchange(query: &[u8], mut check: impl FnMut(&str, &[u8]) -> io::Result<()>) 
         let response = read_tcp_frame(&mut tcp)
             .map_err(|error| io::Error::other(format!("TCP {resolver}: {error}")))?;
         check("TCP", &response)?;
+        println!("DNS IPv{family} TCP reply_us={}", begin.elapsed().as_micros());
     }
     Ok(())
 }
@@ -113,6 +142,25 @@ fn txt_probe(refuse: bool, label: &str) -> io::Result<()> {
     })
 }
 
+const AAAA: [u8; 16] = [0x20, 1, 0x0d, 0xb8, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x77];
+const A: [u8; 4] = [192, 0, 2, 77];
+
+fn addresses() -> io::Result<()> {
+    for (kind, value) in [(1, A.as_slice()), (28, AAAA.as_slice())] {
+        let mut query = QUERY.to_vec();
+        let pos = query.len() - 3;
+        query[pos] = kind;
+        exchange(&query, |transport, wire| {
+            if answer(&query, wire) != Some(value) {
+                return Err(io::Error::other(format!("{transport}: expected type {kind}, got {wire:02x?}")));
+            }
+            println!("{transport}: DNS type {kind} matched the virtual peer");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 fn plain_answer(query: &[u8]) -> io::Result<Vec<u8>> {
     // Keep the question only. EDNS options may be present on upstream requests.
     let mut end = 12;
@@ -122,13 +170,28 @@ fn plain_answer(query: &[u8]) -> io::Result<Vec<u8>> {
     let mut response = query.get(..end + 5).ok_or_else(|| io::Error::other("bad query"))?.to_vec();
     response[2..4].copy_from_slice(&[0x81, 0x80]);
     response[6..12].copy_from_slice(&[0, 1, 0, 0, 0, 0]);
+    let kind = &response[end + 1..end + 3];
+    if kind == [0, 1] || kind == [0, 28] {
+        let race = response[12..=end].eq_ignore_ascii_case(&RACE[12..RACE.len()-4]);
+        let value = match (race,kind[1]) {
+            (true,1) => &[1,1,1,1][..],
+            (true,_) => &[0x26,6,0x47,0,0x47,0,0,0,0,0,0,0,0,0,0x11,0x11][..],
+            (false,1) => A.as_slice(),
+            _ => AAAA.as_slice(),
+        };
+        response.extend_from_slice(b"\xc0\x0c");
+        response.extend_from_within(end + 1..end + 5);
+        response.extend_from_slice(&[0, 0, 0, 30, 0, value.len() as u8]);
+        response.extend_from_slice(value);
+        return Ok(response);
+    }
     response.extend_from_slice(b"\xc0\x0c\x00\x10\x00\x01\x00\x00\x00\x01");
     response.extend_from_slice(&[0, WITNESS.len() as u8 + 1, WITNESS.len() as u8]);
     response.extend_from_slice(WITNESS);
     Ok(response)
 }
 
-fn serve_peer() -> io::Result<()> {
+fn serve_peer(dns_only: bool) -> io::Result<()> {
     for (_, address) in RESOLVERS {
         let udp = UdpSocket::bind(address)?;
         let tcp = TcpListener::bind(address)?;
@@ -151,6 +214,21 @@ fn serve_peer() -> io::Result<()> {
             }
         });
     }
+    if dns_only {
+        println!("DNS peer ready");
+        loop { thread::park(); }
+    }
+    // Both addresses are local to the isolated peer. IPv6 is deliberately
+    // silent for this port only, while the IPv4 listener echoes a nonce.
+    let echo = TcpListener::bind("1.1.1.1:43988")?;
+    thread::spawn(move || -> io::Result<()> {
+        loop {
+            let (mut stream, _) = echo.accept()?;
+            stream.set_read_timeout(Some(TIMEOUT))?;
+            let mut buf = [0; 3];
+            if stream.read_exact(&mut buf).is_ok() { stream.write_all(&buf)?; }
+        }
+    });
     for address in ["1.1.1.1:443", "1.0.0.1:443", "[2606:4700:4700::1111]:443"] {
         let listener = TcpListener::bind(address)?;
         thread::spawn(move || -> io::Result<()> {
@@ -187,12 +265,15 @@ fn loopback_witness() -> io::Result<()> {
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("serve") => serve_peer(),
+        Some("serve") => serve_peer(false),
+        Some("race") => race_client(&args.next().expect("nonce")),
+        Some("dns-only") => serve_peer(true),
+        Some("addresses") => addresses(),
         Some("system-witness") => loopback_witness(),
         Some("plain") => txt_probe(false, &args.next().unwrap_or_default()),
         Some("refused") => txt_probe(true, &args.next().unwrap_or_default()),
         None => exchange(QUERY, check),
-        _ => Err(io::Error::other("expected serve, system-witness, plain or refused")),
+        _ => Err(io::Error::other("expected serve, dns-only, addresses, system-witness, race, plain or refused")),
     }
 }
 

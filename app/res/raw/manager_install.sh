@@ -62,19 +62,32 @@ mc_select() {
 # into modules before returning. An earlier active installation is not proof.
 mc_receipt() (
     p=/data/adb/modules_update/minclash
-    if [ ! -e "$p" ] && [ ! -L "$p" ]; then p=/data/adb/modules/minclash; fi
+    [ ! -L /data/adb/modules_update ] && [ ! -L "$p" ] || exit 1
+    # A manager can move the prepared directory and recreate an empty one.
+    # Never look past a partial extraction, hidden marker or symlink.
+    if [ ! -e "$p" ]; then
+        p=/data/adb/modules/minclash
+    elif [ -d "$p" ]; then
+        entries=$(find "$p" -mindepth 1 -maxdepth 1 -print) || exit 1
+        [ -n "$entries" ] || p=/data/adb/modules/minclash
+    fi
     rt=/data/adb/minclash/runtime
     [ -d "$p" ] && [ ! -L "$p" ] && [ ! -L "$p/bootstrap" ] &&
         [ -f "$p/$marker" ] && [ ! -L "$p/$marker" ] &&
         [ -f "$p/install-id" ] && [ ! -L "$p/install-id" ] &&
-        [ ! -e "$p/disable" ] && [ ! -e "$p/remove" ] || exit 1
+        [ ! -e "$p/disable" ] && [ ! -L "$p/disable" ] &&
+        [ ! -e "$p/remove" ] && [ ! -L "$p/remove" ] || exit 1
     id=$(cat "$p/install-id") || exit 1
     case "$id" in *[!0-9a-f]*) exit 1 ;; esac
     [ "${#id}" = 64 ] && [ "$id" != "$prior_id" ] &&
         [ -f "$p/bootstrap/files.sha256" ] && [ ! -L "$p/bootstrap/files.sha256" ] &&
         cmp -s "$stage/expected" "$p/bootstrap/files.sha256" &&
+        [ -d "$rt" ] && [ ! -L "$rt" ] &&
+        [ -f "$rt/prepare-$id" ] && [ ! -L "$rt/prepare-$id" ] &&
+        [ -f "$rt/latest-install" ] && [ ! -L "$rt/latest-install" ] &&
         { [ "$(cat "$rt/latest-install")" = "$id" ] ||
-          [ "$(cut -d ' ' -f1 "$rt/next-install")" = "$id" ]; } &&
+          { [ -f "$rt/next-install" ] && [ ! -L "$rt/next-install" ] &&
+            [ "$(cut -d ' ' -f1 "$rt/next-install")" = "$id" ]; }; } &&
         grep -qx "transaction=$id" "$rt/prepare-$id" &&
         grep -qx "candidate=$candidate" "$rt/prepare-$id"
 )
@@ -90,13 +103,29 @@ mc_install() {
         fi
         unzip -p "$stage/module.zip" bootstrap/files.sha256 > "$stage/expected" || return 1
     fi
-    # Never try another manager after an installation has been attempted.
+    # App Root output is capped at 32 KiB. Keep the last messages instead
+    # of losing the diagnosis behind a verbose extraction listing. The
+    # caller's private stage and its EXIT trap own the temporary log.
+    local rc=0 log="$stage/installer.log"
     if [ "$manager" = magisk ]; then
-        "$installer" --install-module "$stage/module.zip" || return 1
+        "$installer" --install-module "$stage/module.zip" >"$log" 2>&1 || rc=$?
     else
-        "$installer" module install "$stage/module.zip" || return 1
+        "$installer" module install "$stage/module.zip" >"$log" 2>&1 || rc=$?
     fi
-    if [ -n "$marker" ]; then
-        mc_receipt || { echo '未确认本次安装记录，请在 Root 管理器中核对模块状态。' >&2; return 1; }
+    # Never retry via a second manager, including after a partial success.
+    if [ "$rc" != 0 ]; then
+        tail -c 8192 "$log" >&2 || :
+        printf '\n管理器安装命令（%s）退出码 %s。' "$manager" "$rc" >&2
+        if [ -n "$marker" ] && mc_receipt 2>/dev/null; then
+            echo '已核实本次安装记录，请先在 Root 管理器中核对待生效模块，勿重复安装。' >&2
+        else
+            echo '未确认本次安装记录，请查看管理器完整安装日志。' >&2
+        fi
+        return "$rc"
+    fi
+    if [ -n "$marker" ] && ! mc_receipt; then
+        tail -c 8192 "$log" >&2 || :
+        printf '\n管理器安装命令（%s）退出码 0，但未确认本次安装记录，请在 Root 管理器中核对模块状态。\n' "$manager" >&2
+        return 1
     fi
 }

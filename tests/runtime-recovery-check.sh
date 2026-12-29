@@ -17,18 +17,60 @@ runtime_now() { printf '%s\n' "$clock"; }
     printf '#!%s\n' "$(if [ -x /system/bin/sh ]; then echo /system/bin/sh; else command -v sh; fi)" > "$SUPERVISOR"
     cat >> "$SUPERVISOR" <<'EOF'
 [ "$1:$2:$4:$5" = "--supervisor:await-uplink:106:mobile" ] || exit 99
+[ "$3" = "$EXPECTED_DIR" ] || exit 99
 exit "$WAITER_RESULT"
 EOF
     chmod 700 "$SUPERVISOR"
     enabled() { :; }
     arm_network_wait() { fallback=1; }
     uplink_snapshot() { echo wifi; }
-    export WAITER_RESULT
+    unset MANAGER
+    export WAITER_RESULT EXPECTED_DIR
+    EXPECTED_DIR=$MODDIR WAITER_RESULT=0
+    native_uplink_wait 106 mobile
+    MANAGER=$DATA/manager EXPECTED_DIR=$DATA/manager
     for WAITER_RESULT in 0 2 1; do
         fallback=0 result=0
         wait_retry_uplink 6 mobile || result=$?
         case "$WAITER_RESULT:$result:$fallback" in 0:0:0|2:1:0|1:0:1) ;; *) exit 1 ;; esac
         [ -z "${network_wait_pid:-}" ]
+    done
+)
+# Disable native waiting and force each listener to fail. Use the actual
+# supervisor_sleep fallback, advancing a virtual clock from its child.
+(
+    native_uplink_wait() { return 1; }
+    SOCKET_REQUEST="$DATA/unavailable"
+    printf '#!%s\nexit 1\n' "$(if [ -x /system/bin/sh ]; then echo /system/bin/sh; else command -v sh; fi)" > "$SOCKET_REQUEST"
+    chmod 700 "$SOCKET_REQUEST"
+    enabled() { :; }
+    runtime_now() { cat "$DATA/tick"; }
+    sleep() {
+        [ "$1" = 1 ] || exit 1
+        tick=$(runtime_now)
+        echo "$((tick+1))" > "$DATA/tick"
+    }
+    uplink_snapshot() {
+        tick=$(runtime_now)
+        echo "$tick" >> "$DATA/reads"
+        case "$scenario:$tick" in
+            offline:1) return 0 ;;
+            changed:1) echo B ;;
+            *) echo A ;;
+        esac
+    }
+    for scenario in changed offline unchanged; do
+        echo 0 > "$DATA/tick"
+        : > "$DATA/reads"
+        result=0
+        wait_retry_uplink 3 A || result=$?
+        reads=$(tr -d '\n' < "$DATA/reads")
+        case "$scenario:$result:$reads" in
+            changed:0:01|offline:0:012|unchanged:1:0123) ;;
+            *) echo "Unexpected H02 $scenario result=$result reads=$reads"; exit 1 ;;
+        esac
+        [ -z "$network_wait_pid" ]
+        echo "PASS: H02 listener unavailable $scenario snapshots=$reads"
     done
 )
 # A new uplink interrupts failure backoff on the first usable snapshot.

@@ -138,13 +138,16 @@ placeholder() {
     absent "$1/module.prop" && return 0
     regular "$1/module.prop" || return 1
     cmp -s "$1/module.prop" "$mod/module.prop" && return 0
-    # Exact published split descriptors 1.3.3 through 1.3.6. These are
+    # Exact published split descriptors 1.3.3 through 1.3.9. These are
     # only metadata. check_install and released_manifest still verify state.
     case "$(file_digest "$1/module.prop")" in
         baed5cdd0830df2562155afc602d9a66e1ce1d95128c565474f94c103ed1c7f1|\
         44e1951582d24b6555d82812a28d90b70734bac5946288404c9fa8cfecdf2d97|\
         6d87e16fe1027809f347fe456d349c7849de2be51f4de4e70c3a50dd0fe05de2|\
-        779aa575894f662b25c1ef7dfb08c94bc356a213e0e445ccb66d4f97356e766e) return 0 ;;
+        779aa575894f662b25c1ef7dfb08c94bc356a213e0e445ccb66d4f97356e766e|\
+        d51c9adf194fc641ae80891c5019a7e4c298462908ea16cb9580cce7d01dffe9|\
+        1be9504f47804dd124954351f8345f5873abdd10fafcb20dcac514f91013e7e3|\
+        d46b7e2fec6d7fbabde84d6838b7562c8fa2ce069e0aaec7afc80db6b031e6c6) return 0 ;;
         *) return 1 ;;
     esac
 }

@@ -283,7 +283,6 @@ public final class ProtectionActivity extends ThemedActivity {
 
             for (int i = 0; i < model.draft.apps.size(); i++) {
                 ProtectionPolicy.App app = model.draft.apps.get(i);
-                final int index = i;
                 String name = model.installed.stream()
                     .filter(a -> a.packageName().equals(app.packageName()) && a.uid() == app.uid())
                     .map(ProtectionInventory.App::name).findFirst().orElse(app.packageName());
@@ -300,7 +299,7 @@ public final class ProtectionActivity extends ThemedActivity {
                         .setCustomTitle(BottomSheetHelper.sheetHeader(this, name, "受保护应用 · 当前出口 " + app.target()))
                         .setItems(new String[]{"更改代理出口", "移除保护（保存后生效）"}, (d, w) -> {
                             if (w == 0) chooseTarget(app.target(), t -> setProtectedApp(new ProtectionPolicy.App(app.packageName(), app.uid(), t)));
-                            else { model.draft.apps.remove(index); model.dirty = true; render(); }
+                            else if (model.draft.apps.remove(app)) { model.dirty = true; render(); }
                         }).show());
                     BottomSheetHelper.asBottomSheet(actions);
                 });

@@ -9,6 +9,7 @@ with TemporaryDirectory(dir=BUILD) as tmp:
     apply(root)
     tun = root / "crates/meow-listener/src/tun"
     udp = (tun / "udp.rs").read_text(encoding="utf8")
+    assert udp.index("checked.flatten()") < udp.index("private_dns::route")
     assert udp.index("private_dns::route") < udp.index("DnsServer::try_answer_local")
     assert (tun / "mod.rs").read_text(encoding="utf8").count("private_dns::serve_tcp") == 2
     print("UDP before local cache, both TCP stacks dispatched")

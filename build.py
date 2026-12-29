@@ -205,6 +205,7 @@ def build_apk(yaml_jar, apache_license, module_archive, keystore, release, outpu
         # Keep Java class names (including alias targets) independent of the install ID.
         xml = manifest.read_text(encoding="utf-8").replace('android:targetActivity=".', 'android:targetActivity="io.minclash.app.')
         xml = xml.replace('android:label="MinClash"', 'android:label="MinClash Lab"')
+        xml = xml.replace('android:authorities="io.minclash.app.selections"', f'android:authorities="{package_name}.selections"')
         manifest = generated / "AndroidManifest.xml"
         manifest.write_text(xml, encoding="utf-8")
         rename = ["--rename-manifest-package", package_name]
@@ -273,14 +274,14 @@ def ndk_clang():
 
 
 def build_socket_request():
-    clang = ndk_clang()
-    binary = BUILD / "socket-request"
-    execute(clang, "--target=aarch64-linux-android28", "-O2", "-Wall", "-Wextra",
-            "-Wl,-z,max-page-size=16384", "-s", ROOT / "module-src/socket-request.c", "-o", binary)
-    return binary
+    return build_rust_helper("socket-request")
 
 
 def build_live_profile():
+    return build_rust_helper("live-profile")
+
+
+def build_rust_helper(name):
     rustc = os.environ.get("MINCLASH_RUSTC") or shutil.which("rustc")
     if not rustc:
         raise RuntimeError("Install Rust 1.85 or newer and the aarch64-linux-android target, or set MINCLASH_RUSTC.")
@@ -290,12 +291,12 @@ def build_live_profile():
     major, minor = (int(part) for part in version_out[1].split(".")[:2])
     if (major, minor) < (1, 85):
         raise RuntimeError(f"Install Rust 1.85 or newer, received {version_out[1]}.")
-    binary = BUILD / "live-profile"
-    execute(rustc, "--edition=2024", "--crate-name", "minclash_live_profile", "--target=aarch64-linux-android",
+    binary = BUILD / name
+    execute(rustc, "--edition=2024", "--crate-name", "minclash_" + name.replace("-", "_"), "--target=aarch64-linux-android",
             "-C", f"linker={ndk_clang()}", "-C", "link-arg=--target=aarch64-linux-android28",
             "-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "opt-level=s", "-C", "lto=thin",
             "-C", "panic=abort", "-C", "strip=symbols", "--remap-path-prefix", f"{ROOT}=.",
-            ROOT / "module-src/live-profile.rs", "-o", binary)
+            ROOT / "module-src" / (name + ".rs"), "-o", binary)
     return binary
 
 

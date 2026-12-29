@@ -12,14 +12,17 @@ final class SubscriptionUpdateStatus {
     private static final Map<String, Long> completedAttempts = new HashMap<>();
     private static long sequence;
 
-    record Result(long lastSuccess, String failure) {
+    record Result(long lastSuccess, String failure, long failedAt) {
         boolean failed() { return !failure.isEmpty(); }
 
         String summary(Context context) {
             String success = lastSuccess == 0 ? "暂无成功更新记录"
                 : "上次成功 · " + DateFormat.getMediumDateFormat(context).format(new Date(lastSuccess))
                     + " " + DateFormat.getTimeFormat(context).format(new Date(lastSuccess));
-            return failed() ? success + "\n更新失败 · " + failure : success;
+            if (!failed()) return success;
+            String when = failedAt == 0 ? "" : DateFormat.getMediumDateFormat(context).format(new Date(failedAt))
+                + " " + DateFormat.getTimeFormat(context).format(new Date(failedAt)) + "\n";
+            return success + "\n上次更新失败 · " + when + failure;
         }
     }
 
@@ -27,19 +30,19 @@ final class SubscriptionUpdateStatus {
 
     static synchronized Result load(SharedPreferences preferences, String address) {
         String key = PREFIX + SubscriptionReminders.key(address);
-        return new Result(preferences.getLong(key + "_success", 0), preferences.getString(key + "_failure", ""));
+        return new Result(preferences.getLong(key + "_success", 0), preferences.getString(key + "_failure", ""),
+            preferences.getLong(key + "_failed_at", 0));
     }
 
     static synchronized void complete(SharedPreferences preferences, String address, long attempt, String failure) {
         String key = PREFIX + SubscriptionReminders.key(address);
         long completed = completedAttempts.getOrDefault(key, 0L);
+        if (attempt < completed) return;
+        completedAttempts.put(key, attempt);
         SharedPreferences.Editor edit = preferences.edit();
-        if (failure.isEmpty()) edit.putLong(key + "_success", System.currentTimeMillis());
-        if (attempt >= completed) {
-            completedAttempts.put(key, attempt);
-            if (failure.isEmpty()) edit.remove(key + "_failure");
-            else edit.putString(key + "_failure", failure);
-        }
+        if (failure.isEmpty()) edit.putLong(key + "_success", System.currentTimeMillis())
+            .remove(key + "_failure").remove(key + "_failed_at");
+        else edit.putString(key + "_failure", failure).putLong(key + "_failed_at", System.currentTimeMillis());
         edit.apply();
     }
 
@@ -56,7 +59,10 @@ final class SubscriptionUpdateStatus {
             case 429 -> "订阅请求过于频繁（HTTP 429），请稍后重试";
             case 401, 403 -> "订阅链接未获授权（HTTP " + response.status + "）";
             case 404, 410 -> "订阅链接可能已失效（HTTP " + response.status + "）";
-            default -> "服务器返回 HTTP " + response.status;
+            default -> {
+                String reason = Subscription.HttpFailure.gatewayReason(response.status);
+                yield reason == null ? "服务器返回 HTTP " + response.status : reason;
+            }
         };
         if (error instanceof Subscription.ConfigFailure) return "订阅配置校验失败";
         if (error instanceof Profile.TooLarge) return "订阅配置超过 2 MiB";
@@ -66,7 +72,7 @@ final class SubscriptionUpdateStatus {
     static String applyFailure(Exception error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof RustCompatibility.Conflict conflict) return conflict.getMessage();
-            if (cause instanceof Module.ProfileFailure) return "内核配置校验失败";
+            if (cause instanceof Module.ProfileFailure failure) return "内核配置校验失败 · " + failure.code;
             if (cause instanceof Profile.MissingRoutingTarget) return "订阅缺少分流规则需要的代理组";
             if (cause instanceof Profile.ProxyDnsConflict) return "新配置无法使用已保存的 DNS 出口，请手动预览";
         }

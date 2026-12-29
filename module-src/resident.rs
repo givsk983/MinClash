@@ -61,7 +61,7 @@ pub(super) fn launch(bb: &str, script: &str, reason: &str, backend: &str) -> Opt
         Command::new("/system/bin/sh")
     } else {
         let mut cmd = Command::new(bb);
-        cmd.arg("sh");
+        cmd.arg("sh").env("MINCLASH_BUSYBOX_SHELL", "1");
         cmd
     };
     let entry = if worker.is_some() { "run-resident" } else { "run" };
@@ -71,7 +71,7 @@ pub(super) fn launch(bb: &str, script: &str, reason: &str, backend: &str) -> Opt
 }
 
 // Keep the same suspend-aware clock as runtime_now in the failover path.
-fn uptime() -> Option<u64> {
+pub(super) fn uptime() -> Option<u64> {
     std::fs::read_to_string("/proc/uptime").ok()?.split_once('.')?.0.parse().ok()
 }
 
@@ -99,19 +99,42 @@ pub(super) fn await_uplink(dir: &str, until: &str, previous: &str) -> Option<boo
 
 fn cycle(input: &mut impl BufRead, output: &mut impl Write) -> Option<()> {
     let mut line = String::new();
+    let mut child: Option<Child> = None;
+    let mut exited = None;
     let mut phase = "init";
     let mut backoff = 0;
     let mut pending = false;
+    let mut snapshot = None;
+    let mut mode_restored = false;
     let mut watch: Option<Watch> = None;
     let mut session: Option<(u32, super::Health, std::path::PathBuf, String)> = None;
     loop {
         line.clear();
         if input.read_line(&mut line).ok()? == 0 { return Some(()); }
         let words: Vec<_> = line.split_ascii_whitespace().collect();
+        // Reap only our own child. A lost worker leaves a published core
+        // running for the lock owner to monitor via the same PID record.
+        if let Some(core) = child.as_mut() {
+            if let Some(status) = core.try_wait().ok()? {
+                exited = Some(core.id());
+                if phase == "probe" { eprintln!("Core {} exited: {status}", core.id()); }
+                child = None;
+            }
+        }
         match words.as_slice() {
+            ["spawn", args @ ..] if phase == "launch" && !pending => {
+                if child.is_some() { return None; }
+                exited = None;
+                child = super::core_manager::start(args);
+                match child.as_ref() {
+                    Some(core) => writeln!(output, "{}", core.id()).ok()?,
+                    None => writeln!(output, "failed").ok()?,
+                }
+            }
             ["complete", event] => {
                 let (next, delay) = super::lifecycle::advance(phase, event, backoff)?;
                 if next != "probe" {
+                    mode_restored = false;
                     pending = false;
                     watch = None;
                     session = None;
@@ -125,6 +148,12 @@ fn cycle(input: &mut impl BufRead, output: &mut impl Write) -> Option<()> {
             }
             ["begin", core, start, backoff, tun, table, data, boot] if !pending => {
                 let pid = core.parse::<u32>().ok().filter(|v| *v > 1 && *v <= i32::MAX as u32)?;
+                if exited == Some(pid) {
+                    let ready = session.as_ref().is_some_and(|(_, health, _, _)| health.ready);
+                    writeln!(output, "{}", super::lifecycle::exit_event(ready)).ok()?;
+                    output.flush().ok()?;
+                    continue;
+                }
                 let record = std::fs::read_to_string(Path::new(data).join("core.pid"));
                 let stat = std::fs::read(format!("/proc/{pid}/stat"));
                 if !matches!((record, stat), (Ok(ref r), Ok(ref s)) if super::matches_core(r, boot, pid, s)) {
@@ -146,14 +175,31 @@ fn cycle(input: &mut impl BufRead, output: &mut impl Write) -> Option<()> {
                 pending = true;
                 let events = watch.get_or_insert_with(|| Watch::new(pid));
                 events.arm(ms);
+                snapshot = None;
                 match super::netlink::read(tun, table) {
                     Some((view, healthy)) => {
                         let verified = health.ready && healthy && !events.changed();
                         let header = if verified { "snapshot-ready" } else { "snapshot" };
                         write!(output, "{header}\n{view}end\n").ok()?;
+                        snapshot = Some(view);
                     }
                     None => writeln!(output, "ip").ok()?,
                 }
+            }
+            ["direct"] if pending => {
+                let reply = snapshot.as_deref().and_then(super::netlink::direct_addresses);
+                writeln!(output, "{}", reply.as_deref().unwrap_or("fallback")).ok()?;
+            }
+            ["controller"] if pending => {
+                let (pid, _, dir, boot) = session.as_ref()?;
+                let result = super::controller::check(dir, boot, *pid, mode_restored);
+                mode_restored |= matches!(result, "ok" | "ignored");
+                writeln!(output, "{result}").ok()?;
+            }
+            ["report", sample, network] if pending => {
+                let (pid, _, dir, boot) = session.as_ref()?;
+                let ok = super::controller::report(dir, boot, *pid, sample, network).is_some();
+                writeln!(output, "{}", if ok { "published" } else { "failed" }).ok()?;
             }
             ["hotspot", event] if pending => {
                 writeln!(output, "{}", super::hotspot::transition(event)?).ok()?;
@@ -191,6 +237,7 @@ fn cycle(input: &mut impl BufRead, output: &mut impl Write) -> Option<()> {
                 }
             }
             ["cancel"] => {
+                mode_restored = false;
                 pending = false;
                 watch = None;
                 session = None;

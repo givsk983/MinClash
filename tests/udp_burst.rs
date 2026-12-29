@@ -32,7 +32,9 @@ fn upload_headroom_is_bounded_and_only_for_ready_datagrams() {
         session
     }).collect();
     assert!(!waiting.admit(EXTRA, 1200), "full budget drops rather than blocking unrelated traffic");
-    assert!(active[0].admit(EXTRA + 1, 1200), "drained queue returns its grant");
+    // No subsequent upload on this session: the receiver alone frees the slot.
+    active[0].grant.drained(EXTRA + 1);
+    active[0].grant.drained(EXTRA + 1);
     assert!(waiting.admit(EXTRA, 1200));
     assert!(!active[0].admit(EXTRA, 1200));
     drop(waiting);

@@ -19,7 +19,10 @@ use std::{io, net::SocketAddr, sync::Arc};
 async fn connect_tcp(addr: SocketAddr) -> io::Result<()> {
     assert!(addr.is_ipv6());
     assert_eq!(addr.port(), 443);
-    tokio::time::sleep(tokio::time::Duration::from_millis(40)).await;
+    let delay = match addr.ip().to_string().as_str() {
+        "2400:2::1" => 1100, "2400:3::1" => 3000, _ => 40,
+    };
+    tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
     Ok(())
 }
 struct MeowError;

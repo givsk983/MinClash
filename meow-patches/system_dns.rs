@@ -36,11 +36,15 @@ async fn query(tunnel:&Tunnel, wire:&[u8])->Option<Vec<u8>> {
 async fn listen(tunnel:Tunnel,udp:UdpSocket,tcp:TcpListener)->io::Result<()> {
     let udp=Arc::new(udp);
     let permits=Arc::new(Semaphore::new(64));
+    let connections=Arc::new(Semaphore::new(64));
     let mut buf=[0;4096];
     loop {
         tokio::select! {
             event=udp.recv_from(&mut buf)=>{
-                let (n,src)=event?;
+                let (n,src)=match event {
+                    Err(e) if matches!(e.kind(),io::ErrorKind::Interrupted|io::ErrorKind::ConnectionReset|io::ErrorKind::ConnectionRefused)=>continue,
+                    other=>other?,
+                };
                 if !src.ip().is_loopback() || n<12 {continue}
                 let Ok(permit)=permits.clone().try_acquire_owned() else {continue};
                 let (packet,tunnel,udp)=(buf[..n].to_vec(),tunnel.clone(),udp.clone());
@@ -52,15 +56,21 @@ async fn listen(tunnel:Tunnel,udp:UdpSocket,tcp:TcpListener)->io::Result<()> {
                 });
             }
             event=tcp.accept()=>{
-                let (mut stream,src)=event?;
+                let (mut stream,src)=match event {
+                    Err(e) if matches!(e.kind(),io::ErrorKind::Interrupted|io::ErrorKind::ConnectionAborted|io::ErrorKind::ConnectionReset)=>continue,
+                    other=>other?,
+                };
                 if !src.ip().is_loopback(){continue}
-                let Ok(permit)=permits.clone().try_acquire_owned() else {continue};
+                let Ok(permit)=connections.clone().try_acquire_owned() else {continue};
+                let permits=permits.clone();
                 let tunnel=tunnel.clone();
                 tokio::spawn(async move {
                     let _permit=permit;
                     let _=tokio::time::timeout(Duration::from_secs(12),async {
                         while let Ok(Some(packet))=server::read_dns_frame(&mut stream,4096).await {
+                            let Ok(slot)=permits.try_acquire() else {break};
                             let Some(reply)=query(&tunnel,&packet).await else {break};
+                            drop(slot);
                             if server::write_dns_frame(&mut stream,&reply).await.is_err(){break}
                         }
                     }).await;
@@ -113,7 +123,10 @@ async fn session(tunnel:&Tunnel, dir:&Path, helper:&Path)->io::Result<()> {
         }
     };
     drop(input);
-    let _=child.wait().await;
+    if tokio::time::timeout(Duration::from_secs(5),child.wait()).await.is_err() {
+        let _=child.start_kill();
+        let _=tokio::time::timeout(Duration::from_secs(1),child.wait()).await;
+    }
     result
 }
 

@@ -31,11 +31,14 @@ public final class SubscriptionUpdateStatusCheck {
         String expiredLink = SubscriptionUpdateStatus.downloadFailure(new Subscription.HttpFailure(410));
         SubscriptionUpdateStatus.complete(prefs, address, SubscriptionUpdateStatus.begin(), expiredLink);
         var failed = SubscriptionUpdateStatus.load(prefs, address);
-        require(failed.lastSuccess() == lastSuccess && failed.failure().contains("410"), "failure keeps the last success time");
+        SubscriptionUpdateStatus.complete(prefs, address, first, "");
+        require(failed.equals(SubscriptionUpdateStatus.load(prefs, address)), "late success cannot change newer failure");
+        require(failed.lastSuccess() == lastSuccess && failed.failure().contains("410") && failed.failedAt() > 0, "failure keeps the last success time");
         require(!SubscriptionUpdateStatus.load(prefs, "https://other.invalid/config").failed(), "independent subscription records");
         require(values.keySet().stream().noneMatch(key -> key.contains("private-token")), "subscription token stays out of status keys");
         SubscriptionUpdateStatus.complete(prefs, address, SubscriptionUpdateStatus.begin(), "");
-        require(!SubscriptionUpdateStatus.load(prefs, address).failed(), "successful retry clears failure");
+        require(!SubscriptionUpdateStatus.load(prefs, address).failed() && SubscriptionUpdateStatus.load(prefs, address).failedAt() == 0, "successful retry clears failure");
+        require(SubscriptionUpdateStatus.downloadFailure(new Subscription.HttpFailure(504)).contains("网关超时"), "gateway failure");
         require(SubscriptionUpdateStatus.downloadFailure(new DownloadRequest.Expired()).contains("超时"), "timed out requests have an actionable reason");
         require(SubscriptionUpdateStatus.applyFailure(new java.io.IOException(new Module.ProfileFailure("details")))
             .contains("校验"), "wrapped core validation remains distinguishable");

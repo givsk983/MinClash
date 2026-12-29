@@ -34,7 +34,7 @@ enum NetworkCheck {
     private static final int SOCKET_TIMEOUT_MS = 5000;
     final String label;
     final URI endpoint;
-    private final String method;
+    final String method;
     final int expectedStatus;
 
     NetworkCheck(String label, String endpoint, String method, int expectedStatus) {
@@ -68,7 +68,7 @@ enum NetworkCheck {
     private Sample sample() {
         HttpsURLConnection connection = null;
         try {
-            connection = (HttpsURLConnection) endpoint.toURL().openConnection();
+            connection = (HttpsURLConnection) endpoint.toURL().openConnection(java.net.Proxy.NO_PROXY);
             connection.setRequestMethod(method);
             connection.setConnectTimeout(SOCKET_TIMEOUT_MS);
             connection.setReadTimeout(SOCKET_TIMEOUT_MS);

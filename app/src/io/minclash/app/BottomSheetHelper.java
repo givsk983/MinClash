@@ -34,6 +34,16 @@ final class BottomSheetHelper {
             | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
     }
 
+    // Confined to the UI thread. Dialog.cancel() itself ignores setCancelable(false).
+    private static final java.util.Set<AlertDialog> saving =
+        java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    static void setCancelable(AlertDialog dialog, boolean enabled) {
+        if (enabled) saving.remove(dialog);
+        else saving.add(dialog);
+        dialog.setCancelable(enabled);
+    }
+
     static void asBottomSheet(AlertDialog dialog) {
         asBottomSheet(dialog, false, true);
     }
@@ -101,6 +111,14 @@ final class BottomSheetHelper {
     }
 
     static void styleButtons(AlertDialog dialog) {
+        Context owner = dialog.getContext();
+        while (owner instanceof android.content.ContextWrapper wrapper) {
+            if (owner instanceof ThemedActivity activity) {
+                activity.trackDialog(dialog);
+                break;
+            }
+            owner = wrapper.getBaseContext();
+        }
         Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         if (positive != null) {
             positive.setAllCaps(false);
@@ -233,6 +251,11 @@ final class BottomSheetHelper {
 
         boolean shouldIntercept(ViewGroup header, MotionEvent ev) {
             if (dismissing) return false;
+            if (saving.contains(dialog)) {
+                recycleVelocity();
+                if (dragging) { dragging = false; snapBack(); }
+                return false;
+            }
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
                     decor.animate().cancel();
@@ -270,6 +293,11 @@ final class BottomSheetHelper {
 
         boolean handleTouch(MotionEvent ev) {
             if (dismissing) return false;
+            if (saving.contains(dialog)) {
+                recycleVelocity();
+                if (dragging) { dragging = false; snapBack(); }
+                return false;
+            }
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
                     decor.animate().cancel();
@@ -314,7 +342,9 @@ final class BottomSheetHelper {
                             .setDuration(180)
                             .setInterpolator(new AccelerateInterpolator())
                             .withEndAction(() -> {
-                                if (dialog.isShowing()) dialog.cancel();
+                                dismissing = false;
+                                if (dialog.isShowing() && decor.isAttachedToWindow()
+                                    && !saving.contains(dialog)) dialog.cancel();
                                 decor.setTranslationY(0f);
                             })
                             .start();

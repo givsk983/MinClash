@@ -28,7 +28,89 @@ if [ "$CONTROL" = run-resident ]; then
     trap 'if [ -n "$child" ]; then kill "$child" || :; fi; rm -f "$DATA/core.pid"; rmdir "$DATA"' EXIT
     BOOT_ID=test IFACE=minclash0 TABLE=20882 resident_active=1 started=$(runtime_now) delay=0
     save_pid core "$child"
+    for dev in h02a h02b; do
+        "$IP" link add dev "$dev" type dummy
+        "$IP" link set "$dev" up
+    done
+    "$IP" link add dev testnet0 type dummy
+    "$IP" link set testnet0 up
+    "$IP" addr add 192.0.2.1/24 dev testnet0
+    "$IP" -6 addr add 2001:db8::1/64 dev testnet0 nodad
+    "$IP" -4 route add default dev testnet0
+    "$IP" -6 route add default dev testnet0
     resident_begin
+    resident_request direct
+    [ "$resident_reply" = "addr 192.0.2.1/24,2001:db8::1/64" ] || { echo "$resident_reply $uplink"; exit 72; }
+    eval "$(sed -n '/^publish_direct_network()/,/^}$/p' control.sh)"
+    mkdir "$DATA/rust-trial"
+    direct_identity=initial direct_seq=0
+    publish_direct_network "$uplink"
+    [ -s "$DATA/rust-trial/direct-network" ] || exit 74
+    publish_direct_network "$uplink" snapshot
+    [ "$direct_seq" = 1 ] || exit 75
+    "$IP" link del testnet0
+    resident_request observe ok
+    resident_pause
+    resident_begin
+    resident_request direct
+    [ "$resident_reply" = none ] || exit 73
+    publish_direct_network "$uplink" snapshot
+    [ ! -s "$DATA/rust-trial/direct-network" ] && [ "$direct_seq" = 2 ] || exit 76
+    rm -f "$DATA/rust-trial/direct-network"
+    rmdir "$DATA/rust-trial"
+    echo 'PASS: direct network global prefixes and offline invalidation.'
+    # Sample only the shell's own children, outside the timed commands.
+    # Some kernels omit /proc/.../children. Exclude the sampler itself.
+    resident_children() {
+        /system/bin/ps -A -o PID,PPID,NAME |
+            awk -v parent="$$" '$2==parent && $3!="ps" && $3!="awk" && $3!="sh" {print $1}' | sort
+    }
+    initial_children=$(resident_children)
+    [ -n "$initial_children" ] || exit 85
+    # Each call starts with an outstanding snapshot. Mutate the route before
+    # observe, then require a fresh native snapshot before the 3 s poll.
+    h02_change() {
+        local action=$1 dev=$2 before after reply
+        read -r before _ < /proc/uptime
+        "$IP" -4 route "$action" default dev "$dev"
+        resident_request observe ok
+        IFS= read -r -t 1 reply <&5 && [ "$reply" = wake ] || exit 77
+        resident_begin
+        read -r after _ < /proc/uptime
+        case "$resident_reply" in snapshot|snapshot-ready) ;; *) exit 78 ;; esac
+        case "$action:$uplink" in
+            del:) ;;
+            "replace:-4 $dev "*) ;;
+            *) echo "Unexpected H02 snapshot: $uplink"; exit 79 ;;
+        esac
+        echo "H02 $action $dev T0=$before Ts=$after"
+    }
+    h02_change replace h02a
+    h02_change del h02a
+    h02_change replace h02a
+    h02_change replace h02b
+    h02_change replace h02a
+    h02_change del h02a
+    # With no further changes the resident should go back to a timed wait.
+    # A late kernel notification is allowed. Bound the number of extra passes.
+    passes=0
+    idle_start=$(runtime_now)
+    while [ "$(runtime_now)" -lt "$((idle_start+3))" ]; do
+        passes=$((passes+1))
+        [ "$passes" -le 8 ] || exit 82
+        resident_request observe ok
+        resident_pause
+        resident_begin
+        [ -z "$uplink" ] || exit 83
+    done
+    echo "H08 offline resident passes=$passes elapsed_s=$(( $(runtime_now) - idle_start ))"
+    final_children=$(resident_children)
+    [ "$initial_children" = "$final_children" ] || exit 84
+    echo "H08 same shell children across handoffs and idle wait"
+    "$IP" link del h02a
+    "$IP" link del h02b
+    kill -0 "$child"
+    echo 'PASS: H02 native snapshots A/offline/A and A/B/A in one resident session.'
     resident_request observe ok
     resident_pause
     for action in add del; do
@@ -86,6 +168,29 @@ for family in -4 -6; do
     "$IP" "$family" rule del pref 8801 iif lo uidrange 10001-10001 lookup "$TABLE"
 done
 echo 'PASS: native hotspot rules, rejected broad deletes and preserved extra UID selectors.'
+if [ -x ./standalone ]; then
+    for mode in conservative balanced aggressive; do ./standalone --keepalive-check "$mode"; done
+    ./standalone --keepalive-check
+    if ./standalone --keepalive-check off || ./standalone --wait-network 60001 0; then exit 68; fi
+    if ./standalone 2>"$DATA/usage"; then exit 69; fi
+    grep -q 'absolute Unix socket' "$DATA/usage"
+    ./standalone --wait-network 100 0
+    ./standalone --wait-network 2000 0 &
+    waiter=$!
+    sleep 0.1
+    "$IP" -6 rule add pref 21789 lookup 21789
+    result=0
+    wait "$waiter" || result=$?
+    "$IP" -6 rule del pref 21789 lookup 21789
+    [ "$result" = 2 ] || exit 70
+    sleep 0.25 &
+    sleeper=$!
+    result=0
+    ./standalone --wait-network 2000 "$sleeper" || result=$?
+    wait "$sleeper"
+    [ "$result" = 3 ] || exit 71
+    echo 'PASS: Rust helper usage, Keepalive modes and timer/network/exit statuses.'
+fi
 # Real netfilter operations only in this disposable network namespace.
 # No settings, Binder, tethering service or physical interface is used.
 "$IP" link add "$IFACE" type dummy
@@ -100,16 +205,27 @@ echo 'PASS: native hotspot rules, rejected broad deletes and preserved extra UID
 until_time=$(( $(runtime_now) + 5 ))
 "$SUPERVISOR" --supervisor await-uplink "$DATA" "$until_time" '' &
 waiter=$!
+"$SUPERVISOR" --supervisor recover-core "$DATA" "$DATA" 10 '' &
+recovery=$!
 sleep 0.2
+read -r added _ < /proc/uptime
 "$IP" -4 route add default dev ap_test table 123
 wait "$waiter" || exit 53
+wait "$recovery" || exit 66
+read -r resumed _ < /proc/uptime
+[ "${resumed%%.*}" -lt "$until_time" ] || exit 80
+echo "H02 retry budget=10s route_start=$added both_waiters_done=$resumed"
+[ "$(cat "$DATA/state")" = retrying ] || exit 67
 view=$("$SUPERVISOR" --supervisor netlink "$IFACE" "$TABLE")
 [ -n "$view" ] || exit 54
-if "$SUPERVISOR" --supervisor await-uplink "$DATA" "$(runtime_now)" "$view"; then
+deadline=$(( $(runtime_now) + 2 ))
+if "$SUPERVISOR" --supervisor await-uplink "$DATA" "$deadline" "$view"; then
     exit 55
 else
     [ "$?" = 2 ] || exit 56
 fi
+[ "$(runtime_now)" -ge "$deadline" ] || exit 81
+echo "H02 unchanged snapshot held until deadline=$deadline"
 "$IP" -4 route del default dev ap_test table 123
 touch "$DATA/disable"
 if "$SUPERVISOR" --supervisor await-uplink "$DATA" boot ''; then
@@ -144,6 +260,12 @@ done
 "$IP" link del ap_test
 "$IP" link del "$IFACE"
 echo "PASS: private namespace hotspot firewall ($mode), DNAT, hook order, collision and teardown."
+[ "$("$SUPERVISOR" --supervisor routing free)" = applied ] || exit 59
+"$IP" -6 rule add pref 8801 lookup 7777
+[ "$("$SUPERVISOR" --supervisor routing free)" = busy ] || exit 60
+[ "$("$SUPERVISOR" --supervisor routing clear legacy)" = busy ] || exit 61
+"$IP" -6 rule show | grep -q '^8801:.*lookup 7777'
+"$IP" -6 rule del pref 8801 lookup 7777
 check_routes
 begin_route_session rust
 prepare_tether_dns && prepare_forwarding || exit 7
@@ -155,16 +277,49 @@ if "$SUPERVISOR" --supervisor tun-route -4 add "$IFACE" "$TABLE"; then exit 35; 
 echo 'PASS: pidfd stop, stale boot refusal, offline handoff, exclusive TUN default and table guard.'
 dual='-4 test4 - 100
 -6 test6 - 101'
+[ "$("$SUPERVISOR" --supervisor routing sync "$DATA" "$BOOT_ID" "" 46 8801)" = applied ] || exit 62
+"$IP" -6 rule add pref 8801 lookup 7777
+if "$SUPERVISOR" --supervisor routing sync "$DATA" "$BOOT_ID" "" 46 8801; then exit 63; fi
+"$IP" -6 rule show | grep -q '^8801:.*lookup 7777'
+"$IP" -6 rule del pref 8801 lookup 7777
 rust_trial_routes "$dual"
 for family in -4 -6; do
+    [ "$("$SUPERVISOR" --supervisor routing ready "$family")" = applied ] || exit 64
     "$IP" "$family" rule show | grep -q '^8801:.*iif lo lookup 20882'
     "$IP" "$family" route show table "$TABLE" | grep -q '^default dev minclash0'
 done
+# Offline is not evidence of a v4-only network. The first IPv6 DNS packet
+# must still enter the TUN before the next supervisor snapshot.
+rust_trial_routes ''
+"$IP" -6 route show table "$TABLE" | grep -q '^default dev minclash0' ||
+    { echo 'FAIL H10: offline removed IPv6 DNS capture'; exit 86; }
+"$IP" -6 route get 2001:db8:77::53 | grep -q 'dev minclash0' || exit 87
+echo 'PASS H10: retained IPv6 DNS capture across an empty snapshot.'
+(
+runtime_now() { echo 100; }
+rust_trial_routes '-4 wlan0 - 100'
+"$IP" -6 route get 2001:db8:77::53 | grep -q 'dev minclash0' ||
+    { echo 'FAIL H10: first partial Wi-Fi snapshot dropped IPv6 capture'; exit 89; }
+"$IP" -4 route show table "$TABLE" | grep -q '^default dev minclash0'
+echo 'PASS H10: first Wi-Fi snapshot can precede IPv6 policy.'
+rust_trial_routes '-4 wlan0 - 100'
+"$IP" -6 route get 2001:db8:77::53 | grep -q 'dev minclash0' ||
+    { echo 'FAIL H10: repeated partial snapshot dropped IPv6 capture'; exit 90; }
+echo 'PASS H10: repeated partial Wi-Fi snapshot retained IPv6 capture.'
+)
+# A foreign IPv6 route leaves cleanup pending without interrupting IPv4.
+"$IP" -6 route add 2001:db8:77::/64 dev "$IFACE" table "$TABLE"
+[ "$("$SUPERVISOR" --supervisor routing sync "$DATA" "$BOOT_ID" "" 4 8801)" = pending ] || exit 65
+"$IP" -4 route show table "$TABLE" | grep -q '^default dev minclash0'
+"$IP" -6 route show table "$TABLE" | grep -q '^2001:db8:77::/64'
+"$IP" -6 route del 2001:db8:77::/64 dev "$IFACE" table "$TABLE"
 # Real kernel loss and restoration, without linking any physical network.
 "$IP" -6 rule del pref 8801 iif lo lookup "$TABLE"
 rust_trial_routes '-4 test4 - 100'
 "$IP" -4 route show table "$TABLE" | grep -q '^default dev minclash0'
 if "$IP" -6 route show table "$TABLE" 2>/dev/null | grep -q '^default'; then exit 8; fi
+rust_trial_routes ''
+if "$IP" -6 route show table "$TABLE" 2>/dev/null | grep -q '^default'; then exit 88; fi
 rust_trial_routes "$dual"
 "$IP" -6 rule show | grep -q '^8801:.*iif lo lookup 20882'
 "$IP" -6 route show table "$TABLE" | grep -q '^default dev minclash0'
@@ -179,6 +334,10 @@ record_tun_rules game "$game_ids"
 game_rules add
 "$IP" link add "$IFACE" type dummy
 "$IP" link set dev "$IFACE" up
+rust_trial_routes "$dual"
+"$IP" -6 rule show | grep -q '^8802:.*iif lo lookup 20882'
+game_rules del
+game_ids=
 rust_trial_routes "$dual"
 "$IP" -6 rule show | grep -q '^8802:.*iif lo lookup 20882'
 "$IP" link del "$IFACE"
@@ -228,7 +387,7 @@ echo 'PASS: UID rules, same-priority foreign lookup retained and cleanup retry.'
 
 eval "$(sed -n '/^process_stamp()/,/^owned_priorities()/p' control.sh | sed '$d')"
 eval "$(sed -n '/^stop_core()/,/^api()/p' control.sh | sed '$d')"
-SOCKET=$DATA/test.sock
+SOCKET=$DATA/control.sock
 (
     trap '' TERM
     : > "$DATA/ignoring"
@@ -243,7 +402,7 @@ stop_core > "$DATA/stop-log"
 child=
 grep -q 'Sent SIGKILL' "$DATA/stop-log"
 [ ! -e "$DATA/core.pid" ] && [ ! -e "$DATA/controller-ready" ] || exit 37
-echo 'PASS: bounded pidfd escalation and shell cleanup of an unresponsive mock core.'
+echo 'PASS: bounded pidfd escalation and Rust cleanup of an unresponsive mock core.'
 
 if [ -x ./handoff-fixture ]; then
     "$IP" link set lo up
@@ -254,22 +413,46 @@ if [ -x ./handoff-fixture ]; then
     "$IP" addr add 192.0.2.1/24 dev rmnet0
     "$IP" -6 addr add 2001:db8:1::1/64 dev rmnet0 nodad
     "$IP" addr add 198.51.100.1/24 dev wlan0
-    "$IP" -4 route add default dev wlan0
+    "$IP" -6 addr add 2001:db8:2::1/64 dev wlan0 nodad
+    "$IP" addr add 203.0.113.1/32 dev lo
     mkfifo "$DATA/trigger"
     exec 7<>"$DATA/trigger"
-    ./handoff-fixture <&7 > "$DATA/ready" &
-    child=$!
-    trap 'if [ -n "$child" ]; then kill "$child" || :; fi; rm -f "$DATA"/*; rmdir "$DATA"' EXIT
-    count=0
-    until grep -qs ready "$DATA/ready"; do
-        count=$((count+1))
-        [ "$count" -lt 80 ] || exit 36
-        sleep 0.05
+    for family in -4 -6; do
+        "$IP" "$family" route add default dev rmnet0 metric 4096
     done
-    save_pid core "$child"
-    [ "$("$SUPERVISOR" --supervisor wifi-handoff "$child" "$DATA" "$BOOT_ID")" = checked ]
-    echo x >&7
-    wait "$child"
-    child=
-    echo 'PASS: only marked cellular IPv4 closed. IPv6, Wi-Fi and unmarked TCP survived.'
+    for mask in 4 6 46; do
+        if [ "$mask" = 46 ]; then
+            for family in -4 -6; do
+                "$IP" "$family" route del default dev rmnet0 metric 4096
+            done
+        fi
+        case "$mask" in *4*) "$IP" -4 route add default dev wlan0 ;; esac
+        case "$mask" in *6*) "$IP" -6 route add default dev wlan0 ;; esac
+        for backend in resident standalone; do
+            rm -f "$DATA/ready"
+            ./handoff-fixture "$mask" <&7 > "$DATA/ready" &
+            child=$!
+            trap 'if [ -n "$child" ]; then kill "$child" || :; fi; rm -f "$DATA"/*; rmdir "$DATA"' EXIT
+            for phase in ready late; do
+                count=0
+                until grep -qs "$phase" "$DATA/ready"; do
+                    count=$((count+1))
+                    [ "$count" -lt 80 ] || exit 36
+                    sleep 0.05
+                done
+                save_pid core "$child"
+                if [ "$backend" = resident ]; then
+                    [ "$("$SUPERVISOR" --supervisor wifi-handoff "$child" "$DATA" "$BOOT_ID")" = checked ]
+                else
+                    ./standalone --wifi-handoff "$child"
+                fi
+                printf x >&7
+            done
+            wait "$child"
+            child=
+            echo "PASS: H04 $backend Wi-Fi=$mask marked cellular only, first and late sockets."
+        done
+        case "$mask" in *4*) "$IP" -4 route del default dev wlan0 ;; esac
+        case "$mask" in *6*) "$IP" -6 route del default dev wlan0 ;; esac
+    done
 fi

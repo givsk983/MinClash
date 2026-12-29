@@ -62,6 +62,20 @@ public final class SubscriptionRequestsCheck {
                 exchange.sendResponseHeaders(429, -1);
             }
         });
+        var hits = new java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>();
+        server.createContext("/gateway/", exchange -> {
+            try (exchange) {
+                String path = exchange.getRequestURI().getPath();
+                int count = hits.computeIfAbsent(path, k -> new AtomicInteger()).incrementAndGet();
+                int status = Integer.parseInt(path.substring(path.length() - 3));
+                if (path.contains("recover") && count == 2) status = 200;
+                if (path.contains("busy")) exchange.getResponseHeaders().set("Retry-After", "60");
+                byte[] body = (status == 200 ? "rules: ['MATCH,DIRECT']\n" : "<html>gateway error</html>")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(status, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
         server.start();
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
         try (var manual = new DownloadRequest(); var auto = new DownloadRequest()) {
@@ -79,6 +93,23 @@ public final class SubscriptionRequestsCheck {
             release.countDown();
             require(other.get(2, TimeUnit.SECONDS).source().length > 0, "remaining subscriber lost body");
             require(downloads.get() == 1, "duplicate GET");
+            for (int code : new int[]{502, 503, 504}) {
+                String path = "/gateway/recover" + code;
+                require(Subscription.download(base + path).source().length > 0 && hits.get(path).get() == 2, path);
+            }
+            for (String suffix : new String[]{"504", "busy503", "403", "auto504", "usage504"}) {
+                String path = "/gateway/" + suffix;
+                try (var request = new DownloadRequest()) {
+                    if (suffix.startsWith("auto")) Subscription.download(base + path, request, SubscriptionRequests.Origin.AUTO);
+                    else if (suffix.startsWith("usage")) Subscription.usage(base + path, request);
+                    else Subscription.download(base + path, request);
+                    throw new AssertionError("error page accepted");
+                } catch (Subscription.HttpFailure failure) {
+                    require(hits.get(path).get() == (suffix.equals("504") ? 2 : 1), path);
+                    require(failure.retryable == suffix.endsWith("504"), "retry eligibility " + path);
+                    require(suffix.endsWith(String.valueOf(failure.status)), "lost HTTP status");
+                }
+            }
             for (String path : new String[]{"/limit", "/unspecified"}) {
                 for (int i = 0; i < 2; i++) {
                     try {
@@ -94,6 +125,8 @@ public final class SubscriptionRequestsCheck {
             require(SubscriptionRequests.retryDeadline("Wed, 21 Oct 2015 07:28:00 GMT", 0)
                 == Instant.parse("2015-10-21T07:28:00Z").toEpochMilli(), "HTTP date");
             require(SubscriptionRequests.retryDeadline("999999999999999999", 1) == 0, "overflow");
+            require(SubscriptionRequests.boundedDeadline("999999999", 1) == 86_400_001L, "bounded backoff");
+            require(SubscriptionRequests.boundedDeadline("60", 1) == 60_001L, "normal backoff");
             require(SubscriptionRequests.retryDeadline("invalid", 1) == 0, "malformed header");
             System.out.println("PASS: shared GET, independent cancellation, usage during download, scoped HTTP 429.");
         } finally {

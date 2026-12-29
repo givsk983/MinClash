@@ -102,7 +102,7 @@ final class DownloadRequest implements AutoCloseable {
         synchronized (this) {
             check();
             pending = result;
-            alarm = CLOCK.schedule(this::expire, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            if (alarm == null) alarm = CLOCK.schedule(this::expire, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         }
         shared.whenComplete((value, error) -> {
             if (error == null) result.complete(value);

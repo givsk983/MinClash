@@ -13,11 +13,12 @@
                 result = &mut first => return result,
                 _ = tokio::time::sleep(Duration::from_millis(550)) => {}
             }
-            let Ok(_permit) = EXTRA.try_acquire() else { return first.await };
+            let Ok(permit) = EXTRA.try_acquire() else { return first.await };
             // Skip potentially stalled pool slots, without changing the
             // configured upstream, outbound, TLS validation or DNS question.
             let fresh = async {
-                #[cfg(feature = "doh-h2")]
+                // Only a running extra attempt occupies a slot.
+                let _permit = permit;
                 let generation = self.tls_pool.generation();
                 let mut stream = self.tls_dial_handshake().await?;
                 #[cfg(feature = "doh-h2")]
@@ -27,7 +28,15 @@
                     let conn = self.doh_h2_connect(stream, generation).await?;
                     return self.doh_h2_exchange(&conn, wire, expected).await;
                 }
-                self.tls_message_exchange(&mut stream, wire, expected).await.map(|v| v.0)
+                let start = Instant::now();
+                let (response, reusable) = self.tls_message_exchange(&mut stream, wire, expected).await?;
+                if reusable && !self.tls_pool_disabled {
+                    self.tls_pool.push(PoolEntry {
+                        element: PooledTls { stream, est_rtt: start.elapsed() },
+                        generation,
+                    }).await;
+                }
+                Ok(response)
             };
             tokio::pin!(fresh);
             tokio::select! {

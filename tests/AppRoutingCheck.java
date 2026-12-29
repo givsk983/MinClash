@@ -84,6 +84,11 @@ public final class AppRoutingCheck {
 
     public static void main(String[] args) throws Exception {
         byte[] base = Profile.normalize(bytes(SOURCE));
+        byte[] invalidGroup = Profile.normalize(bytes(SOURCE.replace("name: US,", "name: 'US,extra',")));
+        try {
+            Profile.withAppRules(invalidGroup, Map.of("com.example.test", "US,extra"));
+            throw new AssertionError("rule delimiter accepted");
+        } catch (Profile.MissingRoutingTarget expected) { }
         Map<String, String> personal = Map.of("com.anthropic.claude", "US", "com.ss.android.ugc.aweme", "DIRECT");
         byte[] effective = Profile.withAppRules(base, personal);
         Map<?, ?> parsed = parse(effective);

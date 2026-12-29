@@ -1,5 +1,47 @@
 # 兼容性回归矩阵
 
+<a id="review-r52"></a>
+
+## 4.6.6 本地候选外审修复回归
+
+2026-12-29，App 105（初次构建未启用 --release，复核指纹与发布证书一致），Rust 1.3.10（62，r52），引导 API 1。详见[修复范围及保留边界](REVIEW-4.6.6.md#未发布候选的处理范围)。本地目录 `dist/local-4.6.6-review-r52` 的 SHA256SUMS.txt 记录全量摘要。APK、完整包、运行包 SHA-256 前 16 位依次为 `77cb2f9c10f68322`、`83b1091e984db008`、`fad18e1b1bd788d0`。已核对 APK 签名、内外运行包和核心一致性。初测未安装，后续本机部署见下。
+
+| 层次 | 入口和结果 |
+| --- | --- |
+| 主机 | Rust 管理器 53、保护 7、udp_burst 6、rust_root_tun_dns 2、direct_lab 15 项通过。JVM 主机检查 47 项通过。Python test_build、test_meow_patches、test_split 共 50 项通过，无跳过。 |
+| DNS | dns_recovery_check.py 使用虚拟时间，连续 8 次失败后第 9 次新拨号在 575 ms 内发起，原复现为 1500 ms。检查连接池复用及代际。private_dns_scope.py 使用替身验证两组各 7 个归属分支，private_dns_order 和 private_dns_lab 本机回环覆盖普通、指定出口、503 和严格模式。 |
+| 脚本 | Git Bash 模拟 boot-uplink、runtime-recovery、rust-handoff、route-transaction、uninstall-cleanup 均通过。未真实卸载。卸载清理变更随完整包交付。 |
+| Android 隔离 | android-supervisor-isolated.py 的 integration 12 组、namespace 加 --handoff-fixture、real-core、traffic、exits 均通过。首次 traffic 在传包阶段超时，仅将 adb push 上限从 30 秒改为 120 秒后重跑。 |
+| 唤醒与恢复 | H02 路由变更到快照 40–50 ms，10 秒重试预算内两个等待者在路由事件后约 30 ms 返回。H04 仅处理指定标记的连接。H10-04 同端点重新可达时新请求 10 ms、原在途请求 289 ms，两者均为本候选。 |
+| 正常路径 | 实际核心在独立网络命名空间完成双栈 TCP/UDP、Fake-IP、游戏 DNS、按 UID 绕过及撤销、HEAD 后普通 GET、严格 DNS 失败及恢复。完整 traffic 的 H01 首次尝试 160/160 成功，恢复中位数 13.59 ms，P95 为 24.33 ms。 |
+
+### 2026-12-29 正式签名本机升级
+
+使用 --release 和原完整包重新构建，APK 摘要前缀 14b312bcdc3dfef3，证书与仓库固定指纹和手机原包一致。覆盖安装后复核实际 APK 摘要。A13 再现无入口，Graphite 被禁用且无其他已启用别名，初始禁用原因未知。仅将 Graphite 恢复默认状态后可解析并冷启动 MainActivity，未验证桌面刷新和手工选图标。
+
+1.3.8 引导下从 h13 切到新运行组件，任务 confirmed，实际进程路径、回退指针、控制器和双栈 TUN 正常。KernelSU 完整包安装后核对待生效引导 1.3.10、卸载脚本、next-install 与当前状态摘要及已展开的运行清单。原 App files、shared_prefs 中的文件及模块配置、模式、保护策略在复核时逐项一致。手机命令行 HTTPS 返回 204。未重启，未验证新引导开机及真实切网。未发布。
+
+### H01 同机对照
+
+使用 --suite handoff 和同一套合成对端，按 A/B 两个方向、IPv4/IPv6 和 TCP/UDP 各测 20 次。基线为本地 h13 r52 运行包（摘要前缀 `9e65f3568fde2952`），与正式 r51 区分。按路由完成至首个正确回复的 recovery_us 统计，P95 取升序第 ⌈0.95 × N⌉ 项。完整 traffic 的数据单列，不并入对照。
+
+| 顺序 | 成功 | 中位数 ms | P95 ms | 最大 ms |
+| --- | --- | --- | --- | --- |
+| 1 h13 | 160/160 | 14.80 | 24.35 | 30.63 |
+| 2 候选 | 160/160 | 13.38 | 25.14 | 29.34 |
+| 3 候选 | 160/160 | 10.68 | 22.91 | 28.04 |
+| 4 h13 | 160/160 | 14.24 | 23.47 | 29.95 |
+| h13 合计 | 320/320 | 14.34 | 24.20 | 30.63 |
+| 候选合计 | 320/320 | 12.21 | 24.00 | 29.34 |
+
+四轮均一次成功，errors、timeouts、old_path、unknown_path、stale 均为 0。候选首轮 P95 比第一轮基线高 0.79 ms，合并后未见持续变慢。
+
+未覆盖真实 Wi-Fi 与蜂窝切换、运营商及外网私人 DNS、厂商换机、通知与主进程交错操作、弹窗手势和动画功耗、刷入与重启。独立命名空间结果只反映合成流量，无法推断实际射频和公网时延。启用私人 DNS 且配置私人出口保护 UID 时，无法确认归属的普通应用也可能收到 SERVFAIL，仍需真机核对。
+
+## 4.6.6 发布包审核复核
+
+2026-12-29，见[29 项核对和主机复现条件](REVIEW-4.6.6.md)。基线为 b3b3919 和本地正式包。Rust 41 项通过，Python 43 项通过、6 项跳过。等网传参、卸载错误分支和 DNS 补拨使用主机模拟，未在手机上操作，不能代替 r52 验收。
+
 ## 轻量模块隔离测试
 
 | 入口 | 已覆盖范围 | 待验证 |
@@ -27,6 +69,335 @@
 
 ## 自动化检查
 
+### H10-02 提前请求与实际出口
+
+2026-12-28，NX769J，原 r52 测试包 `7343960dca5b`，当前工作区基于 `b3b3919`。上轮 4 次 curl 35 的原始记录只有 curl 和较慢的 ip 采样，没有逐条内核日志。以下结论依据同机复现。
+
+[真机脚本](android-wifi-recovery.sh) 增加可选 [带标记路由探针](marked-route-watch.c)。每约 5 ms 新建两个 UDP 套接字，保留 Android 原标记并加上 0x1000000，分别对 IPv4、IPv6 做 connect，仅读取路由结果，不发数据报。它反映测试目的地的内核选路，不保证具体 TCP 对端可达。另用 ip monitor 记录 wlan0 默认路由，在设备上筛选两个测试域名的内核日志，不输出节点、地址或其他域名。epoch_ms 和核心 UTC 可直接对齐，boot_ms 对应 uptime，ip -ts 使用设备本地时区。事件回调、日志和采样都有误差，时间差为观察值。
+
+原包首次 5 轮仅跟踪路由事件，30 次 HTTP 200。随后 3 组有探针的测试完成 5、5、4 轮，末组第 5 轮只留下开网记录，无法判定，不计入统计。14 轮中 11 次提前请求 curl 35，全部匹配同域名的 Network is unreachable，直连 5 次、代理 6 次，错误日志比首次测到标记 IPv4 可用早约 5～182 ms。IPv6 此时已有路径。不能把默认策略规则出现、IPv6 可用或核心 running 视为 IPv4 也可用。明确无路由仍立即失败，未加固定等待，也未将代理降级为直连。
+
+**隔离对照**　`--suite exits` 中保留 IPv6 撤掉 IPv4，普通直连 IPv6 TCP/UDP 立即可用，IPv4 返回明确失败。受保护 UID 依赖 IPv4 的 P1，两族的 6 项请求均失败，未到达回显端。恢复 IPv4 后 6 项全部经代理。反向只撤 IPv6 时，直连 IPv4 可用，P1 仍能服务两个目标地址族。控制实验检验的是代理第一跳依赖，未采集用户订阅节点地址。
+
+**另案**　带探针首组第 5 轮，百度提前请求 curl 28，DNS 已完成（36.839 ms），核心 07:41:14.269 UTC 命中 DIRECT，07:41:19.271 超时。带标记路由恢复后同域名新请求成功。尚无该次解析候选及逐个拨号时序，不能据此断言是哪一族静默。下一步用受控双栈目标分别模拟单族静默和另一族稍后恢复，保留安全策略和原请求总预算。
+
+### H10-03 重复快照与 DNS 接管
+
+原包带探针第二组第 2 轮，IPv4 默认路由早于 IPv6 约 184 ms。两条测试 AAAA 查询从 wlan0 发出，约 5 秒后从 minclash0 重发。标记命中后和复测 4 次 curl 28，DNS 均未完成。前后抽样都看到 TUN IPv6 路由，当轮未捕获直接删除事件。隔离环境可稳定复现相同风险，依次输入双栈、空、两次仅 Wi-Fi IPv4，旧包第二次删除接管并退出 90。先前 H10-01 的 10 轮观察不能覆盖这一情形。
+
+[路由同步](../experiments/rust-core/module-trial.sh) 从完全离线后的首次仅 Wi-Fi IPv4 快照开始，记录一次整数 uptime 加 2 秒的清理门限，重复事件不续期。约 1～2 秒后首次巡检仍为单栈则清理。仅推迟删除已有接管，未创建新的 IPv6 出口。双栈或其他接口到达立即退出该状态。没有 sleep、额外轮询或新连接等待。原生和 shell 共用同一判断。单栈保持期内的 IPv6 无路由由核心处理。
+
+**连续快照候选**　`46a1cf7b5ad577ab97499e605d884e662a8ae80794f173d4a3f81df2c6ef43b6`。namespace、exits、traffic、integration 及 shell 回退均通过。模拟时钟验证第 1 秒保留、第 2 秒清理，未安装时不新增，双栈恢复后不沿用旧门限。两组各 5 轮实机回归，10 轮启动时都在 Dozing。共 60 次请求，50 次 HTTP 200，0 次超时。规则刚出现时 10/20 成功，另外 10 次 curl 35 全部对应内核无路由，早于 IPv4 标记探针首次成功约 10～89 ms。命中后 20/20、复测 20/20，最大 DNS 用时分别为 56.360、28.227 ms，最大首字节 1345.393、1208.336 ms。观测到测试域名 80 条 IPv6 UDP DNS 请求均从 minclash0 发出，wlan0 为 0。未观察到核心身份改变。当前探针更早发起请求，不能与 H10-01 的提前失败比例直接比较。
+
+本地 `build/h11/before.log`、`build/h11/after.log` 为脱敏逐次记录。复测使用工程文档第 5 节的 NDK clang，按 handoff-fixture 同样的参数编译 tests/marked-route-watch.c，SHA-256 为 `5ab83e8cd3fad7f8460688068b7e7bb3c23b4894d782e578e241cdf0e4cbd0b8`。在测试机临时目录放入已验证的可执行探针，通过 USB 传入环境变量 MARKED_WATCH 指向其绝对路径，再执行 `sh -s -- --wifi-cycle --trace` 并将 tests/android-wifi-recovery.sh 作为标准输入。未指定探针时保留低频采样。每轮检查早期请求的日志，脚本成功退出仍可能包含提前请求的快速失败。
+
+### H13 唤醒与候选回归
+
+2026-12-29，App 4.6.6（105）与 Rust 1.3.10 r52，未发布。本轮使用已在专用机运行的 h13，未安装新 APK、刷模块或重启。与下节 H10-05 相同的核心、运行包和回退槽。
+
+**H09-E / A01**　从无凭据锁屏唤醒，滑回最近任务中的已装 MinClash 概览。通过只读 UiAutomation 按包名过滤，仅核对状态和速率字段变化。连续两轮，每轮约 850 ms 采样五次，分别 5、4 个有效页面样本，另一次尚无节点。9/9 显示 TUN 已连接，两轮均观察到上下行速率字段刷新。应用 UID、Shell、Root 并发对同一百度 IPv4 HTTPS 地址发 HEAD，6/6 HTTP 200，首字节 198～243 ms。此处验证已装 App 恢复，未用新 APK 覆盖安装。
+
+息屏独立对照。Dozing 时应用 UID curl 7，同期 Shell、Root 200。再次单发应用 UID 请求，前后只读比对 `iptables -nvxL zte_fw_data_align_out`，对应 REJECT 计数 0→1。仅唤醒、不解锁，1 秒后该规则消失，同一 UID 请求 200。未更改防火墙或电源策略。只归因本次样本。原配置、保护、模式、令牌摘要和核心会话、TUN 接口身份均未变，最终恢复锁屏，Wi-Fi、移动数据开启，热点关闭。
+
+**H06 / P04**　主机运行 `python -m tests.private_dns_lab`，临时证书、回环代理及本地 HTTPS 应答器覆盖严格 DNS 配置的两个 IPv4 和一个 IPv6 地址标识。逐个核对代理目标、端口、TLS 和 DNS 回包。未信任证书时 3/3 失败，单独信任测试根后 3/3 收到预期 A 应答。普通、私人 A、私人 B、HTTP 503、严格 DoH 的服务端请求计数为 3、7、3、1、3。未修改系统信任。使用实际 DnsClient 和模拟代理，未走 Android 严格策略装载或物理 IPv6。沿用 h13 exits 的失败关闭证据，设备端严格加密成功仍待测。
+
+**A13**　备用机的默认 LauncherGraphite 被禁用，其余四项为清单默认禁用，系统查询 MAIN/LAUNCHER 返回空。图标设置原先回退到石墨灰并忽略再次点击。候选将展示用图标与可选入口分离。LauncherIconCheck 覆盖默认、缺失、全禁用及五种显式选择。AndroidLauncherCheck 用最终 APK 在临时目录只读核对系统状态，返回 missing=true。未修改真实桌面入口，实际点击与桌面刷新仍待安装验证。
+
+**回归范围**　Python unittest discover 49/49，JVM 48 个入口成功（含生成脚本、69 条历史任务回执及包校验）。最终 APK 在备用机临时目录通过 AndroidLauncherCheck、UpgradePreflightCheck、AndroidRoutingCheck、AndroidInventoryCheck，未运行需要独立安装的通知与优化 Instrumentation。android-supervisor-isolated.py 的 integration、namespace（含 handoff-fixture）、real-core、traffic、preflight 均退出 0，H01 双向双栈 TCP/UDP 160/160 成功。已完成的 exits 见下节，未重复计数。
+
+**外部条件**　wlan1 无全局 IPv6，蜂窝为 IMS 且没有 INTERNET 能力，未断开 Wi-Fi。缺受控双栈热点和客户端，未动实际热点。保护列表仍为空，未新增受保护 App。沿用前轮代理探测 504 的记录。H09-A、C、D 的物理双向、逐族真实代理出口和受保护 App 仍待测。
+
+**交付**　`dist/local-4.6.6-h13-r52/` 中 SHA256SUMS.txt 记录全部摘要。APK SHA-256 为 `7b9b3a49af34470c3f3bac17cf3645a6ff1b8090d71e41ad5f8c7a2bd06edec0`，外包为 `f4198e919526e0ef050bfc0a4c3b4cc7d71c0f85a813ab9e007a28de1dd92435`。v3 签名证书符合项目发布证书，内嵌模块、运行包与各自导出文件逐字节一致，核心与真机相符。
+
+### H09-D 与 H10-05
+
+2026-12-28，部分完成。NX769J、USB Root、双栈 wlan0、b3b3919 加本地未发布 1.3.10 H12，核心 SHA-256 为 `5559a898649958a63a35fd0b1f09f050ce86974bbccc080320cccc32d1411c94`。通过 control.sh、控制套接字和 curl 测试。每次控制返回后约 10～30 ms 发起首个新请求。下表为切换后样本，不含基线。百度 HEAD 与 cdnjs.cloudflare.com/cdn-cgi/trace GET 对照核心日志，仅比较出口 IP 是否相同。首字节从 curl 发起计时。
+
+| 操作 | 控制耗时 | 新请求 HTTP 200 | 出口及首字节 |
+| --- | --- | --- | --- |
+| 规则→全局→规则→直连→规则 | 380～410 ms | 8/8 | 百度依次为 A、直连、直连、直连，回显依次为 A、A、直连、A。最大 918 ms |
+| 同组 Trojan A→B→A 两轮 | 370～420 ms | 8/8 | 百度始终直连，回显 B、A、B、A。去程最大 893 ms，回程最大 525 ms |
+| 临时 PROCESS-NAME 指向 B，再撤销 | 360、320 ms | 4/4 | 应用 UID 由 A 到 B 再回 A，切换后 482、360 ms。Root 始终 A，1692、647 ms |
+
+模式和节点各 4/4 对 HEAD 的第二次均复用 TCP。节点首轮试跑对 trace 使用 HEAD 返回 404，表中采用改用 jQuery 静态资源重测的两轮。应用测试在亮屏未解锁状态用 BusyBox setuidgid 10528:3003 发起，持 action.lock 通过 PUT /configs 加载临时规则并恢复原文件，未修改持久配置。只验证 UID 匹配，未操作 App 界面。设备保护列表为空，严格 DNS 关闭，缺受保护 UID、另一实际应用和 UDP 对照，未连续监测切换窗口泄漏。
+
+**H10-05 可复现**　对同一 jQuery 资源用 curl 每 3 秒发一次 HEAD，在两次之间操作。应用 UID 与 Root 同测，空操作两轮 4/4 复用，重载相同配置两轮 4/4 重新连接，增删规则各一轮共 4/4 重新连接，均返回 200。一次长测试中 curl 退出 7，未纳入，逐轮唤醒后完成上述对照。另在 Dozing 且不改规则时应用 UID 两域名均 curl 7，Shell 和 Root 均 200，亮屏应用 UID 成功，原因未定。
+
+独立复测仅限运行配置与磁盘一致的专用测试机，重载可能中断其他流量。Git Bash 运行 `adb -s "$serial" shell sh -s -- --reload-same-profile < tests/android-reload-reuse.sh`，脚本 SHA-256 为 `e0bec2bb518d97c9f5e189aec30d34cef40f8d0a7d32dbf350b5dc51e94638bf`。仅统计首个请求在操作前完成、控制返回在第二次发起前且两个 HTTP 200 的样本。Root 第二次请求空操作 new=0 两次，首字节 246、128 ms，同配置重载 new=1 两次，400、458 ms。下一轮定位连接关闭来源，区分必须撤销的旧策略连接与未受影响的连接。
+
+原节点、规则模式和息屏已恢复，22 个选择组无差异。配置、保护文件和模式摘要一致，核心 PID 18924、启动计数 15842193、TUN ifindex 38 不变，running、wlan0，Wi-Fi 和移动数据开启，热点关闭。无生产改动或版本变化。
+
+#### H10-05 候选 h13 复测
+
+Rust 1.3.10 r52，未发布。运行组件 SHA-256 为 `9e65f3568fde29523450dfc92bad50bb588700cc90e04ba7815016adb27b99bb`，核心为 `552e10005785cc956767deed377b1bd4b34006c3542f503b355616fec47f00e3`。旧版 PUT /configs 在交换路由表时批量撤销 TCP，旧版隔离日志记录 connections_dropped=2、ConnectionReset、退出 53。新版保留代际检查，仅对无动态来源且其他字段等价的配置缩小撤销范围。强制更新、一般路由变化及无法安全分类的差异仍走原路径。
+
+- Android 隔离。沿用本轮已完成的 `android-supervisor-isolated.py --suite exits` 结果。IPv4、IPv6 各五组，保持两组、撤销三组，10/10 符合预期。应用规则变更后新流由 P2 回显，受保护 UID 保持 P1。H07 代理失败阻断、严格 DNS 和 H10-04 对照通过。
+- 真机 wlan0。按上方独立探针，重载后 Root 第二次请求 2/2 复用，首字节 199、212 ms。亮屏应用 UID 加 Root 同测，空操作 4/4 复用，同配置 4/4 复用（90～133 ms）。增删应用规则时 Root 2/2 复用，目标 UID 2/2 重连，均 HTTP 200。未指定地址族，切换后的远端出口回显未取得完整记录。
+- 续测 wlan1。仍为同一核心会话和 TUN 接口。持有 action.lock，以应用 UID 与 Root 各发一对 IPv4 百度 HEAD，间隔 3 秒，约 1.4 秒时通过控制套接字 PUT /configs 加载原配置或首条加 PROCESS-NAME,io.minclash.app,REJECT 的临时副本。空操作、同配置各 2/2 复用，同配置首字节 35、44 ms。添加及撤销时 Root 2/2 复用，目标应用分别为 200→拒绝、拒绝→200，核心命中 REJECT，撤销后首字节 233 ms。没有将预期拒绝计作成功建连。恢复原配置后选择组零差异，配置、模式、保护及待处理令牌摘要不变，confirmed、running、rule，热点关闭，恢复息屏，直连 200。previous 仍为 h12，可用模块回退。
+- 限制。wlan1 无全局 IPv6 地址及 IPv6 默认路由，强制 IPv6 查询失败。原代理访问回显站点超时或重置，五个已选节点对百度的延迟接口均返回 504。不能据此判定节点故障。保护列表为空，未新增保护策略。应用 UID 探针未覆盖实际 App 界面、受保护 App 或真实双栈逐族出口。后续在双栈 Wi-Fi 和可用代理上按相同请求对分别强制 IPv4、IPv6，核对出口回显及未选应用。
+
+### H10-04 双栈直连在途拨号
+
+复现 H10-02 另案的一种可行机制。不能反推当时外网对端的所有地址和状态。[直连实验](direct_lab.rs) 以暂停时钟令一族静默，另一族先无路由、180 ms 后恢复。两种顺序均出现同一现象，后发请求在第 220 ms 成功，旧请求耗尽 5000 ms。Android 双命名空间实验将 race.test 的 A 和 AAAA 指向隔离对端本地地址，保留 DNS，先撤 IPv4 默认路由，确认 IPv6 SYN 被丢弃，再恢复 IPv4 并对相同目标新建连接。旧核心新流 9 ms 收到回显，旧流读取超时，exits 退出 51。
+
+[内核补丁](../meow_patches.py) 仅给 TUN DIRECT 双栈并发拨号一次补拨机会。候选明确无路由、原有其他候选仍在拨号且队列已发尽时，后续 DIRECT 连接成功可唤醒同一公开 IP 和端口。补拨仍走原来的连接逻辑，保留系统判定、原请求期限及最多两条在途拨号。没有其他候选时直接返回。成功通知只在进程内传递，队列有界，丢失通知沿用原处理。权限拒绝、拒绝连接、不同目标、代理均不触发。未改变 UDP 或已完成的失败请求。
+
+**实测**　`python -m tests.direct_lab` 先失败（5000 ms，期望 260 ms），修复后 15/15 通过。IPv4、IPv6 两种顺序原请求均在第 260 ms 完成，后发请求第 220 ms 完成，单独无路由为 0 ms。另验不同端口、拒绝连接、权限错误、非 DIRECT 和重复成功信号。时间均来自模拟时钟。使用固定版本源代码运行 `python build_rust_core.py --offline`，Android 实机隔离 `--suite exits` 三轮都通过，旧连接分别耗时 280、263、294 ms，新连接分别耗时 6、7、11 ms。计时从各自发起请求开始，包含测试 DNS 和回显。未对外网原请求逐个候选地址做跟踪，受控测试不能证明外网当次也是这种组合。
+
+**构建标识**　1.3.10 build 62 revision 52 本地测试版，未发布。相对 H10-03 的运行包仅改变 bin/meow 和校验清单。已核对完整包内的 runtime.zip 与测试包逐字节相同。H10 编号表示任务，h11、h12 仅为本地测试目录。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| build/h12/runtime.zip | `e61101bc7d8fbbb3056573008821d32c30fcc8ca70fee40fcb4300be6a1a9bf9` |
+| build/h12/MinClash-Root-arm64-v1.3.10-rust-split-h12-test.zip | `83b6f3491af1744d0a6bccb5cfaa698704bad4e54c5e31ecaa9e6f1bfa7ae3db` |
+| bin/meow | `5559a898649958a63a35fd0b1f09f050ce86974bbccc080320cccc32d1411c94` |
+| helpers-tun | `b7d4faa570c22ec5238d22ee2126051fa5be37f0176829b3b16b770ae56fbe32` |
+| helpers-dns | `f5567611b10b4ed48378a8f59958c7d4b262974c83839d586ea731b5fd865561` |
+
+**最终回归**　上述运行包通过 `--suite real-core`、`--suite traffic`、`--suite namespace --handoff-fixture`、`--suite integration`（12 项）和三次 `--suite exits`。H08 两个 4 秒窗口每族 TCP 10/10、UDP 100/100，切换时 IPv4 30 次、IPv6 31 次经 B。两个窗口核心消耗 110、111 ticks。旧连接复用、受保护 UID 无直连、同名严格 DNS 失败关闭均通过。测试工具另有 2 项 DNS 单测通过。
+
+真机仍用规则模式，按 H10-03 的探针流程跑两组各 5 轮。以 `python tests/wifi_recovery_report.py build/h12/after.log` 复核原始记录。报告要求 5 轮成组、请求完整、两个名称都在 TUN 观测到、无 wlan0 同名 IPv6 DNS 请求。提前 curl 35 必须在其请求时段内找到唯一的同名无路由日志，时间早于带标记 IPv4 首次成功。出现其他错误需单独核查。
+
+| 阶段 | HTTP 200 | 超时 | curl 35 | 成功请求最大首字节 |
+| --- | ---: | ---: | ---: | ---: |
+| 默认策略规则出现 | 15/20 | 0 | 5 | 659.128 ms |
+| 标记 IPv4 路由命中 | 20/20 | 0 | 0 | 592.136 ms |
+| 延后复测 | 20/20 | 0 | 0 | 604.533 ms |
+
+第 4、8 轮两项及第 10 轮百度请求提前失败，均有明确无路由记录，早于标记 IPv4 首次成功 10.5～120.2 ms。80 条可识别的测试 IPv6 DNS 请求均走 TUN。没有确认这 10 轮外网流量中发生了多少次补拨，补拨有效性以受控实验为准。不能把不同轮次的提前失败比例变化归因于补拨。
+
+**H09-E 网络部分**　10 轮开始前均为 Dozing，各轮核心身份未变。最后一轮结束后单独在锁屏状态唤醒，约 40 ms 后发起请求，两个 HTTP 200，首字节分别 374.946、470.598 ms。唤醒前后核心身份相同，随后恢复 Dozing。未解锁，未测 App 界面刷新。手机最后为 confirmed、running、rule、wlan0，Wi-Fi 和移动数据开启、热点关闭，实际运行的核心摘要与上表一致。配置和保护摘要未变，临时探针已清理，原 r51 仍为 previous，可使用模块自带回退。H09-A 仍无可用蜂窝默认出口，H09-C 需可控单栈热点，H09-D 尚未切换手机真实策略。
+
+### H10-01 双栈 Wi-Fi 恢复首批 DNS 超时
+
+2026-12-28，NX769J，USB root，规则模式、热点关闭。基于 `b3b3919` 和本地待发布改动，沿用 1.3.10 r52。仅用模块自带更新流程切换运行组件。测试只切换 Wi-Fi，移动数据开关一直开启，断开后未见蜂窝默认出口。没有修改手机配置、保护规则、订阅或信任库。
+
+**复现**　r51 运行组件 `2dc5cd91a452`。关闭 Wi-Fi 约 1 秒，确认无默认出口，再开启。首次观察到 wlan0 策略规则时并发请求百度首页和 Cloudflare CDN，约 550 ms 后再次并发，每次限时 3 秒。首轮 4 个均成功，第 2～5 轮共 16 个 curl 28，域名解析均未完成。追加抓包 3 轮中有 2 轮失败，两轮各有 4 个测试域名的 A/AAAA 查询经 IPv6 从 wlan0 发出，约 5 秒后经 minclash0 重发获答。抓包只统计两个测试名称的 UDP 53，不能推断其他域名或协议。
+
+**第一版**　仅在完全离线时保留已有 IPv6 接管路由。Android namespace 旧包先报 86，新包通过。运行组件 `5124784a7d41` 的 3 轮抓包、5 轮原流程未见 DNS 超时，后者有 5 个首请求返回 curl 35。另测 5 轮观察到策略规则已经出现，但带 0x1000000 标记的 IPv4 路由查询还未命中 wlan0，核心有 ENETUNREACH。故把规则出现和出口可用分开计时，保留提前请求的失败记录。
+
+**补充复现**　再跑 5 轮，同时测规则出现、标记路由命中、延后复测三个时点。第 3～5 轮离线时 TUN IPv6 默认路由尚在，恢复首次采样却已消失，随后重建。30 次请求中 14 次 DNS 超时，另有 4 次提前请求 curl 35。离线后插入仅 IPv4 的 Wi-Fi 快照，第一版在 namespace 报 89。单看离线快照不足以覆盖此问题。
+
+**第二版**　[模块路由](../experiments/rust-core/module-trial.sh) 和 [原生同步](../module-src/routing.rs) 在完全离线和恢复首帧仅有 Wi-Fi IPv4 时，保留已有 IPv6 接管，不凭空新增。IPv4 和明确可用的 IPv6 当次生效。后续仍仅 IPv4 则正常清理。没有新增等待、修改系统拒绝路由或替换出口。真实路由就绪前的明确无路由仍快速失败。
+
+**复测命令**　需已授权可断网的 USB root NX769J、可恢复的双栈 Wi-Fi、无热点、无可用蜂窝默认路由。Git Bash 下从仓库根运行 `adb -s SERIAL shell sh -s -- --wifi-cycle --trace < tests/android-wifi-recovery.sh`。使用 LF 文件。省略 --trace 时只测请求与路由。探针按系统 uptime 记录时刻，tcpdump 为设备墙钟。实际执行通过 adb shell 传入相同脚本正文及参数。带标记路由使用 1.1.1.1 做 IPv4 路由查询，不发往该地址，不代表每个目标的端到端连通性。
+
+**最终真机结果**　第二版两组各 5 轮。每个时点各 2 个 HTTPS HEAD，成功要求 curl 0 且 HTTP 200。开网至标记命中、规则至标记命中均为首次采样差值，单位 ms，包含命令开销。DNS 列为可识别的两个测试域名 IPv6 UDP 53 查询数。
+
+| 轮次 | 开网至标记命中 | 规则至标记命中 | 提前成功 | 命中后成功 | 复测成功 | TUN DNS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2130 | 70 | 2 | 2 | 2 | 8 |
+| 2 | 1910 | 90 | 2 | 2 | 2 | 8 |
+| 3 | 2100 | 160 | 2 | 2 | 2 | 10 |
+| 4 | 2060 | 80 | 2 | 2 | 2 | 8 |
+| 5 | 2100 | 80 | 2 | 2 | 2 | 10 |
+| 6 | 2120 | 170 | 1 | 2 | 2 | 8 |
+| 7 | 2010 | 70 | 2 | 2 | 2 | 10 |
+| 8 | 2110 | 200 | 1 | 2 | 2 | 10 |
+| 9 | 2280 | 370 | 0 | 2 | 2 | 8 |
+| 10 | 2080 | 90 | 2 | 2 | 2 | 10 |
+
+60 次中 56 次 HTTP 200，0 次 curl 28。第 6、8 轮 CDN 和第 9 轮两个提前请求在观测到标记命中之前返回 curl 35，耗时约 40～130 ms，均完成 DNS 和本地 TCP，不能仅凭采样将每个错误归因到同一目的路由。标记命中后首试及延后复测各 20/20，最大 DNS 时间分别为 25.348、30.346 ms，最大首字节时间 455.494、465.731 ms。共观测 90 条 TUN 查询，wlan0 同口径为 0。所有轮次离线及恢复采样均保留 TUN IPv6 默认路由，核心身份未变。每轮切换前均观察到 Dozing，未唤醒手机测试 App。
+
+**构建与回退**　用 manager-test 的已校验 r52 组件复用原核心及 Resolver DEX，重新构建 live-profile、替换 rust-trial.sh、重算内部与外层清单，verify_runtime 和 verify_outer 均通过。中间版已通过标准流程回退 r51，再热更新至最终版。结束时 confirmed、running、rule，实际 meow 路径指向最终版本，previous 为原 r51，可通过模块运行组件回退功能恢复。配置与保护文件摘要前后相同，Wi-Fi、移动数据均开启，热点关闭，两项 HTTPS 复核均为 200。未发布。逐次脱敏记录在本地 `build/h10/measurements.log` 和 `build/h10b/measurements.log`。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| build/h10b/runtime.zip | `7343960dca5b1e0599580c3a2b5e27006031a2cce30821596736f436655cae77` |
+| MinClash-Root-arm64-v1.3.10-rust-split-h10b-test.zip | `7b5b133749aab1c479afd6a9ab3d267e3b51924563d84349a0a6e9ee9dc86d8e` |
+| helpers-tun | `c14bea72d8c70990339f0e37f0c9794ebb1a12c3c999bac6d526d01f49275927` |
+| helpers-dns | `e81c9384c629f72a482ef0fa2b45dcf299f5df34421eb6036c3460b0e87772a8` |
+| handoff-fixture | `a8af7716e9d161f028db53605eee0eb1b2190a4b6ce6c07cb5472eda08257189` |
+
+**最终包回归**　按工程文档第 5 节运行 `python tests/android-supervisor-isolated.py`，指定上表 runtime、摘要和设备编号。四组均退出 0。主机 `rustc --edition=2024 --test` 分别编译运行 module-src/supervisor.rs 和 tests/rust_root_tun_dns.rs，52/52、2/2 通过。Git Bash 下 `tests/rust-handoff-check.sh module/control.sh build/h02-supervisor.exe` 另验 shell 回退。
+
+- `--suite namespace --handoff-fixture` 覆盖 H10 两个失败样本、单栈清理和恢复、H04 两个入口的六种核对。
+- `--suite exits` 在 P1 建立 IPv4、IPv6 两个 TCP 长连接，切换到 P2 后验证新流，再用原套接字回显，P1 下载至少增加 18 字节，P2 同期不变。H06 使用同一工作目录和同名同 ID 的 boundary.test TXT。普通会话收到明文对端答案，严格会话和部分恢复期间均失败关闭，明文计数不增长，切回普通会话后重新收到答案。每步都覆盖双栈 UDP/TCP。此处策略改变会重启隔离核心，未测同进程私有缓存。H07 保护与普通 UID 对照通过。
+- `--suite traffic` 单栈先恢复、双向切换、UDP 静默、游戏 DNS 和 UID 旁路通过。H08 稳态及切换各 4 秒，每组每族 TCP 10/10、UDP 100/100，切换组两族各 30 次经 B。
+- `--suite integration` 12 项脚本通过，包括路由事务、热点、游戏、常驻进程、离线恢复和启动出口。
+
+**下一步**　H09-A 需有蜂窝默认出口，H09-C 需受控单栈热点。H09-D 尚未切换手机真实代理策略。若带标记路由已可用仍见 curl 35，另查目标地址族与拨号错误。当前处理只保留已有接管，未验证离线前已为单栈或连续多次仅 IPv4 快照后才恢复 IPv6 的情况。
+
+### H03 至 H09
+
+2026-12-28，NX769J。H03～H08 使用 H01 的 1.3.10 r52 manager-test 运行组件和临时目录，测试基于 `b3b3919` 加现有未发布改动。H09 使用手机原有的 **1.3.9 r51**，由实际运行槽的 runtime.prop 确认。没有安装候选、改动订阅或更改生产版本。
+
+**复现入口**　按 [工程文档第 5 节](../docs/network-handoff.zh-CN.md) 重编三个测试程序，在仓库根目录运行。设备测试要求独立网络命名空间、veth、TUN，exits 另需设备端 curl 支持 Unix 套接字。测试使用两枚有联网权限的系统应用 UID，仅给临时套接字设置归属，不启动相应应用。
+
+```powershell
+$runtime = 'build/MinClash-Root-arm64-v1.3.10-rust-runtime-manager-test.zip'
+$digest = '8f6d1ac14b01efed106177fac7b6fc2bde81cd87ae46f3e457680de70d8ad905'
+$serial = '<设备编号>'
+python -m tests.direct_lab
+python tests/dns_recovery_check.py
+python -m tests.private_dns_lab
+python tests/android-supervisor-isolated.py $runtime $digest --serial $serial --suite traffic
+python tests/android-supervisor-isolated.py $runtime $digest --serial $serial --suite namespace --handoff-fixture
+python tests/android-supervisor-isolated.py $runtime $digest --serial $serial --suite exits
+```
+
+Windows Rust 1.99.1，Android arm64 API 28。私人 DNS 实验使用本机 OpenSSL、缓存的 Cargo 依赖、CMake、`build/noasm.cmake`、`build/rust-mihomo/libclang/clang/native` 和 `build/pdns-src/target`。仅在临时测试客户端加入回环服务的测试证书。探针最终 SHA-256 如下。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| helpers-tun | `4c8b844299c96f3591b7a0c2a6ea02885fad5f573b436a84784feba277ceb338` |
+| helpers-dns | `e81c9384c629f72a482ef0fa2b45dcf299f5df34421eb6036c3460b0e87772a8` |
+| handoff-fixture | `a8af7716e9d161f028db53605eee0eb1b2190a4b6ce6c07cb5472eda08257189` |
+
+本地 `build/h03-h09-observations.log` 保存分组记录和真机第 4、5 轮采样，`build/h07-h08-combined.log` 保存后续组合复测。下表 H05、H06 的时间取自前者。
+
+#### H03 单栈先恢复
+
+[traffic-check.sh](traffic-check.sh) 在同一真实 TUN 会话中切换两个虚拟出口。第一轮 IPv4 先切至 B，IPv6 先留 A、再删除其默认路由、最后恢复到 B。返回双栈 A 后对调地址族。每一步用 [tun_probe.rs](../experiments/rust-core/examples/tun_probe.rs) 并发新建四条流，以请求标识和回显对端看到的来源判断实际出口。以下是最终一次复测的毫秒数，从探针启动四项任务前计时，包含线程调度。每格仅一条新流。
+
+| IPv4 / IPv6 路由 | IPv4 TCP | IPv4 UDP | IPv6 TCP | IPv6 UDP |
+| --- | ---: | ---: | ---: | ---: |
+| B / A | B 12.320 | B 14.546 | A 13.032 | A 18.344 |
+| B / 无 | B 23.872 | B 12.331 | 重置 16.504 | 拒绝 12.129 |
+| B / B | B 26.615 | B 17.660 | B 16.139 | B 16.578 |
+| A / B | A 19.585 | A 14.437 | B 13.021 | B 23.299 |
+| 无 / B | 重置 11.238 | 拒绝 6.153 | B 13.327 | B 6.751 |
+| B / B | B 22.175 | B 13.456 | B 21.120 | B 13.996 |
+
+两次撤路均在 300 ms 单次读取超时前返回明确错误，健康族首试成功。另让对端接收四个 UDP 请求但不回包，发送方均只读超时，未收到合成错误。每步核实 Netlink 快照仍非空，使用生产发布函数在测试目录检查 `direct-network`，分族或缺一路时清空，双栈同出口后恢复。此项核对发布结果，不声称测试内核读取了生产目录中的标识。
+
+桌面探针 4 项、DNS 报文 2 项、direct_lab 13 项均通过。Tokio 模拟中 IPv6 单前缀静默可持续 5000 ms，明确无路由或拒绝耗时 0 ms。第 10 ms 换网，新拨号第 40 ms 完成，旧网络成功和旧静默结果均未覆盖新状态。H01 的 20 轮双向共 160 条新流复测均首试通过。
+
+#### H04 旧蜂窝连接
+
+[handoff-fixture.c](handoff-fixture.c) 用虚拟 wlan0 和 rmnet0 绑定源地址，TCP 对端为本机回环。保留蜂窝备用路由时分别只让 Wi-Fi 的 IPv4、IPv6 优先，撤除蜂窝默认路由后再让 Wi-Fi 双栈可用。常驻入口和独立入口共 6 组都通过。第一次检查前及两次检查之间新建的目标连接均能先写入，检查后只在 Wi-Fi 已接管的地址族返回 EPIPE。另一个进程的同标记连接、无标记连接、Wi-Fi 源及其他来源仍能写入。复查由测试显式调用，未测实际两轮巡检的时间间隔。
+
+这说明当前逻辑会主动结束仍可写的目标蜂窝连接。现有策略保持不变。H01 和 H03 提供新流出口对照，未测物理蜂窝旧流继续消耗的数据量或应用重连间隔。
+
+#### H05 代理和应用分流
+
+exits 在隔离对端启动两套真实 SOCKS5 服务。初始 P1，单独将 IPv4 默认出口改到 B 后仍经 P1。切回 A 后选择 P2。每次核对控制接口读回、带标识的回显和两台代理的下载计数，只有目标代理计数增长。普通 UID 起初直连，单独把它的应用分流组改为 P1，受保护 UID 仍走 P2。切至直连模式后普通 UID 恢复直连，受保护 UID 仍经 P2。
+
+| 操作 | 控制返回 | 读回确认 | 首个有效回显 | 代理计数核对完毕 |
+| --- | ---: | ---: | ---: | ---: |
+| 选 P1 | 20 | 50 | 120 | 240 |
+| P1 → P2 | 20 | 50 | 140 | 270 |
+| 普通 UID 单独选 P1 | 30 | 50 | 140 | 300 |
+| 不可用节点 → P1 | 30 | 50 | 120 | 240 |
+
+单位 ms，以发起 PUT 前的 uptime 为零点，包含读状态、计数查询和启动探针，时间分辨率 10 ms。每行一轮，首回为新建 IPv4 无连接 UDP 的有效回显。另测双栈 TCP 和已连接 UDP。未测真实订阅节点、代理长连接复用或物理蜂窝出口。
+
+#### H06 普通、严格和私人 DNS
+
+切换前后使用不同 TXT 名称。对照依次为 IPv4 UDP、IPv4 TCP、IPv6 UDP、IPv6 TCP。换网前四次有效应答耗时 2.926、206.539、4.178、208.227 ms，换网后为 1.918、42.223、2.210、200.777 ms。四项完成后到下一次代理业务首回分别约 130、170 ms，包含控制动作。每组内部复用同一个查询名，不能推断每次都访问外部上游。
+
+严格 DNS 使用独立会话和只接收 TLS 起始报文的测试端。确认有 TLS 连接，握手失败、代理不可用时四种组合都返回拒绝或失败，普通 DNS 服务收包数未增长。此项只验失败保护。Tokio 暂停时钟的 7 个池化请求用例通过，包括原池延迟 4800 ms、补拨 100 ms 时约 650 ms 返回，以及 300 ms 总预算先到期。
+
+私人 DNS 回环实验中，两条出口查询同名、同类型、同事务 ID。上游 A 暂缓回复，客户端先验证 B，再释放 A，最后重新查询 B，答案依次为 B、A、B。普通、私人 A、私人 B、HTTP 503 服务分别收 3、7、3、1 次请求。实际调用 private_wire，但使用回环代理替身，未覆盖 Android 运行中的策略缓存或严格 TLS 成功路径。
+
+#### H07 保护和故障恢复
+
+对端按编号记录实际来源。普通 UID 的 18 个对照请求均从 A 到达。受保护 UID 在切换窗口发出 48 个不同编号的请求，全部收到代理回显，未在 A/B 直连入口出现。测试对端单独拒绝 P2 端口的 TCP/UDP，随后恢复该端口，再选无人监听的节点。两种故障下受保护 UID 共 12 个请求均失败，禁止直连计数 0，普通 UID 仍有回包。恢复 P2 和重新选 P1 均可收发。游戏 UID 绕行、其他 UID 拒绝及撤销后恢复拒绝另由 traffic 覆盖。
+
+第二会话同时打开严格 DNS 和 UID 保护。初测发现测试代理组沿用上一会话保存的 P1，显式将普通对照组还原 DIRECT 并核对后重跑。删除两族默认路由，确认 Netlink 快照为空。恢复路由后再切到不可用节点并切回 P2。两段故障共 12 个受保护请求失败，恢复后的 6 个编号请求收到代理回显，普通组在有网时 18 个直连对照成功。16 项严格 DNS 故障查询按预期拒绝或失败。两个会话的受保护编号均未在直连路径出现，普通 DNS 计数在严格阶段未增长。完全无路由时双方都不能联网，该窗口本身不能证明保护策略有效。
+
+#### H08 快速往返和开销
+
+同一隔离核心分别测 4 秒空闲、稳定 A 和 4 轮 A → B → A。两组有流量窗口每族使用一条 TCP 和一个已连接 UDP 套接字，每 40 ms 发一个 UDP 编号，每十次同步交换一次 TCP。两个窗口各自均收到双栈 TCP 20/20、UDP 200/200。快速往返期间 IPv4 有 30 个、IPv6 有 31 个 UDP 回包经 B，旧 TCP 均留在 A。最终两族新流和快照都回到 A。没有重建核心或 TUN。
+
+最终运行的核心用户态加内核态 CPU 计数分别为 1、93、96 tick，切换比稳定多 3 tick。前一次为 1、113、120 tick。未计驱动、路由命令、测试对端和主管，样本量不足以判断功耗差异。namespace 另测 6 次路由变化各读取一次新快照，离线静置约 3 秒后仅一次定时复查。通过 ps 对照主管 Shell 的直接子进程，排除采样命令后前后集合一致。没有对整个进程树做持续唤醒计数。
+
+#### H09 真机离线恢复
+
+USB ADB，规则模式，热点关闭。手机原运行组件标识前缀 `2dc5cd91a452`，运行中核心 SHA-256 前缀 `4a050793675a`。原 Wi-Fi 和移动数据均开启，切换仅操作 Wi-Fi，设备端退出陷阱负责恢复。每轮前后核对核心身份、状态与网络开关。手机有 SIM，但关闭 Wi-Fi 后未确认可用蜂窝默认出口，因此 **H09-A 未验收**。不得把离线恢复计为蜂窝切换成功。
+
+在手机上并发使用项目自带百度首页和 Cloudflare CDN 测速地址的 HTTPS HEAD 请求，不跟随重定向。用 uptime 记录打开 Wi-Fi 和首次观察到 wlan0 默认策略规则的时刻。以下为五轮 H09-B 探索记录，首回取 curl 的 time_starttransfer，单位秒。前两轮每个请求上限 3 秒，后三轮 1.5 秒。不同条件不合算百分位。
+
+| 轮次 | 启用 Wi-Fi 至观察到默认规则 | 百度首回 | Cloudflare 首回 | 结果 |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 2.07 | 0.218 | 0.399 | 均 200 |
+| 2 | 1.88 | NA | NA | 两请求约 3 秒结束，HTTP 000，无完成解析时间。约 10 秒后复查均 200。未记录这轮退出码，无法确认根因。 |
+| 3 | 2.05 | 0.206 | 0.394 | 连续 5 对均 200 |
+| 4 | 2.10 | 0.197 | 0.332 | 离线请求退出码 6，恢复后连续 5 对均 200 |
+| 5 | 2.10 | 0.309 | 0.502 | 离线请求退出码 6，恢复后连续 5 对均 200 |
+
+后三轮发起首对请求时状态文件仍显示 waiting_network，下一轮采样显示 running。五轮核心身份均保持，未手动重启服务。最终 wlan0、Wi-Fi 和移动数据开关及 running 状态恢复。真实出口未由远端对照确认。H09-C、D、E 待补。H10 暂无可稳定复现的生产故障，下一步在相同运行组件上保留失败退出码，同时采集系统网络验证、DNS 查询和控制请求时间线，定位第 2 轮偶发失败。
+
+### H02
+
+**2026-12-28 · 事件唤醒与离线恢复通过。** 主线 `b3b3919` 加原工作区未发布改动，运行组件沿用 H01 的 1.3.10 r52 manager-test。只改 [网络命名空间测试](route-namespace-check.sh)、[回退测试](runtime-recovery-check.sh) 和记录。已核对运行组件 SHA-256，见下方命令。
+
+**真实内核事件**　NX769J 系统 sh，临时网络命名空间内使用两个 dummy 接口。真实 Rust 常驻进程与模拟核心保持同一会话。在上一份快照读完、发送 `observe ok` 前修改 IPv4 默认路由，要求 1 秒内收到 wake，随后必须拿到符合预期的原生快照。任何一次退回 ip 文本读取均不算通过。
+
+| 场景 | 观测结果 |
+| --- | --- |
+| 空 → A → 空 → A → B → A → 空 | 两轮顺序均正确。最终一轮以第一次操作开始为零点，T0 依次为 0、40、80、120、160、200 ms，Ts 依次为 40、80、120、160、200、240 ms。每次变更都在下一次快照可见。 |
+| 退避期间出现新出口 | 同时运行 5 秒截止的 await-uplink 和退避 10 秒的 recover-core，约 0.2 秒后加默认路由。从开始加路由到两个进程成功返回约 20 ms，均早于原截止时间。 |
+| 同一出口未变 | 用当前非空快照等待到 uptime 整秒值加 2 的截止点，返回码 2，未提前返回。 |
+
+T0 在发起路由命令前读取，Ts 用 Shell 收完常驻进程下一份快照的时刻近似。时钟来自同机 `/proc/uptime`，刻度 10 ms，含命令执行、调度和进程通信。这里只验证事件唤醒，未测业务首回。模拟核心持续存活，事件测试没有启动实际 TUN。
+
+**受控故障与生命周期**　以下模拟分别在 Windows Git Bash 和 Android 系统 sh 通过。
+
+- 强制原生等待不可用、监听助手退出 1，沿用生产 `wait_retry_uplink` 和 `supervisor_sleep`，用虚拟时钟替代实际睡眠。A → B 在第 1 秒返回，A → 空 → A 在第 2 秒返回。A 不变只在第 0、1、2、3 秒各读取一次，按预算结束，未忙循环或留下等待 PID。未在手机上改变 Netlink 权限。
+- 主管脚本模拟健康运行时切网、离线和恢复，状态回到 running，期间无重建。瞬时路由故障复核成功仍保留会话。相同策略下连续两次修复失败才进入相应用例的清理重建。
+- 启动阶段和运行中退出分开校验。模拟 rust-auto 启动 45 秒未就绪走兼容回退。已就绪后核心退出走清理再重试，连续崩溃的等待上限 60 秒。Android 集成另用临时核心验证退出、常驻进程失联、重新接管和清理，无重叠启动。
+
+**复现**　Rust 1.99.1，Windows 本地 52/52 单测、Git Bash 回退脚本、Android namespace 和 integration 全部 12 组集成脚本通过。以下以工具链已在 PATH 为例。
+
+```powershell
+rustc --edition=2024 --test module-src/supervisor.rs -o build/h02-supervisor-tests.exe
+& .\build\h02-supervisor-tests.exe
+rustc --edition=2024 module-src/supervisor.rs -o build/h02-supervisor.exe
+bash tests/runtime-recovery-check.sh module/control.sh build/h02-supervisor.exe
+$runtime = 'build/MinClash-Root-arm64-v1.3.10-rust-runtime-manager-test.zip'
+$digest = '8f6d1ac14b01efed106177fac7b6fc2bde81cd87ae46f3e457680de70d8ad905'
+$serial = '<设备编号>'
+python tests/android-supervisor-isolated.py $runtime $digest --serial $serial --suite namespace
+python tests/android-supervisor-isolated.py $runtime $digest --serial $serial --suite integration
+```
+
+**范围与下一步**　未安装模块、改变主网络、修改生产行为或版本，无需设备回退。未验证物理 Wi-Fi／蜂窝、真实受限权限固件或整机业务恢复。尚未进入 H03，建议下一轮先测两族默认路由分离时各自的新流出口。
+
+### H01
+
+**2026-12-28 · 双向切换计时与判定通过。** 见 [工程任务卡](../docs/network-handoff.zh-CN.md)。主线 `b3b3919` 加原工作区待发布改动。仅更新 [tun_probe.rs](../experiments/rust-core/examples/tun_probe.rs) 和 [traffic-check.sh](traffic-check.sh) 的测试逻辑及相关文档。使用现有 1.3.10 r52 manager-test 运行组件，未改生产代码和版本。
+
+**计时方法**　每个方向在创建两个路由线程前记录同一个单调时钟起点 T0。A → B 添加优先路由，B → A 删除该路由。每族的 Tr 取对应 `ip route` 命令成功返回时刻，立即并行发起 TCP 和 UDP。每次尝试用新套接字和独立请求标识，记录尝试开始、调用业务写入前的时间和结果时间。TCP 首发在建连后。Tf 要求标识及对端看到的出口均匹配。汇总保留旧出口、未知出口、旧回复、超时和其他错误次数。缺失的时间写 NA。微秒字段分别截断，作差时可能相差 1 µs。
+
+**实测**　NX769J 系统 sh，两个独立网络命名空间，虚拟双栈 veth、真实 TUN 和受控 DIRECT 回显对端。先跑一次往返确认断言，再在同一 TUN 会话内跑 20 轮，表中只计后者。单位为毫秒，Tr 和首发均相对 T0。最后两列按中位数 / P95 / 最大值排列，P95 取每组升序第 19 个。恢复时间逐次计算后汇总。
+
+| 方向 | 新流 | 成功 | Tr 中位 | 首发中位 | Tf − T0 | Tf − Tr |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A → B | IPv4 TCP | 20/20 | 18.774 | 20.618 | 32.971 / 46.908 / 47.279 | 16.797 / 26.629 / 27.367 |
+| A → B | IPv4 UDP | 20/20 | 18.774 | 19.780 | 29.794 / 44.013 / 44.723 | 10.967 / 23.946 / 24.436 |
+| A → B | IPv6 TCP | 20/20 | 19.914 | 20.985 | 32.362 / 41.691 / 47.575 | 12.617 / 23.942 / 26.468 |
+| A → B | IPv6 UDP | 20/20 | 19.914 | 20.696 | 26.894 / 48.281 / 48.946 | 9.386 / 27.459 / 27.839 |
+| B → A | IPv4 TCP | 20/20 | 18.115 | 19.947 | 30.210 / 39.618 / 43.728 | 13.514 / 19.660 / 23.697 |
+| B → A | IPv4 UDP | 20/20 | 18.115 | 19.258 | 25.662 / 38.044 / 39.015 | 10.061 / 17.618 / 19.056 |
+| B → A | IPv6 TCP | 20/20 | 18.209 | 19.957 | 28.818 / 35.103 / 35.711 | 10.242 / 15.361 / 17.506 |
+| B → A | IPv6 UDP | 20/20 | 18.209 | 19.444 | 27.248 / 35.439 / 39.271 | 10.779 / 16.062 / 19.314 |
+
+- 核对 20 轮 × 两方向 × 两族 × 两协议，160 组各有唯一汇总行，首试全部通过。旧出口、未知出口、旧回复、超时及其他错误均为 0。40 次单向切换中有 9 次一族已首发，另一族路由命令尚未返回。
+- 每轮 A → B 后沿用原套接字。40 条既有 TCP 均在 A 收发，40 个既有 UDP 均从 B 收到回复。回程测新流，未对旧连接做第二次断言。切换段未重建 TUN。脚本后续另行启动的游戏分流用例不计入切换段。
+- 稳定 A 的 TUN 对照在循环前和循环后各测一次。按 IPv4 TCP、IPv4 UDP、IPv6 TCP、IPv6 UDP 排列，首回分别为 6.163、5.233、6.187、4.210 ms 和 22.178、11.305、16.920、11.724 ms。对照自身存在波动。原有按应用拒绝、双栈 DNS、游戏分流及撤销断言也通过。
+- 本机脱敏原始记录位于 `build/h01-r52-20.log`，包含轮次、尝试、汇总和旧连接记录。每轮用 `H01-run` 分隔，按 `direction family protocol` 分组，汇总只读取以 `H01 ` 开头的行。
+
+**复现**　Windows Rust 1.99.1，工具链位于 `build/rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/bin`。使用 `build/network-switch/android-ndk-r27` 和 [工程文档第 5 节](../docs/network-handoff.zh-CN.md) 的编译参数。两个 arm64/API 28 探针先输出为 `build/helpers-tun-h01`、`build/helpers-dns-h01`，校验后复制到驱动读取的无后缀路径，旧文件已留副本。下列命令以工具链在 PATH 中为例，序列号已脱敏。
+
+```powershell
+rustc --edition=2024 --test experiments/rust-core/examples/tun_probe.rs -o build/h01-tests.exe
+& .\build\h01-tests.exe
+bash -n tests/traffic-check.sh
+python tests/android-supervisor-isolated.py build/MinClash-Root-arm64-v1.3.10-rust-runtime-manager-test.zip 8f6d1ac14b01efed106177fac7b6fc2bde81cd87ae46f3e457680de70d8ad905 --serial '<设备编号>' --suite traffic
+```
+
+本地判定 4/4 通过，覆盖旧回复、双向先错后对、连续超时和未知来源。Git Bash 语法检查及 Android 两探针编译通过。上述命令中将 `<设备编号>` 替换为实际值。运行组件 SHA-256 见命令，两个探针 SHA-256 如下。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| helpers-tun | `c2bbb1782fb55f5843399d380126877f143ee01e5079bf2644b61681c45663b1` |
+| helpers-dns | `1f23ae170c4f14d59e153f45e8480642d7371844fb892ddf71387e30afefc5e1` |
+
+**边界与下一步**　计时包含路由命令、线程调度和回显开销，未测物理 Wi-Fi／蜂窝、主管观察时间、真实应用连续断流、代理、切换中 DNS 或保护策略。未安装模块、切换手机主网络或发布，无需设备回退。后续 A → 空 → A 和新出口打断重试的结果见 [H02](#h02)。
+
+### 主管与脚本检查
+
 从修订 51 起，以下四组测试需要把 Rust 辅助程序路径作为第二个参数传入。Android 上可以直接使用同版运行组件的 `bin/live-profile`。桌面端在仓库根目录执行以下命令，Windows 下为可执行文件加上 `.exe` 后缀。
 
 ```sh
@@ -48,6 +419,166 @@ NX769J 使用系统 sh 实测。单次采集对照使用相同的 Rust 出口选
 ### 运行状态和路由恢复（修订 51）
 
 将同版的 `live-profile`、`control.sh`、`runtime.sh`、`experiments/rust-core/module-trial.sh` 和 `tests/runtime-status-check.sh` 平铺到独立临时目录，进入该目录执行 `sh runtime-status-check.sh`。该测试使用当前测试进程的身份和模拟 ip 输出，对照 Rust 与缺少辅助程序时的 Shell 状态结果、修复顺序和已占用优先级。游戏分流在仓库根目录用 `sh tests/game-compat-check.sh module/control.sh build/supervisor` 验证，将第二个参数换为不存在的文件复测回退。
+
+### manager-resume 总清单解压前的安装中断
+
+最新调试 APK 为 `build/manager-resume-r52-debug/MinClash-4.6.6.apk`，SHA-256 为 `5002d8ed86759963816d0975320cd2cc2447356831ae2854be70c4ea107f5742`。App 105、完整模块和 runtime 的版本不变，ZIP 仍为 manager-test。详见同目录 SHA256SUMS.txt。
+
+旧候选在 1.3.9 解压第 5 项 bootstrap/b.sha256 后中断时，无法通过安装预检。新候选以 1.3.7 至 1.3.9 正式包的前 5 项和前 6 项清单摘要核验总清单缺失时的完整文件。系统 sh 和 BusyBox 在三版的前 6 个文件边界均通过，混用新版 deploy.sh、隐藏文件和修改清单均拒绝。文件本身写入一半或不能验证的残留仍会拦截，不主动删除。44 项 JVM 检查与脚本导出、两组备用机私有命名空间安装测试通过，配置和回滚保留。未调用真实管理器安装命令。
+
+### manager-retry 中断重试复核
+
+本轮 App 候选为 `build/manager-retry-r52-debug/MinClash-4.6.6.apk`，调试签名，SHA-256 为 `8484b33049e75afadb0b22be8d4aa03fb8e7aee6601cee6ddf51c2979d9e4dc0`。完整模块和运行组件沿用下节的 manager-test。已核对 APK 内嵌 ZIP、版本说明、签名与两层摘要，清单位于 `build/manager-retry-r52-debug/SHA256SUMS.txt`。
+
+- 在备用机私有挂载和网络命名空间模拟旧 1.3.9 解压到最后一项前中断。旧候选的 CHECK_STAGE 在调用管理器之前拦截。新 App 将 4.6.4 至 4.6.6 正式包清单的 SHA-256 固定到预检脚本，核对残留的全部文件属于同一个受支持版本。App 不删除暂存文件。缺少可信旧清单且无法按当前包验证时仍拒绝重试。
+- 最终候选编译类通过 44 项 JVM 检查及脚本导出。使用 `build/manager-retry-tests/CHECK_STAGE.sh` 执行下节两组 Android 隔离测试。r49、r50、r51 的解压中断重试、配置保留与取消回退通过。已完成安装、额外隐藏文件、停用和移除标记、修改清单或描述均未被放行。安装结果复核也会拒绝指向不存在文件的停用或移除链接。
+- 真实管理器权限环境、原设备日志与界面仍待确认。调试包不能覆盖不同签名的正式版。
+
+### manager-test 安装兼容验收
+
+App 4.6.6（105，调试签名），完整模块 1.3.10（62，修订 52，引导 API 1）。本轮修正在完整安装包和 App 内，runtime 与 helpers-b 逐字节相同。旧候选保留。App 内嵌模块、独立外包、运行组件、版本说明及摘要已核对。校验清单位于 `build/manager-r52-debug/SHA256SUMS.txt`。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| build/manager-r52-debug/MinClash-4.6.6.apk | `2b334c2faf6953e1b14b6909b2cbda15dc21e8916daaf458b375e64c912befcd` |
+| build/MinClash-Root-arm64-v1.3.10-rust-split-manager-test.zip | `6eeb114c23b623332e6baead2054cb4594857533ef5433060388a4a9fbfefaea` |
+| build/MinClash-Root-arm64-v1.3.10-rust-runtime-manager-test.zip | `8f6d1ac14b01efed106177fac7b6fc2bde81cd87ae46f3e457680de70d8ad905` |
+
+**复现与修复**
+
+- 反馈截图仅到 split-production 文件行，没有退出码。无法据此确认用户的管理器或实际失败阶段。使用旧候选与 4.6.6 正式包重现 A03，旧模块被移除且只剩正式版描述、update 和 skip_mount 时，原安装器不识别 1.3.7 至 1.3.9。已从 4.6.4 至 4.6.6 正式 APK 与独立 ZIP 比对提取精确摘要，不按版本号放宽验证。引导缺失时仍验证安装记录、运行文件、保护策略与回滚目标。
+- 在备用机模拟管理器解压后静默返回 23，修复前日志只到 split-production。现在 App 保留末尾 8 KiB 供 Root 命令读取，并将退出码放在末尾，界面仍沿用错误文本长度限制。管理器已完成迁移但返回失败时仍显示失败和已核实的记录，不自动重试。仅在暂存目录消失或确实为空时才允许检查正式目录里的新记录。
+
+**测试与边界**
+
+- 在 NX769J 上执行 `python tests/android-reinstall-check.py <APK> <APK的SHA256> build/manager-acceptance/CHECK_STAGE.sh --serial <设备>`，另加 `--diagnostics` 运行诊断矩阵。CHECK_STAGE.sh 来自候选编译类 SplitClientScripts。测试只在私有挂载和网络命名空间运行，验证挂载身份后使用临时 /data/adb。加载 APK 内 root-env.sh、manager_install.sh 和模块 ZIP，管理器命令固定为测试替身。
+- 系统 sh 的 r51、BusyBox 的 r49 和 r50 均通过。覆盖 Magisk 和 KernelSU 两种命令参数、无旧目录与旧描述占位、无效配置 V01 拒绝、有效配置暂存、重复安装拦截、接管及取消后恢复旧组件。逐字节检查配置与保护策略。管理器身份探测另测 Magisk、KernelSU、SukiSU、APatch、冲突和无效 BusyBox。静默退出 23、长日志退出 17、成功但没有记录、提前移动后空目录、隐藏残留、过期记录和有效记录后退出 19 均通过。
+- 本地 37 项 test_split.py 通过。split-install-check.py 全部通过，覆盖 1.3.3 至 1.3.9 正式包的引导缺失场景、Nova 无正式目录、旧测试包升级、旧版迁移和保留活动目录的安装。split-session-check.sh 模拟首次受保护启动、启动失败回滚、离线恢复与失去监督进程。ModuleStatusCheck、ModuleReleaseNotesCheck、ModuleUpdatePlanCheck、UpgradePreflightCheck 通过。
+- 未调用真实管理器安装命令，未刷写、重启、修改现有配置或发布。未在反馈设备、真实 Magisk 或 SukiSU 安装器上验证。若仍失败，需要完整日志末尾、管理器版本和退出码。
+
+### helpers-b 阶段升级预检验收
+
+该阶段本地候选为 `build/helpers-b-preflight-debug/MinClash-4.6.6.apk`（App 105，调试证书），取代下节的 compat-debug 作为本轮验收包。旧文件保留。模块及运行组件均为 1.3.10、构建 62、功能修订 52、bootstrap API 1，没有因 App 预检修正变更模块修订。
+
+| 验收对象 | 结果 |
+| --- | --- |
+| 升级预检 | 原 compat-debug 会拒绝合法 `stack: null`。最终版通过 UpgradePreflightCheck。Android 端 `--suite preflight` 直接以包内 meow 校验合成配置，允许省略 stack、mips、未加引号的空 stack 和 UID。拒绝带引号的 UID 字符串 "null"、空列表、空包名选择项和非默认栈。错误提示不暴露包名。 |
+| 保存与迁移 | JVM 回归覆盖 v1、v2、v3 分流状态迁移与再次保存，使用同一 mips、MTU 1360 重新渲染后字节相同。Android 端在临时目录验证真实 AtomicFile、订阅与本地配置隔离、切换和快照恢复。 |
+| JVM 与 Shell | 最终候选编译类运行 44/44，包括 42 个回归入口、SplitClientScripts 脚本导出和新增 UpgradePreflightCheck。RuntimeTaskCheck 读取 69 条留存回执。ProfileDiagnosticsCheck 额外通过 Git sh 验证 stdin、状态和旧日志隔离。上阶段 3 个专项 TunSettingsCheck、TunBypassCheck、RustCompatibilityCheck 已通过，本轮未重跑。 |
+| Android | NX769J 临时目录用 app_process 直接加载最终 APK 和测试 DEX。UpgradePreflightCheck、AndroidRoutingCheck、AndroidInventoryCheck 通过。未安装 APK，未替换已装模块。没有已配置的 AVD，未运行需要安装的 AndroidOptimizationCheck、AndroidNotificationChannelsCheck 或真实升级界面。 |
+| 包一致性 | 调试 APK 签名验证通过。核对内置版本说明和 App 展示的运行组件版本、修订号及摘要前缀，逐字节核对 APK 内嵌外包和独立运行组件。以原始中间包和同一 session.dex 重新执行生产拆包构建，两个 ZIP 均完全一致。control.sh 仅在拆包时按既有逻辑加入管理器路径。 |
+| 既有覆盖 | 下节的 helpers-b 真机数据面、隔离控制及负载测试沿用同一模块。未实测物理切网、实体热点、长时间耗电和峰值吞吐。 |
+
+最终 SHA-256 清单保存在 `build/helpers-b-preflight-debug/SHA256SUMS.txt`，相对仓库根目录校验。
+
+```text
+126b9e4f5e688365ada21bd2c0eb5b009246395c3d5021d790509cdb9c25e3c9  build/helpers-b-preflight-debug/MinClash-4.6.6.apk
+ad1a06db0b001746e7294e6159facd96e3c94896b98280a047511d43919343f1  build/MinClash-Root-arm64-v1.3.10-rust-split-helpers-b-test.zip
+8f6d1ac14b01efed106177fac7b6fc2bde81cd87ae46f3e457680de70d8ad905  build/MinClash-Root-arm64-v1.3.10-rust-runtime-helpers-b-test.zip
+```
+
+### 1.3.10 r52 helpers-b-test 双栈流量与升级兼容
+
+NX769J，使用下面同一份 helpers-b 运行组件。通过 `tests/android-supervisor-isolated.py <runtime.zip> <sha256> --serial <设备> --suite traffic` 启动，要求两个可隔离的网络命名空间、veth 和 TUN 权限。将 `experiments/rust-core/examples/tun_probe.rs` 与 `tests/rust_root_tun_dns.rs` 用 rustc 2024 edition、-O、aarch64-linux-android/API 28 编译成 `build/helpers-tun` 和 `build/helpers-dns`。仅创建临时配置和虚拟对端。套接字 UID 选自两个不同的具备联网权限的系统应用，先验证两者都能到达虚拟对端。应用本身没有启动，未加载订阅。
+
+- 走包内 rust-trial.sh 校验。允许省略 stack 和 mips，拒绝 mixed、system、gvisor、数组形式的 stack、include-uid、exclude-uid、include-package、exclude-package（含空列表、标量）。不把这些设置自动改成默认值。旧 App 的升级预检曾放行 include-uid，新增 TunBypassCheck 在修复前复现。修复后 TunBypassCheck、TunSettingsCheck、RustCompatibilityCheck 均通过。
+- 使用 MTU 1360、mips、包内 meow 和模块路由逻辑，PROCESS-NAME 只拒绝匹配的套接字，另一 UID 仍可收发。使用 MATCH,REJECT 和游戏规则时只允许指定 UID 绕行，撤销后恢复拒绝。均测 IPv4/IPv6 TCP、已连接和未连接 UDP。
+- 普通模式下，IPv4/IPv6 经 UDP、TCP 查询 A 均返回指定假 IP 地址池。启用游戏兼容后，四种组合均收到本地 DNS 对端的真实 A 和 AAAA 测试地址。另有 2 项 DNS 报文单测通过。
+- 虚拟双栈出口 A → B → A，B 成为优先默认路由后四种新流首轮均到达 B，计时从内核确认改路由后开始，首个应答 3.880 至 10.206 ms。既有双栈 TCP 保留在 A，原 UDP 套接字在 B 收到应答。撤销 B 后新流回到 A。未涉及物理 Wi-Fi、蜂窝或热点客户端。
+- 本地调试包 `build/helpers-b-compat-debug/MinClash-4.6.6.apk` SHA-256 为 `eda1dce984a64c70a5a34979d6a42536023245bdb521fdad1179b12f9b3124c1`。调试签名验证通过，嵌入 ZIP 与 helpers-b 外包逐字节相同。未安装、未验证安装界面。App 预检修改没有改变模块版本或内容。
+
+#### 受控 UDP 上行负载
+
+同一机型同一组件，在增加第二条虚拟出口和精确包名匹配测试前完成。命令追加 `--control-load`，需下节的 socket-request-bench 和用 NDK clang --target=aarch64-linux-android28 -O2 -DUDP_CONTROL_LOAD 编译的 `tests/udp_single_flow.c`，后者输出 `build/udp-control-load`。C 发包器仅用于测试。单条 IPv4 UDP 流，每包 1200 字节，10000 包/秒，每轮 3 秒。idle 为不加探测，probes 在一个常驻进程中请求 35 次 /version，每次完成后间隔 100 ms。探测窗约 3.58 秒，覆盖发包时段。使用 /proc 统计 meow CPU，助手 CPU 单独按已回收子进程统计。
+
+两组各收齐 90000 包，均达到给定的 96 Mbps。meow 每轮平均 CPU 时间分别为 3656.7 和 3653.3 ms，多线程可超过单核墙钟时间。差异小于轮间波动。探测组助手每轮平均使用 40.22 ms CPU。样本无法推断最大吞吐、实际待机耗电或旧版整机收益。
+
+```text
+LOAD idle
+UDP tag=1 dir=up pps=10000 sec=3 sent=30000 recv=30000 mbps=96.000 loss=0.000 cpu_ms=3660 cpu_pct=122.00 us_per_pkt=122.000 p50_us=2270 p95_us=4910 p99_us=6700
+LOAD probes
+UDP tag=1 dir=up pps=10000 sec=3 sent=30000 recv=30000 mbps=96.000 loss=0.000 cpu_ms=3630 cpu_pct=121.00 us_per_pkt=121.000 p50_us=2350 p95_us=4720 p99_us=7570
+PROBES count=35 elapsed_us=3591077 helper_cpu_us=44121
+LOAD probes
+UDP tag=1 dir=up pps=10000 sec=3 sent=30000 recv=30000 mbps=96.000 loss=0.000 cpu_ms=3770 cpu_pct=125.67 us_per_pkt=125.667 p50_us=2270 p95_us=4040 p99_us=5790
+PROBES count=35 elapsed_us=3583833 helper_cpu_us=40158
+LOAD idle
+UDP tag=1 dir=up pps=10000 sec=3 sent=30000 recv=30000 mbps=96.000 loss=0.000 cpu_ms=3670 cpu_pct=122.33 us_per_pkt=122.333 p50_us=2280 p95_us=4290 p99_us=5600
+LOAD idle
+UDP tag=1 dir=up pps=10000 sec=3 sent=30000 recv=30000 mbps=96.000 loss=0.000 cpu_ms=3640 cpu_pct=121.33 us_per_pkt=121.333 p50_us=2230 p95_us=3930 p99_us=8100
+LOAD probes
+UDP tag=1 dir=up pps=10000 sec=3 sent=30000 recv=30000 mbps=96.000 loss=0.000 cpu_ms=3560 cpu_pct=118.67 us_per_pkt=118.667 p50_us=2290 p95_us=4970 p99_us=7260
+PROBES count=35 elapsed_us=3578955 helper_cpu_us=36382
+```
+
+### 1.3.10 r52 helpers-b-test 原生助手与直连出口
+
+- 保留首轮 helpers-test。候选包 `MinClash-Root-arm64-v1.3.10-rust-split-helpers-b-test.zip` SHA-256 为 `ad1a06db0b001746e7294e6159facd96e3c94896b98280a047511d43919343f1`，内含运行组件 SHA-256 为 `8f6d1ac14b01efed106177fac7b6fc2bde81cd87ae46f3e457680de70d8ad905`。外包、嵌套组件和独立组件已校验。两轮的 meow 和 bin/socket-request 字节相同。Rust 助手解压后 339000 字节，原 C 版 12096 字节，路径和 0755 权限保留。
+- 52 项 supervisor 单测、2 项 socket-request 单测、49 项 Python 测试通过。另运行 `python tests/dns_recovery_check.py`，用 Tokio 模拟时钟检查快速响应、连接竞争、失败和截止时间。Android 系统 DNS、热点设置与锁继续通过原系统入口处理。
+- NX769J 上用 `tests/android-supervisor-isolated.py` 运行 `--suite namespace --handoff-fixture`。验证默认与三档保活、等待退出码 0 定时、1 非法参数、2 网络事件、3 进程退出。两种切网入口均只关闭带目标标记的蜂窝 IPv4，保留 IPv6、Wi-Fi 和无标记连接。直连出口的 Shell 与 Netlink 身份一致，断网清空，单测拒绝双栈分离和多出口歧义。
+- `--suite real-core` 调用控制脚本的 api、set_mode 和 prepare_keepalive，临时 meow 的规则配置恢复为保存的 Global（CRLF），切到规则再到直连，崩溃后直连恢复。拒绝过期会话。临时配置禁用 DNS，所有流量匹配 REJECT。
+- `--suite integration` 12 个脚本全部通过，覆盖热点模拟、分流、进程退出、断连回退、启动等待与恢复。新增文本规则反例覆盖错误优先级、88100 与 8810 的区别。
+- 用 Android NDK 链接器将 `tests/socket-request-bench.rs` 编译到 `build/socket-request-bench`（rustc --edition=2024 --target=aarch64-linux-android -O，Android API 28），在 real-core 后追加 `--compare-helper build/MinClash-Root-arm64-v1.3.10-rust-runtime-controller-test.zip`。固定旧助手摘要，验证二进制转发、提前响应、无请求半关闭、16 MiB 上限和超限拒绝。独立命令原样传递响应，常驻探测只回传状态。
+- 三组对同一隔离 meow 请求 GET /version。预热后轮换顺序，6 轮每轮各 30 次，暂移测试目录的模式偏好以免附加 PATCH。每轮常驻组含一次启动和 begin，一轮内连续请求，无巡检睡眠。CPU 取驱动进程 getrusage(RUSAGE_CHILDREN) 用户态与内核态之和，排除驱动自身与 meow。进程数按测试驱动的成功启动次数统计。
+
+| 方式 | 180 次启动进程数 | 平均耗时 ms | 平均助手 CPU ms |
+| --- | ---: | ---: | ---: |
+| C 独立 | 180 | 13.299 | 11.712 |
+| Rust 独立 | 180 | 14.109 | 12.514 |
+| Rust 常驻 | 6 | 1.116 | 0.710 |
+
+常驻探测相对旧 C 平均耗时下降 91.6%，助手 CPU 时间下降 93.9%。独立转发本轮分别增加 6.1% 和 6.8%，轮间有波动。未测试真实蜂窝和 Wi-Fi 切换、外部 DNS、热点客户端、持续流量吞吐或整机功耗。未刷入模块。
+
+以下原始值依次为轮次、入口、请求数、整轮耗时和助手 CPU 时间，时间单位为微秒。
+
+```text
+0 ./baseline 30 396838 351247
+0 ./bin/socket-request 30 432824 385649
+0 resident 30 40073 26794
+1 ./bin/socket-request 30 391088 343298
+1 resident 30 29260 18294
+1 ./baseline 30 385574 332839
+2 resident 30 31363 19458
+2 ./baseline 30 457170 407795
+2 ./bin/socket-request 30 399501 350779
+3 ./baseline 30 413882 366793
+3 ./bin/socket-request 30 431655 383874
+3 resident 30 29900 18474
+4 ./bin/socket-request 30 425187 377727
+4 resident 30 40437 25908
+4 ./baseline 30 359588 313539
+5 resident 30 29800 18897
+5 ./baseline 30 380765 335980
+5 ./bin/socket-request 30 459427 411217
+```
+
+### 1.3.10 r52 controller-test 控制接口、模式与状态
+
+- 51 项 Rust 单测和 49 项 Python 测试通过。覆盖 HTTP 状态行和响应头校验、未知模式、拒绝切换后保留旧偏好、离线就绪与开机等待的区别。
+- NX769J 独立网络命名空间内执行 `--suite real-core`。真实 meow 初始配置为规则模式，保存偏好为全局。检查 `/configs` 确认恢复全局后切换到规则、再到直连。强制结束独立测试内核，新 PID 就绪后再次检查为直连。测试禁止调用旧 Shell 探测和模式写入函数。
+- 临时暂停测试内核，确认探测在两秒限时内结束，恢复后继续切换。旧就绪标记、错误开机标识、非法模式和未就绪状态均未授权模式写入。通过模拟出口状态检查 App 读取的运行中、启动中和离线就绪状态及热点字段。测试未安装模块，未改动主网络，未验证真实外网流量。
+- 运行组件 SHA-256 `97cefeecbefdb5f203c822eb0eef38b1c2c5894882412ae43a4f4e7b3d490e7c`
+- 完整包 SHA-256 `2647a4bf327c30fa080594298c3da6a001ac59fabc4a3eecc24435107fb4b736`
+
+### 1.3.10 r52 lifecycle-test 内核启动、停止与崩溃恢复
+
+- 沿用本轮待发布版本和功能修订。47 项 Rust 单测、49 项 Python 测试通过。完整包与独立运行组件通过清单校验，内嵌运行组件逐字节一致。meow 与本地 1.3.9 整包内的二进制相同。
+- NX769J 系统 sh，使用 `tests/android-supervisor-isolated.py` 运行临时目录测试。未替换已安装的模块，未修改手机主网络。以运行组件 ZIP、下方 SHA-256 和 `--serial` 指定设备。
+- `--suite real-core` 在独立网络命名空间运行打包的 meow、常驻 Rust 守护进程和正常的 TUN 路由管理。临时配置启用双栈 TUN，禁用 DNS，拒绝转发。第一次控制接口探测成功后，仅对已核对路径及 PID 的测试内核发送 SIGKILL。确认新 PID 的控制接口再次就绪，停止后确认专用路由表和规则可用，控制套接字、就绪标记与 PID 记录已清理。
+- `--suite integration` 的 12 组测试全部通过。其中 `--suite lifecycle` 使用替身进程验证 PID 先于内核执行登记、启动阶段与就绪后异常退出、重复启动拒绝、常驻进程丢失、单次启动、旧开机标识和损坏记录、模块禁用及卸载标记。
+- `--suite namespace` 通过。新出口唤醒退避中的重试，Rust 对忽略 TERM 的模拟内核限时升级至 KILL 并清理。撤销游戏 UID 后，当前会话沿用 8802 捕获规则直到重启。
+- 真实外网直连、代理、DNS、热点和 Wi-Fi／蜂窝切换未在本轮测试。未验证缺少 pidfd 的旧系统。
+- 运行组件 SHA-256 `91913d94a85ec006fdf3bc23b9219a1d49ebfe083fde8ffc8fa4f52f31f5c840`
+- 完整包 SHA-256 `a844bce924bd39926d48e91ad626fafe900b831ad003739c95d5fa19425a7d1e`
+
+### 1.3.10 r52 netlink-test 路由与策略规则
+
+- Windows 通过 45 项 Rust 单测和 49 项 Python 测试。用 `split_package.verify_outer`、`verify_runtime` 核对 ARM64 文件、清单、版本和摘要，完整包内的运行组件与独立 ZIP 逐字节一致。
+- NX769J 系统 sh 下运行 `tests/android-supervisor-isolated.py`。本轮 `integration` 通过 11 组临时目录测试，覆盖热点、游戏分流、切网、离线恢复与守护进程。随后收紧常驻快照对专用表的检查，保留旧 Go 对照包的就绪判断。
+- 最终包通过 `namespace` 和 `runtime`，常驻进程第二次原生 TUN 确认返回 1。在独立网络命名空间直接断言 `routing free/sync/ready` 和旧会话清理结果。实测双栈默认路由、外部同优先级规则、IPv6 表冲突时保留 IPv4、128 个 UID 的选择性修复、部分写入失败和清理重试。热点防火墙实际走 IPv4 模式，双栈热点通过模拟回归。
+- 未安装模块，未改动手机主网络或热点设置。实际切网耗时、外网 DNS、直连、代理和真实热点客户端流量仍需在线验证。
+- 运行组件 SHA-256 `bfff4027bfc7a6d4c844d5cc9ce2bd94af20245df3c859a026c5b3befc051733`
+- 完整包 SHA-256 `ecbacd7a437115e0666b391b6bdbfb08befd6bca91b11ec892a4a589509ab55b`
 
 ### 1.3.9 r51 recovery-test 分阶段验证
 

@@ -137,7 +137,7 @@ final class TunSettingsDialog {
             apply.setEnabled(false);
             reset.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
-            dialog.setCancelable(false);
+            BottomSheetHelper.setCancelable(dialog, false);
             if (stack != null) stack.setEnabled(false);
             mtu.setEnabled(false);
             nextStart.setEnabled(false);
@@ -150,7 +150,7 @@ final class TunSettingsDialog {
                 apply.setEnabled(true);
                 reset.setEnabled(true);
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
-                dialog.setCancelable(true);
+                BottomSheetHelper.setCancelable(dialog, true);
                 if (stack != null) stack.setEnabled(true);
                 mtu.setEnabled(true);
                 nextStart.setEnabled(true);

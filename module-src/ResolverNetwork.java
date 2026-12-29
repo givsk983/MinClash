@@ -102,13 +102,16 @@ public final class ResolverNetwork {
     }
 
     private void close() throws Exception {
-        try {
-            for (int uid : new TreeSet<>(active)) change(uid,false);
-        } finally {
-            // Keep DNS configured until the UID association is gone.
-            if (network) call(netd,"networkDestroy",id);
-            if (cache) call(dns,"destroyNetworkCache",id);
+        Exception failure = null;
+        for (int uid : new TreeSet<>(active)) {
+            try { change(uid,false); }
+            catch (Exception e) { if (failure == null) failure = e; }
         }
+        try { if (network) call(netd,"networkDestroy",id); }
+        catch (Exception e) { if (failure == null) failure = e; }
+        try { if (cache) call(dns,"destroyNetworkCache",id); }
+        catch (Exception e) { if (failure == null) failure = e; }
+        if (failure != null) throw failure;
     }
 
 
@@ -123,28 +126,37 @@ public final class ResolverNetwork {
             else if (item.startsWith("-")) excluded.add(Integer.valueOf(item.substring(1)));
             else if (!item.isEmpty()) names.add(item);
         }
-        var packages = new HashMap<Integer,String>();
-        var shared = new HashSet<Integer>();
+        boolean conflict;
         try (var reader = new BufferedReader(new java.io.FileReader("/data/system/packages.list"))) {
-            for (String line; (line=reader.readLine())!=null;) {
-                var fields=line.split(" ",3);
-                int uid=Integer.parseInt(fields[1]);
-                if (packages.put(uid,fields[0])!=null) shared.add(uid);
-            }
+            conflict = resolve(reader, names, included, excluded);
         }
-        boolean conflict=false;
-        for (var entry : packages.entrySet()) {
-            int uid=entry.getKey();
-            if (!names.contains(entry.getValue()) || excluded.contains(uid)) continue;
-            if (shared.contains(uid) || uid<10000 || uid>=20000) {
-                if (!included.contains(uid)) conflict=true;
-            } else included.add(uid);
-        }
-        for (String name : names) if (!packages.containsValue(name)) conflict=true;
-        included.retainAll(packages.keySet());
         for (int uid : new TreeSet<>(active)) if (!included.contains(uid)) change(uid,false);
         for (int uid : included) if (!active.contains(uid)) change(uid,true);
         System.out.println(conflict ? "error uid" : "ready "+active.size());
+    }
+
+    static boolean resolve(BufferedReader reader, HashSet<String> names,
+                           TreeSet<Integer> included, HashSet<Integer> excluded) throws Exception {
+        var packages = new HashMap<Integer,HashSet<String>>();
+        for (String line; (line=reader.readLine())!=null;) {
+            var fields=line.trim().split("\\s+",3);
+            if (fields.length < 2) continue;
+            try {
+                int uid=Integer.parseInt(fields[1]);
+                packages.computeIfAbsent(uid, ignored -> new HashSet<>()).add(fields[0]);
+            } catch (NumberFormatException malformed) { continue; }
+        }
+        boolean conflict = included.removeIf(uid -> uid < 10000 || uid >= 20000
+            || !packages.containsKey(uid) || excluded.contains(uid));
+        for (var entry : packages.entrySet()) {
+            int uid = entry.getKey();
+            boolean requested = false;
+            for (String name : entry.getValue()) requested |= names.remove(name);
+            if (!requested || excluded.contains(uid) || included.contains(uid)) continue;
+            if (entry.getValue().size() != 1 || uid < 10000 || uid >= 20000) conflict = true;
+            else included.add(uid);
+        }
+        return conflict || !names.isEmpty();
     }
 
     public static void main(String[] args) throws Exception {

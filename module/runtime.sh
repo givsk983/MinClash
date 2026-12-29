@@ -45,6 +45,21 @@ game_binding() {
     printf '%s\n' "$ids"
 }
 
+# Only "unsupported" permits the compatibility path. A conflict, an
+# incomplete dump or an uncertain ACK must never trigger a second write.
+routing_native() {
+    routing_reply=unsupported
+    # The optional Go comparison core installs a different policy layout.
+    if [ "$1" = ready ] && [ "${backend:-${status_backend:-}}" = go ]; then return 0; fi
+    if [ "$IP" = /system/bin/ip ] && [ -x "${SUPERVISOR:-}" ] &&
+       [ "$IFACE:$TABLE:$FIRST_RULE:$LAST_RULE" = minclash0:20882:8800:8810 ] &&
+       [ "${TETHER_DNS_RULE:-8795}:${FORWARD_RULE:-8799}" = 8795:8799 ]; then
+        routing_reply=$("$SUPERVISOR" --supervisor routing "$@" 5>&- 6>&- 8>&-) || return 1
+        case "$routing_reply" in applied|unsupported) ;; pending) [ "$1" = sync ] || return 1 ;; *) return 1 ;; esac
+    fi
+    return 0
+}
+
 # Only a failure before sending the request permits a backend switch.
 # Missing rules end cleanup loops; callers check the final kernel state.
 policy_rule() {
@@ -108,19 +123,20 @@ ensure_game_rules() {
         for uid in $missing; do game_rule "$1" add "$uid" || return 1; done
         return 0
     fi
-    for uid in $game_ids; do
-        case "$2" in
-            *"iif lo uidrange $uid-$uid goto $LAST_RULE"*) ;;
-            *) missing="$missing $uid" ;;
-        esac
-    done
-    [ -n "$missing" ] || return 0
-    # Some vendor ip builds print selectors differently. Never append
-    # duplicate rules on each pass when the slot is already populated.
-    printf '%s\n' "$2" | awk -v slot="$((FIRST_RULE + 1)):" -v ids="$game_ids" -v lost="$missing" '
-        $1 == slot { count++ }
-        END { if (count + split(lost, a, " ") != split(ids, b, " ")) exit 1 }
-    ' || return 1
+    # Match entire selectors, including priority and jump destination.
+    missing=$(printf '%s\n' "$2" | awk -v slot="$((FIRST_RULE + 1)):" -v ids="$game_ids" -v target="$LAST_RULE" '
+        $1 == slot {
+            count++
+            if ($2=="from" && $3=="all" && $4=="iif" && $5=="lo" && $6=="uidrange" &&
+                $8=="goto" && ("x" $9)==("x" target) && (NF==9 || (NF==10 && $10=="[unresolved]")))
+                present[$7]=1
+        }
+        END {
+            n=split(ids, list, " ")
+            for (i=1; i<=n; ++i) if (!present[list[i] "-" list[i]]) { print list[i]; lost++ }
+            if (lost && count+lost!=n) exit 1
+        }
+    ') || return 1
     for uid in $missing; do game_rule "$1" add "$uid" || return 1; done
 }
 
@@ -139,11 +155,14 @@ prepare_game() {
     if ! game_rules add; then
         game_rules del 2>/dev/null || :
         # Only fall back if no partial exemption remains.
-        local family rules
-        for family in -4 -6; do
-            rules=$("$IP" "$family" rule show) || return 1
-            if printf '%s\n' "$rules" | grep -Eq "^$((FIRST_RULE+1)):"; then return 1; fi
-        done
+        local family rules routing_reply
+        routing_native clear game || return 1
+        if [ "$routing_reply" != applied ]; then
+            for family in -4 -6; do
+                rules=$("$IP" "$family" rule show) || return 1
+                if printf '%s\n' "$rules" | grep -Eq "^$((FIRST_RULE+1)):"; then return 1; fi
+            done
+        fi
         game_ids=
         log 'Game routing unsupported. Keeping normal TUN routing.'
         return 0
@@ -178,6 +197,92 @@ ensure_tun_routes() {
     tun_ready_for_uplink "$2"
 }
 
+native_core_layout() {
+    [ -x "${SUPERVISOR:-}" ] && [ "${CORE:-}" = "${MODDIR:-}/bin/mihomo" ] &&
+        [ "$SOCKET" = "$DATA/control.sock" ] && [ "$LOG" = "$DATA/core.log" ]
+}
+
+# Keep the last acknowledged restore bit for the single-call worker.
+# A lost PATCH reply must not trigger a second write in the same pass.
+native_controller_check() {
+    local reply
+    if [ "$resident_active" = 1 ]; then
+        if resident_request controller; then reply=$resident_reply; else reply=controller; fi
+    else
+        reply=$("$SUPERVISOR" --supervisor controller "$DATA" "$BOOT_ID" "$child" "$mode_restored" 5>&- 6>&- 8>&-) || reply=controller
+    fi
+    case "$reply" in
+        ok) mode_restored=1 ;;
+        ignored) mode_restored=1; log 'Ignoring an invalid saved proxy mode.' ;;
+        mode) sample=mode; failure='Could not restore the selected proxy mode' ;;
+        *) sample=controller; failure='Local controller is unavailable' ;;
+    esac
+}
+
+native_publish_health() {
+    local network=offline reply
+    [ -z "$uplink" ] || network=online
+    if resident_request report "$sample" "$network"; then
+        reply=$resident_reply
+    else
+        # Publication is idempotent and bound to this process identity.
+        reply=$("$SUPERVISOR" --supervisor report "$DATA" "$BOOT_ID" "$child" "$sample" "$network" 5>&- 6>&- 8>&-) || return 1
+    fi
+    [ "$reply" = published ]
+}
+
+launch_core() {
+    shell_child=0
+    if native_core_layout; then
+        set -- "$MODDIR" "$DATA" "$BOOT_ID" "$backend" "$$" "${game_compat:-0}" "${MINCLASH_TCP_KEEPALIVE:-off}"
+        if [ "$resident_active" = 1 ]; then
+            # A lost acknowledgement is never permission to launch twice.
+            resident_request spawn "$@" || return 1
+            child=$resident_reply
+        else
+            child=$("$SUPERVISOR" --supervisor start-core "$@" </dev/null 5>&- 6>&- 8>&- 9>&-) || return 1
+        fi
+        case "$child" in ''|0|1|*[!0-9]*) return 1 ;; esac
+        return 0
+    fi
+
+    # Compatibility for nonstandard launchers and custom core paths.
+    shell_child=1
+    if [ "$backend" = rust ]; then
+        MINCLASH_GAME_COMPAT="$game_compat" \
+        MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
+            "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
+    else
+        SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
+            "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
+    fi
+    child=$!
+    save_pid core "$child" && return 0
+    kill -TERM "$child" 2>/dev/null || :
+    wait "$child" 2>/dev/null || :
+    return 1
+}
+
+# Allow TERM to interrupt even a long crash backoff. Only a missing
+# network listener can fall back to polling, never an unfinished teardown.
+recover_core() {
+    local result=0 remaining deadline=$(( $(runtime_now) + delay ))
+    outcome=elapsed
+    "$SUPERVISOR" --supervisor recover-core "${MANAGER:-$MODDIR}" "$DATA" "$delay" "$uplink" </dev/null 5>&- 6>&- 8>&- 9>&- &
+    network_wait_pid=$!
+    wait "$network_wait_pid" || result=$?
+    network_wait_pid=
+    case "$result" in
+        0) outcome=changed ;;
+        2) ;;
+        3)
+            remaining=$((deadline - $(runtime_now)))
+            if [ "$remaining" -gt 0 ] && wait_retry_uplink "$remaining" "$uplink"; then outcome=changed; fi ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
 # If a worker dies while evaluating a sample, don't wait on the missing
 # listener. The next pass arms a fresh one before reading network state.
 resident_disable() {
@@ -206,6 +311,7 @@ resident_begin() {
     [ "$resident_active" = 1 ] || return 1
     resident_request begin "$child" "$started" "$delay" "$IFACE" "$TABLE" "$DATA" "$BOOT_ID" || return 1
     case "$resident_reply" in
+        exited|early-exit) outcome=$resident_reply; return 1 ;;
         gone) return 1 ;;
         ip)
             uplink=$(uplink_routes | "$SUPERVISOR" --supervisor uplink "$IFACE" "$TABLE" 5>&- 8>&-) ||
@@ -281,7 +387,7 @@ native_uplink_wait() {
     [ "${IP:-}" = /system/bin/ip ] && [ "${IFACE:-}:${TABLE:-}" = minclash0:20882 ] &&
         [ -n "${MODDIR:-}" ] && [ -x "${SUPERVISOR:-}" ] || return 1
     local result=0
-    "$SUPERVISOR" --supervisor await-uplink "$MODDIR" "$1" "$2" </dev/null 5>&- 6>&- 8>&- 9>&- &
+    "$SUPERVISOR" --supervisor await-uplink "${MANAGER:-$MODDIR}" "$1" "$2" </dev/null 5>&- 6>&- 8>&- 9>&- &
     network_wait_pid=$!
     wait "$network_wait_pid" || result=$?
     network_wait_pid=

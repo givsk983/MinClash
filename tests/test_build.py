@@ -12,6 +12,21 @@ import build
 
 
 class ModuleBuildCheck(unittest.TestCase):
+    def test_selection_provider_and_transfer_exclusions(self):
+        import xml.etree.ElementTree as ET
+        android = "{http://schemas.android.com/apk/res/android}"
+        app = ET.parse(build.ROOT / "app/AndroidManifest.xml").find("application")
+        provider = app.find("provider")
+        self.assertEqual(provider.get(android + "authorities"), "io.minclash.app.selections")
+        self.assertEqual(provider.get(android + "exported"), "false")
+        self.assertIsNone(provider.get(android + "process"))
+        self.assertTrue(any(s.get(android + "process") == ":notification" for s in app.findall("service")))
+        self.assertEqual(app.get(android + "dataExtractionRules"), "@xml/data_extraction_rules")
+        rules = ET.parse(build.ROOT / "app/res/xml/data_extraction_rules.xml")
+        for kind in ("cloud-backup", "device-transfer"):
+            excluded = {e.get("domain") for e in rules.find(kind).findall("exclude") if e.get("path") == "."}
+            self.assertTrue({"root", "file", "sharedpref", "database"} <= excluded)
+
     def test_latest_release_notes_match_module_revision_and_version(self):
         props = dict(line.split("=", 1) for line in
                      (build.ROOT / "module/module.prop").read_text(encoding="utf-8").splitlines()

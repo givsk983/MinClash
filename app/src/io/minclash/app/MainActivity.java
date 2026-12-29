@@ -237,6 +237,17 @@ public final class MainActivity extends ThemedActivity {
     private TextView setupHint;
     private int networkChecksPending;
     private volatile int networkCheckGeneration;
+    private final List<java.util.concurrent.Future<?>> networkChecks = new ArrayList<>();
+
+    private void cancelNetworkChecks() {
+        networkCheckGeneration++;
+        for (var task : networkChecks) task.cancel(true);
+        networkChecks.clear();
+    }
+
+    private void submitNetworkCheck(Runnable task) {
+        networkChecks.add(networkWorker.submit(task));
+    }
     private boolean googleReachable;
     private boolean cloudflareReachable;
     private boolean nodeLatencyAvailable;
@@ -1184,6 +1195,7 @@ public final class MainActivity extends ThemedActivity {
         background.stopObserving();
         main.removeCallbacksAndMessages(null);
         routingIcons.close();
+        cancelNetworkChecks();
         networkWorker.shutdownNow();
         super.onDestroy();
     }
@@ -1237,7 +1249,8 @@ public final class MainActivity extends ThemedActivity {
         }
         if (!hasProxyControl(status)) return;
         main.removeCallbacks(pollLatency);
-        int generation = ++networkCheckGeneration;
+        cancelNetworkChecks();
+        int generation = networkCheckGeneration;
         networkChecksPending = NetworkCheck.values().length;
         googleReachable = false;
         cloudflareReachable = false;
@@ -1254,7 +1267,7 @@ public final class MainActivity extends ThemedActivity {
             return;
         }
         Module.Status current = status;
-        networkWorker.execute(() -> {
+        submitNetworkCheck(() -> {
             if (generation != networkCheckGeneration) return;
             String node = null;
             try { node = Controller.overview(current).probeOutlet(); }
@@ -1281,7 +1294,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void measureNetworkTarget(int generation, String outlet, NetworkCheck target, boolean retry) {
-        networkWorker.execute(() -> {
+        submitNetworkCheck(() -> {
             if (generation != networkCheckGeneration) return;
             ProbeOutcome result = Controller.overviewDelay(outlet, target, retry);
             main.post(() -> {
@@ -1323,7 +1336,7 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void resetNetworkChecks() {
-        networkCheckGeneration++;
+        cancelNetworkChecks();
         networkChecksPending = 0;
         networkCheckCard.showWarning("");
         for (NetworkCheck target : NetworkCheck.values()) showNetworkResult(target, "—", MUTED);
@@ -1870,8 +1883,10 @@ public final class MainActivity extends ThemedActivity {
         int generation = RoutingStore.generation(this);
         execute("订阅已更新，主订阅保持不变。",true,()->{
             long attempt = SubscriptionUpdateStatus.begin();
+            boolean downloaded = false;
             try (DownloadRequest request = new DownloadRequest()) {
                 var download = Subscription.download(entry.address(),request);
+                downloaded = true;
                 RoutingMutations.run(this,()->{
                     if (subscriptionCatalog.load().entries().stream().noneMatch(e->e.address().equals(entry.address())))
                         throw new IOException("订阅已移除。");
@@ -1882,7 +1897,8 @@ public final class MainActivity extends ThemedActivity {
                 SubscriptionUpdateStatus.complete(appPreferences(),entry.address(),attempt,"");
                 return Module.status();
             } catch (Exception error) {
-                SubscriptionUpdateStatus.complete(appPreferences(),entry.address(),attempt,"更新失败，请核对订阅与分流出口");
+                SubscriptionUpdateStatus.complete(appPreferences(),entry.address(),attempt, downloaded
+                    ? SubscriptionUpdateStatus.applyFailure(error) : SubscriptionUpdateStatus.downloadFailure(error));
                 throw error;
             } finally { refreshSubscriptionCatalog(); }
         });
@@ -1890,7 +1906,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void chooseOutlet(String title, List<String> targets, String[] labels, int current,
                               Runnable connections, java.util.function.IntConsumer choose) {
-        OutletPickerDialog.show(this, ui, title, targets, labels, current, connections, choose, this::trackDialog);
+        OutletPickerDialog.show(this, ui, title, targets, labels, current, -1, connections, choose, this::trackDialog);
     }
 
     private void showSubscriptionActions(SubscriptionCatalog.Entry entry) {
@@ -2036,7 +2052,7 @@ public final class MainActivity extends ThemedActivity {
             feedback.setVisibility(View.VISIBLE);
             save.setEnabled(false);
             input.setEnabled(false);
-            dialog.setCancelable(false);
+            BottomSheetHelper.setCancelable(dialog, false);
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
             mutate("", screen.profile().active(), () -> {
                 try {
@@ -2054,7 +2070,7 @@ public final class MainActivity extends ThemedActivity {
                 feedback.setText(error.getMessage() == null ? "无法保存私人节点，请重试。" : error.getMessage());
                 save.setEnabled(true);
                 input.setEnabled(true);
-                dialog.setCancelable(true);
+                BottomSheetHelper.setCancelable(dialog, true);
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
             });
         });
@@ -2323,7 +2339,9 @@ public final class MainActivity extends ThemedActivity {
             String name = input.getText().toString().trim();
             if (name.isEmpty()) { input.setError("请输入订阅名称。"); return; }
             List<SubscriptionCatalog.Entry> entries = new ArrayList<>(subscriptions.entries());
-            entries.set(entries.indexOf(entry), new SubscriptionCatalog.Entry(name, entry.address()));
+            int index = entries.indexOf(entry);
+            if (index < 0) { input.setError("订阅已更新，请重新打开后再修改。"); return; }
+            entries.set(index, new SubscriptionCatalog.Entry(name, entry.address()));
             dialog.dismiss();
             saveSubscriptions(entries, "订阅已重命名。");
         });
@@ -3319,7 +3337,7 @@ public final class MainActivity extends ThemedActivity {
 
         add(body, ui.sectionTitle("桌面图标"), 18);
         LauncherIcon[] icons = LauncherIcon.values();
-        LauncherIcon[] selectedIcon = {LauncherIcon.current(this)};
+        LauncherIcon[] selectedIcon = {LauncherIcon.selected(this)};
         LinearLayout iconGrid = new LinearLayout(this);
         iconGrid.setOrientation(LinearLayout.HORIZONTAL);
         FrameLayout[] iconRings = new FrameLayout[icons.length];
@@ -4076,12 +4094,12 @@ public final class MainActivity extends ThemedActivity {
         boolean offersBypass = screen.status().supportsBypass() && ExperimentalFeatures.enabled(this) && (app.bypassed() || app.installed() && !app.system());
         List<AppRouting.Choice> choices = AppRouting.choices(screen.targets(), offersBypass);
         String[] labels = choices.stream().map(choice -> choice.label() + (choice.bypassed() ? " · 开发中" : "")).toArray(String[]::new);
-        chooseOutlet(app.label(),choices.stream().map(AppRouting.Choice::target).collect(java.util.stream.Collectors.toList()),
-            labels,choices.indexOf(new AppRouting.Choice(app.target(),app.bypassed())),active ? () -> showAppConnections(app) : null,
+        OutletPickerDialog.show(this, ui, app.label(),choices.stream().map(AppRouting.Choice::target).collect(java.util.stream.Collectors.toList()),
+            labels,choices.indexOf(new AppRouting.Choice(app.target(),app.bypassed())),choices.indexOf(new AppRouting.Choice("",true)),active ? () -> showAppConnections(app) : null,
             index -> {
                 AppRouting.Choice choice = choices.get(index);
                 if (choice.bypassed()!=app.bypassed() || !choice.target().equals(app.target())) stage.accept(choice);
-            });
+            }, this::trackDialog);
     }
 
     private void openProxyDns() {
@@ -4535,7 +4553,7 @@ public final class MainActivity extends ThemedActivity {
 
         private void save(AlertDialog dialog, EditText search, TextView count) {
             if (busy) return;
-            dialog.setCancelable(false);
+            BottomSheetHelper.setCancelable(dialog, false);
             dialog.getListView().setEnabled(false);
             search.setEnabled(false);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
@@ -4553,7 +4571,7 @@ public final class MainActivity extends ThemedActivity {
                     if (error != null) showMessage(error.getMessage());
                     return;
                 }
-                dialog.setCancelable(true);
+                BottomSheetHelper.setCancelable(dialog, true);
                 dialog.getListView().setEnabled(true);
                 search.setEnabled(true);
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
@@ -4689,7 +4707,7 @@ public final class MainActivity extends ThemedActivity {
             }
             notice.setText("正在断开所选应用的旧连接…");
             notice.setTextColor(MUTED);
-            dialog.setCancelable(false);
+            BottomSheetHelper.setCancelable(dialog, false);
             list.setEnabled(false);
             selectAll.setEnabled(false);
             action.setEnabled(false);
@@ -4701,7 +4719,7 @@ public final class MainActivity extends ThemedActivity {
                 }
                 notice.setText(error.getMessage() == null ? "暂时无法断开旧连接，请重试。" : error.getMessage());
                 notice.setTextColor(AMBER);
-                dialog.setCancelable(true);
+                BottomSheetHelper.setCancelable(dialog, true);
                 list.setEnabled(true);
                 updateSelection.run();
                 cancel.setEnabled(true);
@@ -5021,7 +5039,7 @@ public final class MainActivity extends ThemedActivity {
                     : result instanceof TunSettingsSaved saved ? saved.status() : null;
                 Controller.Overview summary = overview ? readProxySummary(updatedStatus) : null;
                 main.post(() -> {
-                    if (isDestroyed()) return;
+                    if (isFinishing() || isDestroyed()) return;
                     busy = false;
                     if (completion != null) completion.accept(null);
                     if (!success.isEmpty()) showMessage(success);
@@ -5081,7 +5099,7 @@ public final class MainActivity extends ThemedActivity {
                 });
             } catch (Exception error) {
                 main.post(() -> {
-                    if (isDestroyed()) return;
+                    if (isFinishing() || isDestroyed()) return;
                     busy = false;
                     if (completion != null) completion.accept(error);
                     else if (visible && error instanceof Profile.MissingRoutingTarget missing)
@@ -5769,11 +5787,8 @@ public final class MainActivity extends ThemedActivity {
             }
             // Keep the floating dock clearance in the measured content. Some
             // ScrollViews ignore viewport padding when deciding to start a drag.
-            if (index == 0) {
-                body.setPadding(dp(18), dp(8), dp(18), dp(24) + bottom);
-                bottom = 0;
-            }
-            view.setPadding(left, top, right, bottom);
+            body.setPadding(dp(18), dp(index == 0 ? 8 : 14), dp(18), dp(24) + bottom);
+            view.setPadding(left, top, right, 0);
             return insets;
         });
         scroll.addView(body);

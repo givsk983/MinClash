@@ -134,7 +134,8 @@ public final class TunTileService extends TileService {
     }
 
     private static boolean canToggle(Module.Status current) {
-        return current != null && (active(current) || current.installed() && current.enabled && current.profile);
+        return current != null && (active(current) || current.installed() && current.enabled && current.profile
+            && (current.split == null || current.split.writable() || current.split.lab() && current.split.firstUse()));
     }
 
     private void renderStatus(Module.Status current) {
@@ -142,7 +143,8 @@ public final class TunTileService extends TileService {
         if (!canToggle(current)) {
             String reason = current == null ? "在 App 中检查 Root"
                 : !current.installed() ? "需要安装模块"
-                : !current.enabled ? "模块已禁用" : "需要导入配置";
+                : !current.enabled ? "模块已禁用" : !current.profile ? "需要导入配置"
+                : current.split.summary();
             render(Tile.STATE_UNAVAILABLE, reason);
             return;
         }

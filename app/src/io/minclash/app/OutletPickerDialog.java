@@ -44,7 +44,7 @@ final class OutletPickerDialog {
     private OutletPickerDialog() {}
 
     static AlertDialog show(Activity activity, AppUi ui, String title, List<String> targets,
-                            String[] labels, int current, Runnable connections,
+                            String[] labels, int current, int bypassIndex, Runnable connections,
                             IntConsumer choose, Consumer<AlertDialog> track) {
         Map<String, List<Integer>> sections = new LinkedHashMap<>();
         for (int i = 0; i < targets.size(); i++) {
@@ -172,7 +172,8 @@ final class OutletPickerDialog {
                     for (int idx : matches) {
                         String raw = targets.get(idx);
                         String optionTitle = common ? labels[idx] : SubscriptionMix.original(raw);
-                        String optionDetail = raw.isEmpty() ? "跟随规则默认出口"
+                        String optionDetail = idx == bypassIndex ? "不经过 TUN，由系统直接联网"
+                            : raw.isEmpty() ? "跟随规则默认出口"
                             : raw.equals("DIRECT") ? "直接连接，不经过代理"
                             : raw.equals("REJECT") ? "拒绝连接"
                             : !query.isEmpty() && !sectionName.isEmpty() ? sectionName : "";

@@ -16,6 +16,26 @@ type Result<T> = std::result::Result<T, ()>;
 
 trait Backend {
     fn call(&mut self, tool: &str, family: &str, args: &[&str]) -> Result<String>;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn native(&self) -> bool { false }
+    fn rules_match(&mut self, family: &str, devices: Option<&str>) -> Result<bool> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.native() { return super::netlink::hotspot_rules(family, devices).ok_or(()); }
+        let rows = self.call("ip", family, &["rule", "show"])?;
+        let Some(input) = devices else { return Ok(!occupied(&rows)); };
+        Ok(super::hotspot::query(&["hotspot-rules", TUN, "20882", "8796", "8797", "8798"],
+            &format!("{input}\0{rows}")).is_some())
+    }
+    fn available(&mut self, family: &str, addr: &str) -> Result<bool> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.native() { return super::netlink::destination_free(family, addr).ok_or(()); }
+        for table in ["local", "97"] {
+            if !self.call("ip", family, &["route", "show", "table", table, "match", addr])?.trim().is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     fn batch(&mut self, _family: &str, _op: &str, _list: &[&str]) -> Result<bool> {
         Ok(false)
     }
@@ -23,6 +43,8 @@ trait Backend {
 
 struct Android;
 impl Backend for Android {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn native(&self) -> bool { super::netlink::available() }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn batch(&mut self, family: &str, op: &str, list: &[&str]) -> Result<bool> {
         match super::netlink::write_batch(&["hotspot", op, family, &list.join("\n")]).as_deref() {
@@ -102,7 +124,7 @@ fn first(list: &str, parent: &str, target: &str) -> bool {
 fn free(b: &mut dyn Backend) -> Result<&'static str> {
     let mut capability = "full";
     for family in BOTH {
-        if occupied(&b.call("ip", family, &["rule", "show"])?) { return Err(()); }
+        if !b.rules_match(family, None)? { return Err(()); }
         for (table, _, chain) in CHAINS {
             // A failed -S <name> can mean a busy table. Require positive
             // evidence of absence before claiming a chain.
@@ -123,13 +145,8 @@ fn free(b: &mut dyn Backend) -> Result<&'static str> {
 fn destination(b: &mut dyn Backend, family: &str) -> Result<&'static str> {
     let candidates = if family == "-4" { ["198.18.0.2", "198.19.0.2"] }
                      else { ["fdfe:dcba:9876::2", "fdfe:dcba:9877::2"] };
-    'candidate: for addr in candidates {
-        for table in ["local", "97"] {
-            if !b.call("ip", family, &["route", "show", "table", table, "match", addr])?.trim().is_empty() {
-                continue 'candidate;
-            }
-        }
-        return Ok(addr);
+    for addr in candidates {
+        if b.available(family, addr)? { return Ok(addr); }
     }
     Err(())
 }
@@ -202,9 +219,7 @@ fn ready(b: &mut dyn Backend, input: &str, mode: &str) -> Result<&'static str> {
     for family in BOTH {
         let reject = family == "-6" && mode == "ipv4";
         if !reject {
-            let rules = b.call("ip", family, &["rule", "show"])?;
-            if super::hotspot::query(&["hotspot-rules", TUN, "20882", "8796", "8797", "8798"],
-                &format!("{input}\0{rules}")).is_none() { return Ok("changed"); }
+            if !b.rules_match(family, Some(input))? { return Ok("changed"); }
         }
         for (table, parent, chain) in CHAINS {
             if reject && table == "nat" { continue; }
@@ -253,7 +268,7 @@ fn clean(b: &mut dyn Backend, list: &[&str], mode: &str) -> Result<()> {
                 }
             },
         }
-        if !matches!(b.call("ip", family, &["rule", "show"]), Ok(rows) if !occupied(&rows)) {
+        if b.rules_match(family, None) != Ok(true) {
             failed = true;
         }
     }

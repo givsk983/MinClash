@@ -89,12 +89,17 @@ impl<F: Fn(&str, &[&str]) -> io::Result<String>> Firewall<F> {
 
     fn hold_family(&self, family: &str, rules: &[Vec<&str>]) -> io::Result<()> {
         self.ensure(family, HOLD)?;
-        let modified = self.list(family, HOLD)?.iter().any(|line| {
-            line.rsplit_once(" -j ").and_then(|(_, jump)| jump.split_whitespace().next()) != Some("REJECT")
-        });
+        let lines = self.list(family, HOLD)?;
+        // A matching rule below an unexpected ACCEPT/RETURN cannot protect
+        // traffic. Only reuse exact rejects ahead of the first foreign jump.
+        let prefix: Vec<_> = lines.iter().take_while(|line| {
+            line.rsplit_once(" -j ").and_then(|(_, jump)| jump.split_whitespace().next()) == Some("REJECT")
+        }).collect();
+        let modified = prefix.len() != lines.len();
         // Preserve old restrictions, including when a new rule cannot be installed.
         let update = rules.iter().try_for_each(|rule| {
             if modified {
+                if prefix.iter().any(|line| same_reject(line, rule)) { return Ok(()); }
                 let mut first = vec!["1"];
                 first.extend_from_slice(rule);
                 self.rule(family, "-I", HOLD, &first)
@@ -194,6 +199,18 @@ impl<F: Fn(&str, &[&str]) -> io::Result<String>> Firewall<F> {
     }
 }
 
+fn same_reject(line: &str, rule: &[&str]) -> bool {
+    let args: Vec<_> = line.split_ascii_whitespace().skip(2).collect();
+    let args = match args.as_slice() {
+        [rest @ .., "--reject-with", _] => rest,
+        other => other,
+    };
+    if args == rule { return true; }
+    // iptables -S may spell out the implicit TCP/UDP match.
+    matches!(args, ["-p", protocol, "-m", module, rest @ ..]
+        if protocol == module && rule.starts_with(&["-p", protocol]) && rest == &rule[2..])
+}
+
 fn owner_reject(uid: &str, tun_only: bool) -> Vec<&str> {
     let mut rule = vec!["-m", "owner", "--uid-owner", uid];
     if tun_only {
@@ -214,6 +231,19 @@ pub fn combine(first: io::Result<()>, second: io::Result<()>) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hold_does_not_accumulate_rules_ahead_of_a_foreign_jump() {
+        let firewall = Firewall(|_: &str, args: &[&str]| match &args[4..] {
+            ["-S", HOLD] => Ok(format!("-A {HOLD} -m owner --uid-owner 10001 -j REJECT --reject-with icmp-port-unreachable\n-A {HOLD} -j RETURN\n-A {HOLD} -m owner --uid-owner 10002 -j REJECT")),
+            ["-S", "OUTPUT"] => Ok(HOLD_JUMP.into()),
+            ["-I", HOLD, "1", "-m", "owner", "--uid-owner", "10002", "-j", "REJECT"] => Ok(String::new()),
+            _ => panic!("unexpected duplicate: {args:?}"),
+        });
+        firewall.hold_family("iptables", &[owner_reject("10001", false), owner_reject("10002", false)]).unwrap();
+        assert!(same_reject("-A MC_PRIVACY_HOLD -p tcp -m tcp --dport 53 -j REJECT",
+            &["-p", "tcp", "--dport", "53", "-j", "REJECT"]));
+    }
 
     #[test]
     fn activation_never_flushes_when_ipv6_hold_has_lost_priority() {

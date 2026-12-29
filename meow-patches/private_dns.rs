@@ -25,8 +25,12 @@ pub(super) fn selected_node(tunnel: &Tunnel) -> Path {
 pub(super) fn route(tunnel: &Tunnel, uid: Option<u32>) -> Option<Path> {
     let resolver = tunnel.resolver();
     let apps = resolver.private_apps.as_ref()?;
-    let uid = uid?;
-    let target = meow_common::minclash_protection::policy().apps.get(&uid);
+    let protected = &meow_common::minclash_protection::policy().apps;
+    let Some(uid) = uid else {
+        // Do not guess an outlet when an explicit private UID could own this query.
+        return protected.values().any(|target| target == scope::OUTLET).then_some(None);
+    };
+    let target = protected.get(&uid);
     let package = super::android_owner::package_name(uid);
     scope::selected(target.map(String::as_str), matches!(tunnel.mode(), TunnelMode::Rule),
         package.as_deref(), apps).then(|| selected_node(tunnel))

@@ -239,7 +239,21 @@ final class Profile {
         if (hasTunBypass(tun)) {
             throw new IOException("当前配置有应用绕过 TUN，无法使用 Rust 单内核版。请先取消绕过，或使用双内核版。");
         }
-        if (field(tun, "stack") instanceof ScalarNode stack && !TunSettings.DEFAULT.stack().equals(stack.getValue())) {
+        // The managed loader rejects even empty package selectors. Do not
+        // silently drop routing constraints when upgrading a staged profile.
+        for (String key : List.of("include-uid", "exclude-uid", "include-package", "exclude-package")) {
+            Node selector = field(tun, key);
+            // meow treats null optional UID fields as absent. Package keys
+            // belong to its extra fields and are rejected even when null.
+            if (selector != null && !(key.endsWith("-uid") && Tag.NULL.equals(selector.getTag()))) {
+                throw new IOException("当前 TUN 配置含有 Rust 单内核版不支持的 " + key
+                    + "。请先确认应用分流设置并重新应用配置，或继续使用双内核版。");
+            }
+        }
+        Node configuredStack = field(tun, "stack");
+        if (configuredStack != null && !Tag.NULL.equals(configuredStack.getTag())
+                && (!(configuredStack instanceof ScalarNode stack)
+                || !TunSettings.DEFAULT.stack().equals(stack.getValue()))) {
             throw new IOException("Rust 单内核版仅支持默认协议栈。请在「TUN 高级设置」恢复默认协议栈，或使用双内核版。");
         }
     }
@@ -1075,6 +1089,9 @@ final class Profile {
             if (!targets.contains(entry.getValue())) {
                 throw new MissingRoutingTarget("应用 " + entry.getKey() + " 指定的代理组「" + entry.getValue()
                     + "」已不存在。请为这份配置重新选择应用分流出口。");
+            }
+            if (!entry.getValue().matches("[^\\r\\n,]+")) {
+                throw new MissingRoutingTarget("应用分流出口名称不能包含逗号或换行，请重新选择。");
             }
             rules.add(yaml.represent("PROCESS-NAME," + entry.getKey() + "," + entry.getValue()));
         }

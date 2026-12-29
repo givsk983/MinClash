@@ -96,7 +96,7 @@ pub(super) fn package_name(uid: u32) -> Option<String> {
             let line = line.ok()?;
             let mut fields = line.split_ascii_whitespace();
             let (Some(name), Some(Ok(id))) = (fields.next(), fields.next().map(str::parse::<u32>)) else {
-                return None;
+                continue;
             };
             packages.entry(id).and_modify(|existing: &mut Option<String>| {
                 if existing.as_deref() != Some(name) {

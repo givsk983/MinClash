@@ -92,14 +92,14 @@ final class DnsSettingsDialog {
             }
             if (selected.equals(configured)) { dialog.dismiss(); return; }
             for (View item : inputs) item.setEnabled(false);
-            dialog.setCancelable(false);
+            BottomSheetHelper.setCancelable(dialog, false);
             feedback.setText("正在校验配置…");
             feedback.setVisibility(View.VISIBLE);
             save.accept(selected, error -> {
                 if (!dialog.isShowing()) return;
                 if (error == null || error instanceof RoutingStore.SelectionRestoreFailure) { dialog.dismiss(); return; }
                 for (View item : inputs) item.setEnabled(true);
-                dialog.setCancelable(true);
+                BottomSheetHelper.setCancelable(dialog, true);
                 feedback.setText(error.getMessage() == null ? "无法应用 DNS 设置。" : error.getMessage());
             });
         });

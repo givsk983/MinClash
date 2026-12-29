@@ -3,6 +3,12 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+// Linux ARM uses the same flag layout for AArch32 and AArch64.
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+pub(super) const O_NOFOLLOW: i32 = 1 << 15;
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(any(target_arch = "arm", target_arch = "aarch64"))))]
+pub(super) const O_NOFOLLOW: i32 = 1 << 17;
+
 pub(super) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     // App polls and service heartbeats can overlap. Never share a staging file.
     let next = dir.join(format!(".{name}.{}.new", std::process::id()));
@@ -14,9 +20,12 @@ pub(super) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(&next)?;
-    let result = file.write_all(bytes);
+    let durable = name == "hotspot-offload";
+    let result = file.write_all(bytes).and_then(|_| if durable { file.sync_all() } else { Ok(()) });
     drop(file);
     let result = result.and_then(|_| fs::rename(&next, dir.join(name)));
+    #[cfg(unix)]
+    if durable && result.is_ok() { fs::File::open(dir)?.sync_all()?; }
     if result.is_err() { let _ = fs::remove_file(next); }
     result
 }
@@ -58,7 +67,7 @@ pub(super) fn rotate(dir: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(0x20000); // O_NOFOLLOW
+        options.custom_flags(O_NOFOLLOW);
     }
     let mut file = options.open(path)?;
     #[cfg(unix)]

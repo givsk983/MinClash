@@ -343,10 +343,10 @@ if lab.exists():
 if "--test-upgrade-only" in sys.argv:
     sys.exit(0)
 nova_first_install()
-for release in ("4.6.3", "4.6.2", "4.6.1", "4.6.0"):
+for release in ("4.6.6", "4.6.5", "4.6.4", "4.6.3", "4.6.2", "4.6.1", "4.6.0"):
     path = next((ROOT / "dist" / ("release-" + release)).glob("*rust-split.zip"), None)
     if path:
-        scenario(path, release in ("4.6.3", "4.6.1"), orphan=True)
+        scenario(path, release in ("4.6.6", "4.6.4", "4.6.3", "4.6.1"), orphan=True)
 legacy = next((ROOT / "dist/release-4.5.9").glob("*-rust.zip"), None)
 if legacy:
     legacy_migration(legacy)

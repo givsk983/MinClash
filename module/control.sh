@@ -49,6 +49,10 @@ unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy
 enabled() { [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ]; }
 
 write_state() {
+    if native_core_layout; then
+        "$SUPERVISOR" --supervisor state "$DATA" "$1" 5>&- 6>&- 8>&- 9>&-
+        return
+    fi
     local current=
     if [ -f "$DATA/state" ] && IFS= read -r current < "$DATA/state" && [ "$current" = "$1" ]; then return 0; fi
     printf '%s\n' "$1" > "$DATA/state.new" && mv -f "$DATA/state.new" "$DATA/state"
@@ -110,6 +114,9 @@ clean_tether_dns() {
     local family rules tries
     [ -f "$DATA/tether-dns-owned" ] || return 0
     if [ "$(cat "$DATA/tether-dns-owned")" = "$BOOT_ID" ]; then
+        local routing_reply
+        routing_native clear dns || return 1
+        if [ "$routing_reply" = applied ]; then rm -f "$DATA/tether-dns-owned"; return $?; fi
         for family in -4 -6; do
             tries=0
             while [ "$tries" -lt 8 ] && tether_dns_rule "$family" del 2>/dev/null; do
@@ -134,6 +141,9 @@ clean_forwarding() {
     local family rules tries
     [ -f "$DATA/forwarding-owned" ] || return 0
     if [ "$(cat "$DATA/forwarding-owned")" = "$BOOT_ID" ]; then
+        local routing_reply
+        routing_native clear forward || return 1
+        if [ "$routing_reply" = applied ]; then rm -f "$DATA/forwarding-owned"; return $?; fi
         for family in -4 -6; do
             tries=0
             while [ "$tries" -lt 8 ] && forwarding_rule "$family" del 2>/dev/null; do
@@ -173,7 +183,7 @@ undo_tun_rules() {
 }
 
 clean_routes() {
-    local family priority rules journal=0
+    local family priority rules journal=0 routing_reply=unsupported
     with_hotspot_lock 20 clean_hotspot || return 1
     clean_tether_dns || return 1
     clean_forwarding || return 1
@@ -182,11 +192,17 @@ clean_routes() {
         if [ -f "$DATA/routes-intent" ]; then
             journal=1
             undo_tun_rules || return 1
+            routing_native clear tun || return 1
         elif [ -f "$DATA/routes-journaled" ]; then
             # Never downgrade a damaged journal to legacy range deletion.
             return 1
+        elif [ -f "$MODDIR/rust-standalone" ]; then
+            routing_native clear legacy || return 1
+            # Without native validation, only verify absence.
+            journal=1
         fi
         for family in -4 -6; do
+            [ "$routing_reply" != applied ] || break
             if [ "$journal" = 0 ]; then
                 # Older sessions have only the original boot ownership marker.
                 rules=$("$IP" "$family" rule show) || return 1
@@ -202,7 +218,9 @@ clean_routes() {
 }
 
 check_routes() {
-    local family rules
+    local family rules routing_reply
+    routing_native free || { log 'TUN interface, table or policy priorities unavailable.'; return 1; }
+    [ "$routing_reply" != applied ] || return 0
     if "$IP" link show dev "$IFACE" >/dev/null 2>&1; then
         log "Interface $IFACE is already in use."
         return 1
@@ -228,6 +246,14 @@ check_routes() {
 
 stop_core() {
     local pid count=0 outcome
+    if [ "$SOCKET" = "$DATA/control.sock" ] && [ -x "${SUPERVISOR:-}" ]; then
+        outcome=$("$SUPERVISOR" --supervisor retire-core "$DATA" "$BOOT_ID" 5>&- 6>&- 8>&- 9>&-) || return 1
+        case "$outcome" in
+            forced) log 'Core did not respond to SIGTERM. Sent SIGKILL.'; return 0 ;;
+            stopped|gone) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
     rm -f "$DATA/controller-ready"
     pid=$(read_pid core) || { rm -f "$DATA/core.pid" "$SOCKET" "$DATA/protection-core"; return; }
     if [ -x "${SUPERVISOR:-}" ]; then
@@ -291,6 +317,12 @@ apply_mode() {
 }
 
 set_mode() {
+    if native_core_layout; then
+        local result
+        result=$("$SUPERVISOR" --supervisor switch-mode "$DATA" "$BOOT_ID" "$1" 5>&- 6>&- 8>&- 9>&-) &&
+            [ "$result" = applied ] || fail 'Could not switch or save the proxy mode. Check the controller.'
+        return 0
+    fi
     { [ "$(cat "$DATA/state" 2>/dev/null)" = running ] || [ -f "$DATA/controller-ready" ]; } &&
         read_pid core >/dev/null || fail 'Mihomo control is not ready. Start TUN and try again.'
     local mode_candidate
@@ -303,12 +335,18 @@ set_mode() {
 }
 
 tun_ready() {
+    local routing_reply
+    routing_native ready -4 || return 1
+    [ "$routing_reply" != applied ] || return 0
     "$IP" link show dev "$IFACE" >/dev/null 2>&1 &&
         "$IP" -4 route show table "$TABLE" 2>/dev/null | grep -Eq " dev $IFACE( |$)" &&
         "$IP" -4 rule show | grep -Eq " lookup $TABLE( |$)"
 }
 
 tun6_ready() {
+    local routing_reply
+    routing_native ready -6 || return 1
+    [ "$routing_reply" != applied ] || return 0
     "$IP" -6 route show table "$TABLE" 2>/dev/null | grep -Eq " dev $IFACE( |$)" &&
         "$IP" -6 rule show | grep -Eq " lookup $TABLE( |$)"
 }
@@ -363,18 +401,29 @@ trim_log() {
 }
 
 publish_direct_network() {
-    local dev addresses identity= file="$DATA/rust-trial/direct-network"
+    local dev addresses= identity= file="$DATA/rust-trial/direct-network"
     [ -d "$DATA/rust-trial" ] || return 0
-    # Never join observations across a split default or an ambiguous standby.
-    dev=$(printf '%s\n' "$1" | awk '
-        $1=="-4" {v4=$2; n4++}
-        $1=="-6" {v6=$2; n6++}
-        END {if(n4==1 && n6==1 && v4==v6) print v4}')
-    if [ -n "$dev" ]; then
-        addresses=$("$IP" -o addr show dev "$dev" scope global 2>/dev/null |
-            awk '$3=="inet" || $3=="inet6" {print $4}' | sort)
-        [ -z "$addresses" ] || identity="$1
+    if [ "${2:-}" = snapshot ] && [ "${resident_active:-0}" = 1 ] && resident_request direct; then
+        case "$resident_reply" in
+            none) addresses=none ;;
+            'addr '*) addresses=${resident_reply#addr }; identity="$1
+${addresses//,/
+}" ;;
+            *) addresses= ;;
+        esac
+    fi
+    if [ -z "${addresses:-}" ]; then
+        # Never join observations across a split default or an ambiguous standby.
+        dev=$(printf '%s\n' "$1" | awk '
+            $1=="-4" {v4=$2; n4++}
+            $1=="-6" {v6=$2; n6++}
+            END {if(n4==1 && n6==1 && v4==v6) print v4}')
+        if [ -n "$dev" ]; then
+            addresses=$("$IP" -o addr show dev "$dev" scope global 2>/dev/null |
+                awk '$3=="inet" || $3=="inet6" {print $4}' | sort)
+            [ -z "$addresses" ] || identity="$1
 $addresses"
+        fi
     fi
     [ "$identity" != "$direct_identity" ] || return 0
     direct_seq=$((direct_seq + 1))
@@ -392,7 +441,7 @@ run_supervisor() {
     local resident_active=${3:-0} resident_reply resident_lost tun_verified
     local direct_seq=0 direct_identity
     local uplink= delay=0 healthy_since= network_wait_pid= network_woke=0
-    local child started age was_ready mode_restored failure last_failure mode
+    local child= shell_child=0 started age was_ready mode_restored failure last_failure mode
     local sample decision action
     local current_uplink route_failed policy_stamp policy_applied
     local last_uplink handoff_pending
@@ -416,9 +465,8 @@ run_supervisor() {
         write_state waiting_network
         wait_boot_uplink || return 0
     fi
-    # Rust drives the lifecycle. Keep the daemon PID, locks, signal traps
-    # and Android operations in this shell. A lost reply can be recomputed
-    # from phase/outcome without repeating the completed side effect.
+    # The shell keeps daemon identity, locks, signal traps and Android hooks.
+    # Only transitions can be replayed. A lost launch reply requires cleanup.
     local phase=init outcome=start instruction
     while :; do
         if resident_request complete "$outcome"; then
@@ -446,7 +494,7 @@ EOF
             clean|clean-startup|clean-now)
                 cancel_network_wait
                 stop_core && clean_routes || fail 'Could not stop the previous core.'
-                wait "$child" 2>/dev/null || :
+                if [ "${shell_child:-0}" = 1 ]; then wait "$child" 2>/dev/null || :; fi
                 outcome=cleaned
                 if [ "$phase" = clean-startup ] && [ "$startup_fallback" = 1 ] && [ -x "$CORE" ]; then
                     outcome=compatible
@@ -458,6 +506,10 @@ EOF
                 save_pid daemon "$$" "$backend" || fail 'Could not record supervisor backend.'
                 outcome=switched ;;
             retry)
+                if native_core_layout; then
+                    recover_core || fail 'Cannot verify core recovery state.'
+                    continue
+                fi
                 write_state retrying
                 outcome=elapsed
                 if [ "$delay" = 0 ]; then
@@ -494,17 +546,10 @@ supervisor_launch() {
             prepare_game || fail 'Could not prepare game acceleration routes.'
             direct_identity=initial
             publish_direct_network "$uplink"
-            MINCLASH_GAME_COMPAT="$game_compat" \
-            MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
-                "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
-        else
-            SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
-                "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
         fi
-        child=$!
         last_uplink=
         handoff_pending=0
-        if save_pid core "$child"; then
+        if launch_core; then
             started=$(runtime_now)
             age=0
             last_failure=ok
@@ -514,8 +559,6 @@ supervisor_launch() {
             healthy_since=-
             outcome=started
         else
-            kill -TERM "$child" 2>/dev/null || :
-            wait "$child" 2>/dev/null || :
             outcome=unrecorded
         fi
     fi
@@ -526,6 +569,7 @@ supervisor_probe() {
     # Mihomo handles uplink changes in place. Rebuild only if routing
     # or the controller actually fails its health checks.
     if ! resident_begin; then
+        case "$outcome" in exited|early-exit) return 0 ;; esac
         if ! read_pid core >/dev/null; then
             outcome=exited
             [ "$was_ready" = 1 ] || outcome=early-exit
@@ -540,7 +584,7 @@ supervisor_probe() {
         uplink=$(uplink_snapshot)
     fi
     [ "$uplink" = "$last_uplink" ] || tun_verified=0
-    if [ "$backend" = rust ]; then publish_direct_network "$uplink"; fi
+    if [ "$backend" = rust ]; then publish_direct_network "$uplink" snapshot; fi
     if [ "$backend" = rust ] && [ "$uplink" != "$last_uplink" -o "$handoff_pending" = 1 ]; then
         # Recheck once on the next normal pass for dials already
         # in flight. Never delay the first sweep or restart TUN.
@@ -593,11 +637,14 @@ $uplink" in
     if [ "$route_failed" = 1 ]; then
         sample=route
         failure="required $backend TUN routing is unavailable"
+    elif native_core_layout; then
+        native_controller_check
     elif ! controller_probe; then
         sample=controller
         failure='Mihomo local controller is unavailable'
     elif [ "$mode_restored" = 0 ]; then
-        mode=$(cat "$DATA/mode" 2>/dev/null) || mode=
+        mode=$(tr 'A-Z' 'a-z' 2>/dev/null < "$DATA/mode") || mode=
+        mode=${mode%"$(printf '\r')"}
         case "$mode" in
             rule|global|direct)
                 apply_mode "$mode" || { sample=mode; failure='Mihomo could not restore the selected mode'; } ;;
@@ -619,15 +666,17 @@ $uplink" in
             fi
             policy_applied=1
         fi
-        : > "$DATA/controller-ready"
-        if [ -z "$uplink" ]; then
-            write_state waiting_network
+        if native_core_layout; then
+            native_publish_health || return 0
         else
-            write_state running
+            : > "$DATA/controller-ready"
+            if [ -z "$uplink" ]; then write_state waiting_network; else write_state running; fi
         fi
         with_hotspot_lock 0 sync_hotspot_status "$uplink" || :
         sync_notification
         startup_fallback=0
+    elif native_core_layout; then
+        native_publish_health || return 0
     else
         rm -f "$DATA/controller-ready"
         write_state starting
@@ -886,17 +935,17 @@ profile_session() {
 
 status_processes() {
     local summary heartbeat=-
-    hotspot_enabled= sent= received=
+    hotspot_enabled= sent= received= controller_ready=
     if [ "${1:-}" = status-notification ]; then heartbeat=$(runtime_now); fi
     if summary=$("$SUPERVISOR" --supervisor app-status "$DATA" "$BOOT_ID" "$heartbeat" 2>/dev/null); then
-        read -r state status_backend core_session hotspot_enabled hotspot_value hotspot_cause sent received <<EOF
+        read -r state status_backend core_session controller_ready hotspot_enabled hotspot_value hotspot_cause sent received <<EOF
 $summary
 EOF
         case "$status_backend" in
             go|rust|-) [ -n "$core_session" ] && return 0 ;;
         esac
     fi
-    hotspot_enabled=
+    hotspot_enabled= controller_ready=
     if [ "$heartbeat" != - ]; then notification_heartbeat_shell || :; fi
     status_backend=$(read_pid daemon backend) || status_backend=-
     core_session=$(read_pid core session) || core_session=-
@@ -934,7 +983,8 @@ case "${1:-}" in
         elif [ "$core_up" = 1 ] && has_ipv6_uplink "$(uplink_snapshot)"; then
             echo tun6_required=1
         fi
-        if [ "$core_up" = 1 ] && [ -S "$SOCKET" ] && [ -f "$DATA/controller-ready" ]; then
+        if [ "$controller_ready" = 1 ] || { [ -z "$controller_ready" ] && [ "$core_up" = 1 ] &&
+                [ -S "$SOCKET" ] && [ -f "$DATA/controller-ready" ]; }; then
             echo controller_ready=1
         fi
         if [ -s "$PROFILE" ]; then echo profile=1; else echo profile=0; fi

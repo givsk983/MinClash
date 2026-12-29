@@ -131,7 +131,8 @@ public final class SubscriptionUpdateJob extends JobService {
             finish(params, "旧 HTTP 订阅已跳过，请添加 HTTPS 链接", request, attempt, SubscriptionUpdateStatus.downloadFailure(error), false);
         } catch (Exception error) {
             String reason = SubscriptionUpdateStatus.downloadFailure(error);
-            boolean retryable = error instanceof Subscription.NetworkFailure || error instanceof DownloadRequest.Expired;
+            boolean retryable = error instanceof Subscription.NetworkFailure || error instanceof DownloadRequest.Expired
+                || error instanceof Subscription.HttpFailure http && http.retryable;
             finish(params, "更新失败 · " + reason, request, attempt, reason, retryable);
         }
     }

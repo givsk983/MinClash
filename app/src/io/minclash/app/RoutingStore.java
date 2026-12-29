@@ -1066,8 +1066,7 @@ final class RoutingStore {
         boolean switching = saved != null && state != null && !identity(saved).equals(identity(state));
         List<Controller.Group> nextSelections = switching ? new ArrayList<>() : new ArrayList<>(selections);
         if (state != null && (switching || !state.mix().isEmpty())) {
-            var preferences = context.getSharedPreferences("MainActivity",Context.MODE_PRIVATE);
-            var remembered = SelectorMemory.selections(SelectorMemory.parse(preferences.getString(SelectorMemory.KEY,"{}")),state);
+            var remembered = SelectorMemory.selections(SelectorMemory.parse(SelectionProvider.choices(context)),state);
             Set<String> live = new HashSet<>();
             for (var group : nextSelections) live.add(group.name());
             for (var group : remembered) if (!live.contains(group.name())) nextSelections.add(group);
@@ -1093,7 +1092,7 @@ final class RoutingStore {
             }
             if (pending != null) journal.clear();
             if (!reconnect && !nextSelections.isEmpty())
-                context.getSharedPreferences("MainActivity",Context.MODE_PRIVATE).edit().putBoolean(SelectorMemory.PENDING,true).apply();
+                SelectionProvider.pending(context);
             return method;
         } catch (Exception error) {
             if (pending != null) {

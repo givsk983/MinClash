@@ -16,7 +16,7 @@ final class ExperimentalFeatures {
     }
 
     static boolean enabled(Context context) {
-        return preferences(context).getBoolean(KEY, false);
+        return SelectionProvider.flag(context, KEY);
     }
 
     static void enable(Context context) {

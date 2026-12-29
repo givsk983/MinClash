@@ -218,7 +218,9 @@ int main(int argc, char **argv) {
     CHECK(recv(a, &c, 1, 0));
 
     int tag = 0;
-#ifdef UDP_SHORT_TRACE
+#ifdef UDP_CONTROL_LOAD
+    sample(a, b, 1, 10000, 3, ++tag);
+#elif defined(UDP_SHORT_TRACE)
     sample(a, b, 1, 8000, 1, ++tag);
     for (int i = 0; i < 3; i++) sample(a, b, 1, 50000, 3, ++tag);
 #elif defined(UDP_UPLINK)

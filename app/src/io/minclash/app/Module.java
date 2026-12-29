@@ -538,7 +538,7 @@ final class Module {
         String metadata = command == Command.STATUS || command == Command.STATUS_NOTIFICATION
             ? BundledModule.LAB_CHECK + " && echo migration_lab=1; "
                 + MANAGER_STATUS
-                + (command == Command.STATUS ? TEST_RUNTIME_INFO : "")
+                + TEST_RUNTIME_INFO
                 + "grep -E '^(version|revision|layout|bootstrapApi)=' $ACTIVE_PROP 2>/dev/null; "
                 + "if [ -f $MODDIR/.app-managed ] && [ -f $MODDIR/runtime.prop ]; then "
                 + "sed -n 's/^capabilities=/runtime_capabilities=/p' $MODDIR/runtime.prop; fi; "
@@ -639,6 +639,13 @@ final class Module {
     }
 
     static byte[] rootResult(Command command, byte[] raw, int exit) throws IOException {
+        int start = rootPayloadOffset(raw);
+        if (start < 0) throw commandFailure(command, "MINCLASH_NO_ROOT");
+        if (exit == 0) return java.util.Arrays.copyOfRange(raw, start, raw.length);
+        throw commandFailure(command, new String(raw, start, raw.length - start, StandardCharsets.UTF_8));
+    }
+
+    static int rootPayloadOffset(byte[] raw) {
         // Some su implementations print a banner before running the shell.
         int start = -1;
         outer: for (int i = 0; i <= raw.length - ROOT_MARKER.length; i++) {
@@ -647,9 +654,7 @@ final class Module {
             start = i + ROOT_MARKER.length;
             break;
         }
-        if (start < 0) throw commandFailure(command, "MINCLASH_NO_ROOT");
-        if (exit == 0) return java.util.Arrays.copyOfRange(raw, start, raw.length);
-        throw commandFailure(command, new String(raw, start, raw.length - start, StandardCharsets.UTF_8));
+        return start;
     }
 
     private static boolean profileCheck(Command command) {
@@ -737,7 +742,7 @@ final class Module {
                     writeFailure = error.getCause() instanceof IOException io ? io : new IOException(error.getCause());
                 }
             }
-            if (writeFailure != null && result.size() == ROOT_MARKER.length && process.waitFor(1, TimeUnit.SECONDS)
+            if (writeFailure != null && rootPayloadOffset(result.toByteArray()) == result.size() && process.waitFor(1, TimeUnit.SECONDS)
                 && process.exitValue() == 0) throw writeFailure;
             return result.toByteArray();
         } catch (InterruptedException error) {

@@ -45,6 +45,60 @@ class PatchPlan:
             (self.source / path).write_text(code, encoding="utf-8", newline="\n")
 
 
+def patch_android_reload(plan, overlay, routes, tunnel):
+    replace = plan.replace
+    stats = "crates/meow-tunnel/src/statistics.rs"
+    plan.add("crates/meow-api/src/android_reload.rs", overlay / "android_reload.rs")
+    replace(routes, "async fn put_configs(", '''#[path = "android_reload.rs"]
+mod android_reload;
+
+async fn put_configs(''')
+    replace(routes, "CancelTrackedTcp { mode: Option<TunnelMode> },",
+            "CancelTrackedTcp { mode: Option<TunnelMode>, apps: Option<std::collections::HashSet<String>> },")
+    replace(routes, "install: RouteInstall::CancelTrackedTcp { mode },", '''install: RouteInstall::CancelTrackedTcp {
+                mode,
+                apps: if minclash_module_trial() && !force && mode.is_none_or(|m| m == state.tunnel.mode()) {
+                    android_reload::affected(&state.raw_config.read(), &raw_config)
+                } else { None },
+            },''')
+    replace(routes, '''RouteInstall::CancelTrackedTcp { mode } => {
+                    let n = state.tunnel.reload_routing(''', '''RouteInstall::CancelTrackedTcp { mode, apps } => {
+                    let n = state.tunnel.reload_routing_for_apps(
+                        apps.as_ref(),''')
+    # Keep the generation barrier and the original DNS exception for all reloads.
+    signature = plan.section(tunnel, "    pub fn reload_routing(", "        // A `type: dns` leaf's conn is an in-process")
+    replace(tunnel, signature, signature + '''        self.reload_routing_for_apps(None, proxies, rules, sub_rules, mode, dialer_registry)
+    }
+
+''' + signature.replace("reload_routing(", "reload_routing_for_apps(").replace(
+        "&self,", "&self,\n        apps: Option<&std::collections::HashSet<String>>,"))
+    replace(tunnel, "\n            .close_connections_counted_where(|leaf| match leaf {",
+            "\n            .close_connections_for_apps(apps, |leaf| match leaf {")
+    anchor = "    pub fn close_connections_counted_where("
+    signature = plan.section(stats, anchor, "        let mut closed = 0;\n        // Signal and remove under the same shard lock.")
+    replace(stats, signature, signature + '''        self.close_connections_for_apps(None, should_close)
+    }
+
+    pub(crate) fn close_connections_for_apps(
+        &self,
+        apps: Option<&std::collections::HashSet<String>>,
+        should_close: impl Fn(Option<&str>) -> bool,
+    ) -> usize {
+        if apps.is_some_and(|names| names.is_empty()) { return 0; }
+        // Headless entries lack attribution and still take the cold path.
+''')
+    replace(stats, "            if !should_close(info.chains.first().map(std::convert::AsRef::as_ref)) {",
+            '''            if let Some(names) = apps {
+                let meta = &info.metadata;
+                if !meta.process.is_empty() {
+                    if !names.contains(&meta.process.to_ascii_lowercase()) { return true; }
+                } else if meta.uid.is_some_and(|uid| uid < 10000) {
+                    return true;
+                }
+            }
+            if !should_close(info.chains.first().map(std::convert::AsRef::as_ref)) {''')
+
+
 def apply(source):
     overlay = Path(__file__).with_name("meow-patches")
     plan = PatchPlan(source)
@@ -245,6 +299,20 @@ async fn attach_android_owner(tunnel: &Tunnel, metadata: &mut Metadata, src: Soc
         replace(tun + "mod.rs", f"fn {function}(", f'#[cfg(any(not(target_os = "android"), test))]\nfn {function}(')
 
     routes = "crates/meow-api/src/routes.rs"
+    # Only the requesting overview probe opts into HEAD. Never change
+    # subscription health checks or the global unified-delay setting.
+    health = "crates/meow-proxy/src/health.rs"
+    replace(health, "async fn send_get_and_check<S>(",
+            "tokio::task_local! { pub static MINCLASH_HEAD: bool; }\n\nasync fn send_get_and_check<S>(")
+    replace(health, '    send_request(&mut stream, parsed, "GET", "close").await?;',
+            '    let method = if MINCLASH_HEAD.try_with(|head| *head).unwrap_or(false) { "HEAD" } else { "GET" };\n'
+            '    send_request(&mut stream, parsed, method, "close").await?;')
+    replace(routes, "struct DelayParams {\n    url:", "struct DelayParams {\n    method: Option<String>,\n    url:")
+    replace(routes, "    match probe_and_record(&proxy, &url, expected.as_deref(), timeout).await {",
+            '    let head = params.method.as_deref() == Some("HEAD");\n'
+            '    let request = probe_and_record(&proxy, &url, expected.as_deref(), timeout);\n'
+            '    match meow_proxy::health::MINCLASH_HEAD.scope(head, request).await {')
+    patch_android_reload(plan, overlay, routes, tunnel)
     plan.add("crates/meow-api/src/minclash_api.rs", overlay / "minclash_api.rs")
     apply_app_traffic(replace)
     replace(routes, "fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {", '''fn dns_uses_runtime_refs(raw: &RawConfig) -> bool {
@@ -383,15 +451,58 @@ pub mod android_direct;''')
     plan.replace(common + "socket_protect.rs", "    const STAGGER: Duration = Duration::from_millis(250);",
                  '''    let stagger = Duration::from_millis(250);
     #[cfg(target_os = "android")]
-    let stagger = if crate::android_direct::active()
+    let direct_dual = crate::android_direct::active()
         && addrs.iter().any(|a| a.ip().to_canonical().is_ipv4())
-        && addrs.iter().any(|a| a.ip().to_canonical().is_ipv6())
+        && addrs.iter().any(|a| a.ip().to_canonical().is_ipv6());
+    #[cfg(target_os = "android")]
+    let stagger = if direct_dual
     {
         Duration::from_millis(100)
     } else {
         stagger
     };''')
     plan.replace(common + "socket_protect.rs", "next = now + STAGGER.min(", "next = now + stagger.min(")
+    scheduler = common + "socket_protect.rs"
+    plan.replace(scheduler, "    let mut next = Instant::now();", '''    #[cfg(target_os = "android")]
+    let mut recovery = crate::android_direct::Recovery::default();
+    let mut next = Instant::now();''')
+    plan.replace(scheduler, "                    match timeout_at(attempt_deadline, &mut attempt).await {",
+                 "                    let result = match timeout_at(attempt_deadline, &mut attempt).await {")
+    plan.replace(scheduler, '''                    }
+                });
+                // Compress staggering''', '''                    };
+                    (addr, result)
+                });
+                // Compress staggering''')
+    plan.replace(scheduler, '''                match result.expect("pending candidate") {
+                    Ok(stream) => return Ok(stream),
+                    Err(error) => last_err = crate::MeowError::prefer_errno_io(last_err, error),
+                }''', '''                let (_addr, result) = result.expect("pending candidate");
+                match result {
+                    Ok(stream) => {
+                        #[cfg(target_os = "android")]
+                        crate::android_direct::connected(_addr);
+                        return Ok(stream);
+                    }
+                    Err(error) => {
+                        #[cfg(target_os = "android")]
+                        if direct_dual && (!ordered.is_empty() || !pending.is_empty()) {
+                            recovery.failed(_addr, &error);
+                        }
+                        last_err = crate::MeowError::prefer_errno_io(last_err, error);
+                    }
+                }''')
+    plan.replace(scheduler, "            () = sleep_until(next), if pending.len() < 2 && !ordered.is_empty() => {}",
+                 '''            () = sleep_until(next), if pending.len() < 2 && !ordered.is_empty() => {}
+            addr = async {
+                #[cfg(target_os = "android")]
+                { return recovery.next().await; }
+                #[cfg(not(target_os = "android"))]
+                std::future::pending::<SocketAddr>().await
+            }, if pending.len() == 1 && ordered.is_empty() => {
+                ordered.push_back(addr);
+                next = Instant::now();
+            }''')
 
 
 def apply_syn_feedback(plan, overlay):
@@ -510,12 +621,16 @@ mod android_feedback;''')
                 feedback: feedback.clone(),
                 #[cfg(target_os = "android")]
                 direct: Arc::clone(&uplink.direct),
+                #[cfg(target_os = "android")]
+                grant: Arc::clone(&uplink.grant),
                 rx,''')
     replace(udp, "    let FlowSpec {", '''    let FlowSpec {
         #[cfg(target_os = "android")]
         feedback,
         #[cfg(target_os = "android")]
-        direct,''')
+        direct,
+        #[cfg(target_os = "android")]
+        grant,''')
     for spaces, exit_flow in ((16, "break 'flow"), (28, "break")):
         pad = " " * (spaces + 4)
         anchor = pad + exit_flow + ' Err(format!("upstream write {dst_addr}: {e}"));'
@@ -528,7 +643,7 @@ if uid.is_some() && conn.minclash_raw_udp() {
     if fixtures.count("run_udp(\n") != 5 or fixtures.count("FlowSpec {\n") != 2:
         raise RuntimeError("Unexpected TUN UDP test fixtures")
     replace(udp, fixtures, fixtures.replace("run_udp(\n", 'run_udp(\n            #[cfg(target_os = "android")] std::sync::Weak::new(),\n')
-            .replace("FlowSpec {\n", 'FlowSpec {\n            #[cfg(target_os = "android")] feedback: std::sync::Weak::new(),\n            #[cfg(target_os = "android")] direct: Default::default(),\n'))
+            .replace("FlowSpec {\n", 'FlowSpec {\n            #[cfg(target_os = "android")] feedback: std::sync::Weak::new(),\n            #[cfg(target_os = "android")] direct: Default::default(),\n            #[cfg(target_os = "android")] grant: Default::default(),\n'))
 
 
 def apply_udp_uplink(tun, replace):
@@ -541,7 +656,9 @@ def apply_udp_uplink(tun, replace):
         let (udp_in_tx, udp_in_rx) = tokio::sync::mpsc::channel(ingress);''')
     replace(udp, "struct FlowSpec {", '''struct FlowSpec {
     #[cfg(target_os = "android")]
-    direct: Arc<std::sync::atomic::AtomicBool>,''')
+    direct: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(target_os = "android")]
+    grant: Arc<super::android_udp::Grant>,''')
     replace(udp, "        let (tx, rx) = mpsc::channel(FLOW_QUEUE);", '''        #[cfg(target_os = "android")]
         let uplink = super::android_udp::Uplink::default();
         #[cfg(target_os = "android")]
@@ -594,6 +711,7 @@ def apply_udp_uplink(tun, replace):
                             let mut current = data;
                             let mut remaining = 7;
                             loop {
+                                grant.drained(rx.capacity());
                                 if flush.is_flushed() { break 'flow Ok(()); }
                                 let result = conn.minclash_try_write(&current, &dst_addr);
                                 if !matches!(&result, Some(Ok(n)) if *n == current.len()) {
@@ -1074,13 +1192,22 @@ pub mod system_dns;''')
         replace("crates/meow-dns/src/server.rs", key, "pub " + key)
     for spaces in (40, 36):
         pad = " " * spaces
-        key = "meow_dns::server::serve_tcp_stream(\n" + pad + "stream,\n" + pad + "tunnel.resolver_slot(),"
-        replace(tun + "mod.rs", key, "private_dns::serve_tcp(\n" + pad + "stream, &tunnel, src, dst,")
+        prefix = pad[:-4]
+        invocation = "meow_dns::server::serve_tcp_stream(\n" + pad + "stream,\n" + pad + "tunnel.resolver_slot(),\n" + pad + "dns_budget,\n" + prefix + ")\n" + prefix + ".await"
+        replace(tun + "mod.rs", prefix + "if let Err(e) = " + invocation,
+                prefix + '#[cfg(not(target_os = "android"))]\n' + prefix + "let dns_result = " + invocation + ";\n"
+                + prefix + '#[cfg(target_os = "android")]\n' + prefix
+                + "let dns_result = private_dns::serve_tcp(stream, &tunnel, src, dst, dns_budget).await;\n"
+                + prefix + "if let Err(e) = dns_result")
     key = "        if hijack {\n            let resolver = tunnel.resolver();"
     replace(tun + "udp.rs", key, key + '''
             #[cfg(target_os = "android")]
             if resolver.private_apps.is_some() {
-                let uid = super::android_owner::lookup(Network::Udp, src, dst).await.map(|o| o.uid);
+                let owner = match checked.flatten() {
+                    Some(owner) => Some(owner),
+                    None => super::android_owner::lookup(Network::Udp, src, dst).await,
+                };
+                let uid = owner.map(|o| o.uid);
                 if let Some(path) = super::private_dns::route(&tunnel, uid) {
                     let Ok(permit) = Arc::clone(&hijack_permits).try_acquire_owned() else {
                         note_hijack_drop(&hijack_dropped);

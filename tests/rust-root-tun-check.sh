@@ -232,7 +232,7 @@ EOF
         revision=$(sed -n 's/^revision=//p' "$module/module.prop")
         if [ "$revision" -ge 40 ] && [ "$mode" = warm ]; then
             # A rule-only update leaves both physical route tables unchanged.
-            # The C waiter has three distinct successful completion reasons.
+            # The network waiter has three distinct successful completion reasons.
             helper=$module/bin/socket-request
             "$helper" --wait-network 1500 0 &
             waiter=$!

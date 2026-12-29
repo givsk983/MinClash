@@ -2,13 +2,54 @@
 //! anything is published. Unsupported layouts fall back to system ip as a unit.
 #[path = "policy_rule.rs"]
 mod policy;
+#[path = "routing.rs"]
+mod routing;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(super) use routing::{manage, hotspot_rules, destination_free};
 use std::fmt::Write;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 const IPV4: u8 = 2;
 const IPV6: u8 = 10;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+const NEW_LINK: u16 = 16;
 const NEW_ROUTE: u16 = 24;
 const NEW_RULE: u16 = 32;
+
+// A split or ambiguous default must not share direct-connection observations.
+fn shared_device(view: &str) -> Option<&str> {
+    let mut devices = [None, None];
+    for row in view.lines() {
+        let mut fields = row.split_ascii_whitespace();
+        let slot = match fields.next()? {
+            "-4" => 0, "-6" => 1, "default-rule" => continue, _ => return None,
+        };
+        if devices[slot].replace(fields.next()?).is_some() { return None; }
+    }
+    devices[0].filter(|_| devices[0] == devices[1])
+}
+
+fn global_address(body: &[u8], index: u32) -> Option<Option<String>> {
+    let header = body.get(..8)?;
+    if header[3] != 0 || word(&header[4..])? != index { return Some(None); }
+    let mut address = None;
+    let mut local = None;
+    attributes(&body[8..], |kind, value| {
+        match kind {
+            1 => address = Some(value),
+            2 => local = Some(value), // IFA_LOCAL wins on point-to-point links
+            _ => (),
+        }
+        Some(())
+    })?;
+    let bytes = local.or(address)?;
+    let ip = match header[0] {
+        IPV4 => Ipv4Addr::from(<[u8; 4]>::try_from(bytes).ok()?).to_string(),
+        IPV6 => Ipv6Addr::from(<[u8; 16]>::try_from(bytes).ok()?).to_string(),
+        _ => return None,
+    };
+    Some(Some(format!("{ip}/{}", header[1])))
+}
 
 fn word(bytes: &[u8]) -> Option<u32> {
     Some(u32::from_ne_bytes(bytes.try_into().ok()?))
@@ -18,7 +59,7 @@ fn half(bytes: &[u8]) -> u16 {
     u16::from_ne_bytes([bytes[0], bytes[1]])
 }
 
-fn attributes(mut data: &[u8], mut visit: impl FnMut(u16, &[u8]) -> Option<()>) -> Option<()> {
+fn attributes<'a>(mut data: &'a [u8], mut visit: impl FnMut(u16, &'a [u8]) -> Option<()>) -> Option<()> {
     while !data.is_empty() {
         let hdr = data.get(..4)?;
         let len = usize::from(half(hdr));
@@ -101,6 +142,7 @@ fn route(data: &[u8], out: &mut String, device: &mut impl FnMut(u32) -> Option<S
 // An incomplete or ambiguous set never authorizes skipping an active check.
 #[derive(Default)]
 struct TunRules {
+    saw_default: bool,
     verified: u8,
     conflict: bool,
 }
@@ -166,10 +208,32 @@ fn rule(data: &[u8], out: &mut String, tun: &mut TunRules) -> Option<()> {
 fn packet(data: &[u8], seq: u32, kind: u16, family: u8, out: &mut String, tun: &mut TunRules,
           device: &mut impl FnMut(u32) -> Option<String>) -> Option<bool> {
     walk(data, seq, kind, family, |payload| match kind {
-        NEW_ROUTE => route(payload, out, device),
+        NEW_ROUTE => {
+            // A conflict prevents skipping repair, but never discards a
+            // usable uplink snapshot or forces a second capture through ip.
+            tun.conflict |= routing::observe_table(payload, &mut tun.saw_default).is_none();
+            route(payload, out, device)
+        }
         NEW_RULE => rule(payload, out, tun),
         _ => None,
     })
+}
+
+// Validate framing before exposing any records to a stateful visitor.
+fn dump_fragment(mut data: &[u8], seq: u32, kind: u16, interrupted: &mut bool) -> Option<bool> {
+    while !data.is_empty() {
+        let hdr = data.get(..16)?;
+        let len = word(&hdr[..4])? as usize;
+        if len < 16 || word(&hdr[8..12])? != seq { return None; }
+        *interrupted |= half(&hdr[6..]) & 0x10 != 0;
+        data = data.get(len.checked_add(3)? & !3..)?;
+        match half(&hdr[4..]) {
+            3 if data.is_empty() => return Some(true),
+            msg if msg == kind => (),
+            _ => return None,
+        }
+    }
+    Some(false)
 }
 
 fn walk(mut data: &[u8], seq: u32, kind: u16, family: u8,
@@ -191,26 +255,15 @@ fn walk(mut data: &[u8], seq: u32, kind: u16, family: u8,
     Some(false)
 }
 
-// Notifications only invalidate a snapshot. Never derive a route from one.
-// A lost or malformed kernel datagram also requires a fresh snapshot.
-fn invalidates(mut data: &[u8]) -> bool {
-    loop {
-        let Some(hdr) = data.get(..16) else { return true };
-        let len = word(&hdr[..4]).unwrap() as usize;
-        let Some(body) = data.get(16..len) else { return true };
-        match half(&hdr[4..]) {
-            4 | 16 | 17 | 20 | 21 | 32 | 33 => return true, // overrun, link, address, rule
-            24 | 25 if body.len() < 12 || body[1] == 0 => return true, // default route
-            _ => {}
-        }
-        let next = len.saturating_add(3) & !3;
-        if next >= data.len() { return false; }
-        data = &data[next..];
-    }
-}
+#[path = "network_watch.rs"]
+mod network_watch;
+#[cfg(test)]
+use network_watch::invalidates;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(super) use network_watch::Watch;
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
-pub(super) use socket::{Watch, write_default, write_policy, write_batch, downstreams};
+pub(super) use socket::{available, write_default, write_policy, write_batch, downstreams, direct_addresses};
 
 // Match Android's tethering policy against the non-default LAN routes in
 // local_network (97). Neither a policy alone nor an upstream default is a LAN.
@@ -309,26 +362,22 @@ fn acknowledged(packet: &[u8], request: &[u8]) -> bool {
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod socket {
     use super::*;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
 
-    // Linux UAPI sockaddr_nl and pollfd, libc on Android ARM64.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Address { family: u16, pad: u16, pid: u32, groups: u32 }
-    #[repr(C)]
-    struct Poll { fd: i32, events: i16, revents: i16 }
+    use super::network_watch::{Address, Poll, poll, recvfrom, route_socket};
     unsafe extern "C" {
-        fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
         fn sendto(fd: i32, data: *const u8, len: usize, flags: i32, to: *const Address, size: u32) -> isize;
-        fn recvfrom(fd: i32, data: *mut u8, len: usize, flags: i32, from: *mut Address, size: *mut u32) -> isize;
-        fn poll(fds: *mut Poll, n: usize, timeout: i32) -> i32;
         fn if_indextoname(index: u32, name: *mut u8) -> *mut u8;
         fn if_nametoindex(name: *const std::ffi::c_char) -> u32;
     }
 
     pub(crate) fn write_default(family: &str, action: &str) -> Option<String> {
-        let index = unsafe { if_nametoindex(c"minclash0".as_ptr()) };
+        let index = tun_index();
+        change_default(family, action, index)
+    }
+
+    pub(super) fn change_default(family: &str, action: &str, index: u32) -> Option<String> {
         let msg = default_request(family, action, index)?;
         submit(&msg)
     }
@@ -349,11 +398,15 @@ mod socket {
 
     pub(crate) fn write_batch(args: &[&str]) -> Option<String> {
         let (op, rules) = policy::batch(args)?;
+        apply(op, &rules)
+    }
+
+    pub(super) fn apply(op: &str, rules: &[policy::Rule]) -> Option<String> {
         if rules.is_empty() { return Some("applied".into()); }
         let Some(socket) = route_socket() else { return Some("unsupported".into()) };
         let fd = socket.as_raw_fd();
         let mut messages = rules.iter().map(|r| r.request(op)).collect::<Option<Vec<_>>>()?;
-        let mut present = vec![op == "add"; messages.len()];
+        let mut present = vec![usize::from(op == "add"); messages.len()];
         if op == "del" {
             // One complete read per affected family. A failed or ambiguous
             // preflight must not leave half of the exemptions removed.
@@ -364,7 +417,9 @@ mod socket {
                     seq, NEW_RULE, family, |data| walk(data, seq, NEW_RULE, family, |body| {
                         let seen = policy::Rule::decode(body)?;
                         for (rule, found) in rules.iter().zip(&mut present) {
-                            rule.inspect(&seen, found)?;
+                            let mut exact = false;
+                            rule.inspect(&seen, &mut exact)?;
+                            if exact { *found += 1; }
                         }
                         Some(())
                     }))?;
@@ -372,14 +427,15 @@ mod socket {
         }
         // Reuse a single socket but require each ACK before installing the
         // next dependent rule. Never replay a partial batch through ip.
-        let mut submitted = false;
-        for (i, msg) in messages.iter_mut().enumerate() {
-            if !present[i] { continue; }
-            msg[8..12].copy_from_slice(&(i as u32 + 3).to_ne_bytes());
-            if !send_checked(fd, msg)? {
-                return (!submitted).then(|| "unsupported".into());
+        let mut seq = 3u32;
+        for (msg, count) in messages.iter_mut().zip(present) {
+            for _ in 0..count {
+                msg[8..12].copy_from_slice(&seq.to_ne_bytes());
+                if !send_checked(fd, msg)? {
+                    return (seq == 3).then(|| "unsupported".into());
+                }
+                seq += 1;
             }
-            submitted = true;
         }
         Some("applied".into())
     }
@@ -396,108 +452,29 @@ mod socket {
         if sent < 0 { return Some(false); }
         if sent != msg.len() as isize { return None; }
         // Once sent, never replay an uncertain write through another backend.
-        let mut ready = Poll { fd, events: 1, revents: 0 };
-        if unsafe { poll(&mut ready, 1, 150) } != 1 || ready.revents != 1 { return None; }
-        let mut sender = Address::default();
-        let mut len = size;
         let mut buf = [0; 512];
-        let n = unsafe { recvfrom(fd, buf.as_mut_ptr(), buf.len(), 0x20, &mut sender, &mut len) };
-        if n <= 0 || len != size || sender.family != 16 || sender.pid != 0 { return None; }
-        acknowledged(buf.get(..n as usize)?, msg).then_some(true)
+        let n = receive(fd, &mut buf, Instant::now() + Duration::from_millis(150))?;
+        acknowledged(&buf[..n], msg).then_some(true)
     }
 
-    unsafe extern "C" {
-        fn bind(fd: i32, addr: *const Address, size: u32) -> i32;
-        fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
-    }
-
-    fn subscribe() -> Option<OwnedFd> {
-        // LINK, IPv4 and IPv6 IFADDR, ROUTE and RULE (RTNLGRP_IPV6_RULE = 19).
-        let groups = 1 | 0x10 | 0x40 | 0x80 | 0x100 | 0x400 | (1 << 18);
-        let addr = Address { family: 16, groups, ..Address::default() };
-        let fd = route_socket()?;
-        (unsafe { bind(fd.as_raw_fd(), &addr, size_of::<Address>() as u32) } == 0).then_some(fd)
-    }
-
-    pub(crate) struct Watch {
-        network: Option<OwnedFd>,
-        core: Option<OwnedFd>,
-        deadline: Instant,
-        dirty: bool,
-    }
-
-    impl Watch {
-        pub(crate) fn network_only() -> Option<Self> {
-            Some(Self { network: Some(subscribe()?), core: None, deadline: Instant::now(), dirty: false })
-        }
-
-        pub(crate) fn new(pid: u32) -> Self {
-            // __NR_pidfd_open on Android arm64. Unsupported kernels still
-            // get the normal /proc identity check on each timed pass.
-            let raw = unsafe { syscall(434, pid as i32, 0i32) };
-            let dirty = raw < 0 && std::io::Error::last_os_error().raw_os_error() == Some(3);
-            let core = (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw as i32) });
-            Self { network: None, core, deadline: Instant::now(), dirty }
-        }
-
-        pub(crate) fn arm(&mut self, ms: u64) {
-            if self.network.is_none() { self.network = subscribe(); }
-            self.deadline = Instant::now() + Duration::from_millis(ms);
-        }
-
-        // Drain bursts together, but bound work even on a noisy interface.
-        fn drain(&mut self, fd: i32) {
-            let mut buf = [0u8; 16384];
-            for _ in 0..64 {
-                let mut src = Address::default();
-                let mut size = size_of::<Address>() as u32;
-                let n = unsafe { recvfrom(fd, buf.as_mut_ptr(), buf.len(), 0x20, &mut src, &mut size) };
-                if n < 0 {
-                    match std::io::Error::last_os_error().raw_os_error() {
-                        Some(11) => return, // EAGAIN
-                        Some(4) => continue,
-                        Some(105) => self.dirty = true, // ENOBUFS
-                        _ => { self.network = None; return; }
-                    }
-                } else if size == size_of::<Address>() as u32 && src.family == 16 && src.pid == 0 {
-                    self.dirty |= n as usize > buf.len() || invalidates(&buf[..n as usize]);
-                }
+    fn receive(fd: i32, buf: &mut [u8], deadline: Instant) -> Option<usize> {
+        let size = size_of::<Address>() as u32;
+        loop {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            if left.is_zero() { return None; }
+            let mut ready = Poll { fd, events: 1, revents: 0 };
+            let rc = unsafe { poll(&mut ready, 1, left.as_nanos().div_ceil(1_000_000) as i32) };
+            if rc < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
+            if rc != 1 || ready.revents != 1 { return None; }
+            let mut sender = Address::default();
+            let mut len = size;
+            // MSG_TRUNC returns the original length, so a short buffer fails closed.
+            let n = unsafe { recvfrom(fd, buf.as_mut_ptr(), buf.len(), 0x20, &mut sender, &mut len) };
+            if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
+            if n <= 0 || n as usize > buf.len() || len != size || sender.family != 16 || sender.pid != 0 {
+                return None;
             }
-            self.dirty = true;
-        }
-
-        fn poll_once(&mut self, timeout: i32) {
-            let mut fds = [&self.network, &self.core].map(|fd| Poll {
-                fd: fd.as_ref().map_or(-1, AsRawFd::as_raw_fd), events: 1, revents: 0,
-            });
-            let rc = unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout) };
-            if rc < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-                self.network = None;
-                self.core = None;
-                std::thread::sleep(Duration::from_millis(timeout as u64));
-                return;
-            }
-            if fds[1].revents & (1 | 16) != 0 { self.dirty = true; }
-            if fds[1].revents != 0 { self.core = None; }
-            if fds[0].revents & (1 | 8) != 0 { self.drain(fds[0].fd); }
-            if fds[0].revents & (16 | 32) != 0 { self.network = None; }
-        }
-
-        pub(crate) fn changed(&mut self) -> bool {
-            self.poll_once(0);
-            self.dirty
-        }
-
-        pub(crate) fn finish(&mut self, recheck: bool) {
-            if recheck {
-                self.deadline = self.deadline.min(Instant::now() + Duration::from_millis(200));
-            }
-            while !self.dirty {
-                let left = self.deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() { break; }
-                self.poll_once(left.as_millis().max(1) as i32);
-            }
-            self.dirty = false;
+            return Some(n as usize);
         }
     }
 
@@ -508,12 +485,7 @@ mod socket {
         std::str::from_utf8(&name[..end]).ok().map(str::to_owned)
     }
 
-    fn route_socket() -> Option<OwnedFd> {
-        // AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE
-        let raw = unsafe { socket(16, 3 | 0x80000 | 0x800, 0) };
-        if raw < 0 { return None; }
-        Some(unsafe { OwnedFd::from_raw_fd(raw) })
-    }
+    pub(crate) fn available() -> bool { route_socket().is_some() }
 
     pub(crate) fn downstreams() -> Option<String> {
         let mut result = Downstreams::default();
@@ -529,6 +501,35 @@ mod socket {
         capture_all(|i, data, seq, kind, family|
             packet(data, seq, kind, family, &mut dumps[i], &mut rules[i % 2], &mut device))?;
         Some((dumps, rules))
+    }
+
+    pub(super) fn rows(kind: u16, family: u8, visit: &mut impl FnMut(&[u8]) -> Option<()>) -> Option<()> {
+        let socket = route_socket()?;
+        dump(socket.as_raw_fd(), &mut vec![0; 65536], Instant::now() + Duration::from_millis(150),
+            1, kind, family, |data| walk(data, 1, kind, family, &mut *visit))
+    }
+
+    pub(crate) fn direct_addresses(view: &str) -> Option<String> {
+        let Some(dev) = shared_device(view) else { return Some("none".into()) };
+        let name = std::ffi::CString::new(dev).ok()?;
+        let index = unsafe { if_nametoindex(name.as_ptr()) };
+        if index == 0 { return None; }
+        let mut values = Vec::new();
+        for family in [IPV4, IPV6] {
+            rows(20, family, &mut |body| { // RTM_NEWADDR
+                if let Some(value) = global_address(body, index)? { values.push(value); }
+                Some(())
+            })?;
+        }
+        if device(index)?.as_str() != dev { return None; }
+        if values.is_empty() { return Some("none".into()); }
+        values.sort_unstable();
+        let reply = format!("addr {}", values.join(","));
+        (reply.len() < 4096).then_some(reply)
+    }
+
+    pub(super) fn tun_index() -> u32 {
+        unsafe { if_nametoindex(c"minclash0".as_ptr()) }
     }
 
     fn capture_all(mut visit: impl FnMut(usize, &[u8], u32, u16, u8) -> Option<bool>) -> Option<()> {
@@ -550,32 +551,36 @@ mod socket {
             mut consume: impl FnMut(&[u8]) -> Option<bool>) -> Option<()> {
         let kernel = Address { family: 16, ..Address::default() };
         let size = size_of::<Address>() as u32;
-        let mut request = [0u8; 28];
-        request[..4].copy_from_slice(&28u32.to_ne_bytes());
+        let size_bytes = match kind { NEW_LINK => 32, 20 => 24, _ => 28 };
+        let mut buffer = [0u8; 32];
+        let request = &mut buffer[..size_bytes];
+        request[..4].copy_from_slice(&(size_bytes as u32).to_ne_bytes());
         request[4..6].copy_from_slice(&(kind + 2).to_ne_bytes()); // RTM_GET*
         request[6..8].copy_from_slice(&0x301u16.to_ne_bytes()); // REQUEST | DUMP
         request[8..12].copy_from_slice(&seq.to_ne_bytes());
         request[16] = family;
-        if unsafe { sendto(fd, request.as_ptr(), request.len(), 0, &kernel, size) } != 28 {
-            return None;
-        }
-        loop {
-            let left = deadline.checked_duration_since(Instant::now())?;
-            let mut pfd = Poll { fd, events: 1, revents: 0 };
-            if unsafe { poll(&mut pfd, 1, left.as_millis() as i32) } != 1 || pfd.revents != 1 {
+        // Drain through DONE before retrying. Never mix records from two
+        // snapshots, extend the original deadline, or replay a write.
+        let mut snapshot = Vec::new();
+        for _ in 0..2 {
+            if Instant::now() >= deadline { return None; }
+            if unsafe { sendto(fd, request.as_ptr(), request.len(), 0, &kernel, size) } != size_bytes as isize {
                 return None;
             }
-            let mut sender = Address::default();
-            let mut addrlen = size;
-            // MSG_TRUNC returns the original length, so a short buffer fails closed.
-            let count = unsafe {
-                recvfrom(fd, buf.as_mut_ptr(), buf.len(), 0x20, &mut sender, &mut addrlen)
-            };
-            if count <= 0 || addrlen != size || sender.family != 16 || sender.pid != 0 {
-                return None;
+            snapshot.clear();
+            let mut interrupted = false;
+            loop {
+                let n = receive(fd, buf, deadline)?;
+                let done = dump_fragment(&buf[..n], seq, kind, &mut interrupted)?;
+                if !interrupted {
+                    if snapshot.len() + n > 4 * 1024 * 1024 { return None; }
+                    snapshot.extend_from_slice(&buf[..n]);
+                }
+                if done { break; }
             }
-            if consume(buf.get(..count as usize)?)? { return Some(()); }
+            if !interrupted { return consume(&snapshot)?.then_some(()); }
         }
+        None
     }
 }
 
@@ -599,6 +604,21 @@ pub(super) fn read(tun: &str, table: &str) -> Option<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn direct_network_requires_unique_dual_stack_and_global_local_address() {
+        let view = "-4 a via main\ndefault-rule -4 mark main\n-6 a via main\n";
+        assert_eq!(super::shared_device(view), Some("a"));
+        for other in ["-4 a", "-4 a\n-6 b", "-4 a\n-4 b\n-6 a"] {
+            assert_eq!(super::shared_device(other), None);
+        }
+        let mut body = [2,24,0,0,7,0,0,0, 8,0,1,0,192,0,2,1, 8,0,2,0,192,0,2,2];
+        assert_eq!(super::global_address(&body,7).unwrap().as_deref(),Some("192.0.2.2/24"));
+        assert_eq!(super::global_address(&body,8),Some(None));
+        assert_eq!(super::global_address(&body[..22],7),None);
+        body[3] = 253;
+        assert_eq!(super::global_address(&body,7),Some(None));
+    }
+
     use super::*;
 
     #[test]
@@ -693,6 +713,23 @@ mod tests {
         v[8..12].copy_from_slice(&1u32.to_ne_bytes());
         v.extend_from_slice(data);
         v
+    }
+
+    #[test]
+    fn interrupted_dump_discards_every_fragment_before_retry() {
+        let mut interrupted = false;
+        let row = message(NEW_ROUTE, &default_route());
+        let mut done = message(3, &[]);
+        assert_eq!(dump_fragment(&row, 1, NEW_ROUTE, &mut interrupted), Some(false));
+        done[6..8].copy_from_slice(&0x10u16.to_ne_bytes());
+        assert_eq!(dump_fragment(&done, 1, NEW_ROUTE, &mut interrupted), Some(true));
+        assert!(interrupted);
+        let mut clean = false;
+        let next = [row, message(3, &[])].concat();
+        assert_eq!(dump_fragment(&next, 1, NEW_ROUTE, &mut clean), Some(true));
+        assert!(!clean);
+        assert_eq!(dump_fragment(&next, 2, NEW_ROUTE, &mut clean), None);
+        assert_eq!(dump_fragment(&[0; 16], 0, NEW_ROUTE, &mut clean), None);
     }
 
     fn default_route() -> Vec<u8> {

@@ -12,13 +12,18 @@ fn command(binary: &str, args: &[&str]) -> Option<String> {
     let mut cmd = if Path::new("/system/bin/timeout").exists() {
         Command::new("/system/bin/timeout")
     } else {
-        let mut cmd = Command::new("/system/bin/toybox");
+        let applet = std::env::var_os("MINCLASH_TIMEOUT_APPLET")
+            .filter(|path| Path::new(path).is_absolute()).unwrap_or_else(|| "/system/bin/toybox".into());
+        let mut cmd = Command::new(applet);
         cmd.arg("timeout");
         cmd
     };
     let output = cmd.args(["-s", "KILL", "5", binary]).args(args)
         .stdin(Stdio::null()).stderr(Stdio::piped()).output().ok()?;
     if !output.status.success() { return None; }
+    if binary == "/system/bin/dumpsys" {
+        return Some(String::from_utf8_lossy(&output.stdout).trim_end().to_owned());
+    }
     Some(String::from_utf8(output.stdout).ok()?.trim_end().to_owned())
 }
 
@@ -140,7 +145,7 @@ impl Settings<'_> {
 
     fn bpf(&self) -> Option<String> {
         if let Some(state) = self.recent("hotspot-bpf-check", 30) {
-            if matches!(state.as_str(), "true" | "false" | "unknown") { return Some(state); }
+            if matches!(state.as_str(), "true" | "false") { return Some(state); }
         }
         let dump = if self.replay { self.load("bpf-live") }
             else { command("/system/bin/dumpsys", &["tethering"]) };
@@ -195,6 +200,8 @@ mod tests {
         let mut s = Settings { dir: &dir, boot: "a", now: 100, replay: true };
         assert_eq!(s.bpf().unwrap(), "unknown");
         s.save("bpf-live", "  mIsBpfEnabled: false\n").unwrap();
+        s.now = 101;
+        assert_eq!(s.bpf().unwrap(), "false");
         s.now = 99;
         assert_eq!(s.bpf().unwrap(), "false");
         s.save("bpf-live", "mIsBpfEnabled: true").unwrap();

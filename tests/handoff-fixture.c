@@ -2,6 +2,7 @@
 // All TCP peers are this process's own loopback listeners.
 #include <arpa/inet.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -28,17 +29,57 @@ static int client(const char *source, unsigned mark) {
     return fd;
 }
 
-int main(void) {
+static void check(int fd, int alive) {
+    ssize_t n = send(fd, "x", 1, MSG_NOSIGNAL);
+    assert(alive ? n == 1 : n < 0 && errno == EPIPE);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    int close4 = strchr(argv[1], '4') != NULL;
+    int close6 = strchr(argv[1], '6') != NULL;
+    // A different process owns an otherwise eligible connection.
+    int sync[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sync) == 0);
+    pid_t control = fork();
+    assert(control >= 0);
+    char byte;
+    if (control == 0) {
+        close(sync[0]);
+        int untouched = client(close4 ? "192.0.2.1" : "2001:db8:1::1", 0x1000000);
+        assert(write(sync[1], "r", 1) == 1);
+        if (read(sync[1], &byte, 1) != 1) _exit(1);
+        check(untouched, 1);
+        _exit(0);
+    }
+    close(sync[1]);
+    assert(read(sync[0], &byte, 1) == 1);
     int v4 = client("192.0.2.1", 0x1000000);
     int v6 = client("2001:db8:1::1", 0x1000000);
     int plain = client("192.0.2.1", 0);
     int wifi = client("198.51.100.1", 0x1000000);
+    int other = client("203.0.113.1", 0x1000000);
+    check(v4, 1);
+    check(v6, 1);
     puts("ready");
     fflush(stdout);
     assert(getchar() == 'x');
-    assert(send(v4, "x", 1, MSG_NOSIGNAL) < 0);
-    assert(send(v6, "x", 1, MSG_NOSIGNAL) == 1);
-    assert(send(plain, "x", 1, MSG_NOSIGNAL) == 1);
-    assert(send(wifi, "x", 1, MSG_NOSIGNAL) == 1);
+    check(v4, !close4);
+    check(v6, !close6);
+    int late4 = client("192.0.2.1", 0x1000000);
+    int late6 = client("2001:db8:1::1", 0x1000000);
+    check(late4, 1);
+    check(late6, 1);
+    puts("late");
+    fflush(stdout);
+    assert(getchar() == 'x');
+    check(late4, !close4);
+    check(late6, !close6);
+    check(plain, 1);
+    check(wifi, 1);
+    check(other, 1);
+    assert(write(sync[0], "x", 1) == 1);
+    int status;
+    assert(waitpid(control, &status, 0) == control && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     return 0;
 }

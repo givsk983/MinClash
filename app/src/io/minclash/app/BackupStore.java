@@ -125,6 +125,7 @@ final class BackupStore {
     boolean recoverPending() throws Exception {
         if (!journal.getBaseFile().isFile()) return false;
         try {
+            if (SelectionProvider.remote(context)) return SelectionProvider.recoverBackup(context);
             RestoreSnapshot snapshot;
             try (InputStream input = journal.openRead()) { snapshot = RestoreSnapshot.read(input); }
             rollback(snapshot);

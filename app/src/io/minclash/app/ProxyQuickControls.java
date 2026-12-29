@@ -360,8 +360,7 @@ final class ProxyQuickControls extends Dialog {
                 });
                 var app = rule.app();
                 var entry = new AppRouting.Entry(app.label(), app.packageName(), choice.target(), true, false, false);
-                boolean allowRoot = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
-                    .getBoolean(MainActivity.ROOT_INVENTORY, false);
+                boolean allowRoot = SelectionProvider.flag(context, MainActivity.ROOT_INVENTORY);
                 effect = AppRouting.Effect.read(context, List.of(entry), allowRoot);
             }
             var result = effect == null ? new AppRouting.QuickResult(choice, method, null)
@@ -386,8 +385,7 @@ final class ProxyQuickControls extends Dialog {
             var app = rule.app();
             var entry = new AppRouting.Entry(app.label(), app.packageName(), result.choice().target(), true, false, false);
             RoutingStore.WORKER.execute(() -> {
-                boolean allowRoot = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
-                    .getBoolean(MainActivity.ROOT_INVENTORY, false);
+                boolean allowRoot = SelectionProvider.flag(context, MainActivity.ROOT_INVENTORY);
                 var found = LiveConnections.inspectDisconnect(Collections.singletonList(entry), context, allowRoot, cutoff);
                 main.post(() -> {
                     if (!isShowing()) return;
@@ -430,8 +428,7 @@ final class ProxyQuickControls extends Dialog {
             String message;
             boolean success = false;
             try {
-                boolean allowRoot = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
-                    .getBoolean(MainActivity.ROOT_INVENTORY, false);
+                boolean allowRoot = SelectionProvider.flag(context, MainActivity.ROOT_INVENTORY);
                 int count = RoutingMutations.run(context, () ->
                     LiveConnections.disconnectBefore(Collections.singleton(packageName), context, allowRoot, cutoff));
                 message = count > 0 ? "已断开 " + count + " 条旧连接。" : "未找到能确认属于此应用的旧连接。";
@@ -564,7 +561,7 @@ final class ProxyQuickControls extends Dialog {
             }
         } else if (group != null) {
             for (String option : group.options()) {
-                if (option.toLowerCase(Locale.ROOT).contains(query) || Controller.outletLabel(option).contains(query)) {
+                if (option.toLowerCase(Locale.ROOT).contains(query) || Controller.outletLabel(option).toLowerCase(Locale.ROOT).contains(query)) {
                     options.add(new Outlet(option, Controller.outletLabel(option)));
                 }
             }

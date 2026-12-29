@@ -100,7 +100,7 @@ final class SubscriptionRequests {
 
     Subscription.HttpFailure limited(String header) {
         long now = System.currentTimeMillis();
-        long until = retryDeadline(header, now);
+        long until = boundedDeadline(header, now);
         if (until > now) {
             synchronized (active) { retryAt.merge(key, until, Math::max); }
         }
@@ -108,6 +108,11 @@ final class SubscriptionRequests {
     }
 
     private static long seconds(long millis) { return 1 + (millis - 1) / 1000; }
+
+    static long boundedDeadline(String header, long now) {
+        // Do not let a broken gateway pin this subscription for years.
+        return Math.min(retryDeadline(header, now), now + 86_400_000L);
+    }
 
     static long retryDeadline(String header, long now) {
         if (header == null) return 0;

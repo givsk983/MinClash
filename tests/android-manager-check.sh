@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # Run in nova-check's private mount tree. No manager install command is called.
 set -eu
-case "$PWD" in /data/local/tmp/minclash-nova.????????) ;; *) exit 1 ;; esac
+case "$PWD" in /data/local/tmp/minclash-nova.????????|/data/local/tmp/minclash-reinstall.????????) ;; *) exit 1 ;; esac
 [ "$(cat /data/adb/witness)" = "$PWD" ] && [ "$(stat -c %d:%i adb)" = "$(stat -c %d:%i /data/adb)" ] || exit 1
 unset KSU APATCH MAGISK_VER_CODE MINCLASH_BUSYBOX_SHELL
 mc_probe_only=1

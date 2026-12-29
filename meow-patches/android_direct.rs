@@ -17,6 +17,52 @@ pub fn active() -> bool {
     DIRECT.try_with(|v| *v).unwrap_or(false)
 }
 
+// One optional second chance inside a still-live dual-stack race. A route
+// error alone never starts a timer, keeps a request alive or sends traffic.
+// Only a later successful DIRECT dial to this exact endpoint can wake it.
+type Wins = tokio::sync::broadcast::Sender<SocketAddr>;
+static WINS: std::sync::OnceLock<Wins> = std::sync::OnceLock::new();
+
+pub fn connected(addr: SocketAddr) {
+    if active() {
+        if let Some(tx) = WINS.get().filter(|tx| tx.receiver_count() != 0) {
+            let _ = tx.send(addr);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Recovery {
+    waiting: Option<(SocketAddr, tokio::sync::broadcast::Receiver<SocketAddr>)>,
+    used: bool,
+}
+
+impl Recovery {
+    pub fn failed(&mut self, addr: SocketAddr, error: &io::Error) {
+        if self.used || !active() || !public(addr.ip())
+            || error.kind() != io::ErrorKind::NetworkUnreachable {
+            return;
+        }
+        let tx = WINS.get_or_init(|| tokio::sync::broadcast::channel(16).0);
+        self.waiting = Some((addr, tx.subscribe()));
+        self.used = true;
+    }
+
+    pub async fn next(&mut self) -> SocketAddr {
+        if let Some((addr, rx)) = self.waiting.as_mut() {
+            while let Ok(winner) = rx.recv().await {
+                if winner == *addr {
+                    let retry = *addr;
+                    self.waiting = None;
+                    return retry;
+                }
+            }
+            self.waiting = None;
+        }
+        std::future::pending().await
+    }
+}
+
 const WINDOW: Duration = Duration::from_secs(30);
 const OBSERVE: Duration = Duration::from_millis(800);
 const SHORT: Duration = Duration::from_millis(350);
@@ -38,6 +84,7 @@ struct Health {
 impl Health {
     fn update(&mut self, key: String) {
         if self.network != key {
+            self.changed.notify_waiters();
             *self = Self {
                 network: key,
                 epoch: self.epoch.wrapping_add(1),
@@ -152,19 +199,15 @@ pub fn sent(epoch: u64, dst: SocketAddr) {
     // marked connect only, no application data, no retries or timer loop.
     tokio::spawn(async move {
         if !reject_syn(epoch) { return; }
-        let start = Instant::now();
-        let result = tokio::time::timeout(OBSERVE, crate::connect_tcp(dst)).await;
+        // A background sample may outlive the fast application fallback.
+        // Its timeout must never extend the original degradation window.
+        let result = tokio::time::timeout(Duration::from_secs(2), crate::connect_tcp(dst)).await;
         let Ok(mut h) = STATE.lock() else { return; };
         h.update(network());
         if h.epoch != epoch { return; }
         match result {
             Ok(Ok(_)) => h.success(epoch, true),
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => h.success(epoch, true),
-            Err(_) => {
-                if let IpAddr::V6(ip) = dst.ip() {
-                    h.observe(epoch, (u128::from(ip) >> 96) as u32, start);
-                }
-            }
             _ => {}
         }
     });

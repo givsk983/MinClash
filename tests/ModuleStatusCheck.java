@@ -25,6 +25,8 @@ public final class ModuleStatusCheck {
         require(missingHelper.requiresProtectionCheck(), "missing first-use helper cannot disable checks");
         try { Module.firstPolicyScript(missingHelper.split); throw new AssertionError("missing identities"); }
         catch (IOException expected) { }
+        byte[] bannerOnly = "banner\nMINCLASH_ROOT_OK\n".getBytes();
+        require(Module.rootPayloadOffset(bannerOnly) == bannerOnly.length, "banner is not a reply");
         byte[] marker = "MINCLASH_ROOT_OK\n".getBytes();
         for (var command : new Module.Command[]{Module.Command.PROTECTION_POLICY, Module.Command.PROTECTION_GET}) {
             try { Module.rootResult(command, marker, 1); throw new AssertionError(); }

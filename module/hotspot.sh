@@ -56,7 +56,7 @@ hotspot_snapshot_traffic() {
 hotspot_interfaces() { hotspot_firewall scan -; }
 
 hotspot_native_settings() {
-    "$SUPERVISOR" --supervisor hotspot-settings "$1" "$DATA" "$BOOT_ID" "$(hotspot_now)" </dev/null 5>&- 6>&- 8>&- 9>&-
+    MINCLASH_TIMEOUT_APPLET="${BB:-/system/bin/toybox}" "$SUPERVISOR" --supervisor hotspot-settings "$1" "$DATA" "$BOOT_ID" "$(hotspot_now)" </dev/null 5>&- 6>&- 8>&- 9>&-
 }
 
 hotspot_bpf_ready() {

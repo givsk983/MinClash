@@ -56,12 +56,58 @@ rust_default_route() {
 }
 
 rust_trial_routes() {
-    local family rules route_plan game_plan batch_reply capture=$((FIRST_RULE + 1))
+    local family rules route_plan game_plan batch_reply capture=$((FIRST_RULE + 1)) mode=4
     if [ "${game_compat:-0}" = 1 ]; then capture=$((FIRST_RULE + 2)); fi
+    # A burst of Android notifications can repeat the same partial view.
+    # Keep existing capture until a normal health pass, without sleeping
+    # or postponing setup. runtime_now truncates uptime to whole seconds.
+    if [ -z "$1" ]; then
+        mode=offline
+        RUST_V6_RECOVERY=offline
+    elif has_ipv6_uplink "$1"; then
+        mode=46
+        RUST_V6_RECOVERY=
+    else
+        case "$1" in
+            '-4 wlan'*)
+                if [ -n "${RUST_V6_RECOVERY:-}" ]; then
+                    local now
+                    now=$(runtime_now) || return 1
+                    if [ "$RUST_V6_RECOVERY" = offline ]; then
+                        RUST_V6_RECOVERY=$((now + 2))
+                    fi
+                    if [ "$now" -lt "$RUST_V6_RECOVERY" ]; then
+                        mode=offline
+                    else
+                        RUST_V6_RECOVERY=
+                    fi
+                fi ;;
+            *) RUST_V6_RECOVERY= ;;
+        esac
+    fi
+    if [ "${route_journal:-0}" = 1 ]; then
+        local routing_reply
+        routing_native sync "$DATA" "$BOOT_ID" "${game_ids:-}" "$mode" "$capture" || return 1
+        case "$routing_reply" in
+            applied) RUST_V6_CLEANUP_PENDING=0; return 0 ;;
+            pending)
+                if [ "${RUST_V6_CLEANUP_PENDING:-0}" = 0 ]; then
+                    log 'Could not remove the inactive IPv6 TUN route. Retrying during normal health checks.'
+                fi
+                RUST_V6_CLEANUP_PENDING=1
+                return 0 ;;
+        esac
+    fi
     # Checking the link up flag also waits for the core to assign its addresses.
     "$IP" -o link show dev "$IFACE" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,|>)' || return 1
     for family in -4 -6; do
-        if [ "$family" = -6 ] && ! has_ipv6_uplink "$1"; then
+        # Preserve existing capture during a complete outage. Android can
+        # query an IPv6 resolver before the next uplink snapshot arrives.
+        if [ "$family" = -6 ] && [ "$mode" = offline ]; then
+            RUST_V6_CLEANUP_PENDING=0
+            continue
+        fi
+        if [ "$family" = -6 ] && [ "$mode" = 4 ]; then
             # A stale capture route must not take down working IPv4. Retry on the
             # next supervisor pass, without deleting any other route in the table.
             if "$IP" -6 route show table "$TABLE" 2>/dev/null | grep -Eq "^default dev $IFACE( |$)" &&

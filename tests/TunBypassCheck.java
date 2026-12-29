@@ -38,6 +38,13 @@ public final class TunBypassCheck {
         }
         byte[] restored = Profile.withPersonalRules(source, overrides, List.of(), Set.of());
         Profile.checkRustOnlyTun(restored);
+        Profile.checkRustOnlyTun("tun: {enable: true}\n".getBytes(StandardCharsets.UTF_8));
+        for (String selector : List.of("include-uid: [10236]", "exclude-uid: [10236]",
+                "exclude-package: []", "include-package: [com.example.chat]", "exclude-package: com.example.game",
+                "stack: [mips]")) {
+            byte[] legacy = ("tun:\n  enable: true\n  " + selector + "\n").getBytes(StandardCharsets.UTF_8);
+            reject(() -> Profile.checkRustOnlyTun(legacy), "legacy TUN " + selector);
+        }
         Profile.checkRustOnlyTun(Profile.withTunSettings(restored, new TunSettings("mips", 1360)));
         try {
             Profile.checkRustOnlyTun(merged);

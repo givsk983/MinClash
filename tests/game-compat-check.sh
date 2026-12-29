@@ -65,6 +65,14 @@ missing=
 if ensure_game_rules -6 '8801: vendor' blocked ||
    ensure_game_rules -6 '' 1 || ensure_game_rules -6 '' 01000; then exit 1; fi
 [ ! -s "$DATA/ops" ]
+# A lookalike jump target cannot satisfy the authorized UID.
+(
+    game_ids=10236
+    if ensure_game_rules -6 '8801: from all iif lo uidrange 10236-10236 goto 88100'; then exit 1; fi
+    [ ! -s "$DATA/ops" ]
+    ensure_game_rules -6 '7801: from all iif lo uidrange 10236-10236 goto 8810'
+    grep -Fqx -- '-6 rule add pref 8801 iif lo uidrange 10236-10236 goto 8810' "$DATA/ops"
+)
 # A new VPN/default route doesn't change package bindings or cause a restart.
 : > "$DATA/ops"
 check_game_binding

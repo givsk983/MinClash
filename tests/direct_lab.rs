@@ -139,6 +139,78 @@ async fn race_and_scope() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn handoff_during_pending_direct_dial() {
+    // H10: one family is silent. The other gets a route after 180 ms.
+    // Compare the original request with an independent post-route dial.
+    // Isolate this pair from parallel tests sharing the process-wide sender.
+    for late in [SocketAddr::new(v4(), 9443), SocketAddr::new(v6(1), 9443)] {
+        let silent = if late.is_ipv4() { SocketAddr::new(v6(1),9443) } else { SocketAddr::new(v4(),9443) };
+        let start = Instant::now();
+        let route = start + Duration::from_millis(180);
+        let dial = |a| async move {
+            if a == silent { pending::<()>().await; }
+            if Instant::now() < route {
+                return Err(io::ErrorKind::NetworkUnreachable.into());
+            }
+            sleep(Duration::from_millis(40)).await;
+            Ok(a)
+        };
+        let request = |addresses| async {
+            let answer = DIRECT.scope(true, updated(addresses, start+Duration::from_secs(5), dial)).await;
+            (answer, start.elapsed().as_millis())
+        };
+        let (old, fresh, missing) = tokio::join!(
+            request(vec![late, silent]),
+            async { tokio::time::sleep_until(route).await; request(vec![late, silent]).await },
+            request(vec![late])
+        );
+        assert_eq!(missing.0.unwrap_err().kind(),io::ErrorKind::NetworkUnreachable);
+        assert_eq!(missing.1,0);
+        assert_eq!(fresh.0.unwrap(),late);
+        assert_eq!(fresh.1,220);
+        println!("H10 late={late} old_ms={} new_ms={} missing_ms={}", old.1, fresh.1, missing.1);
+        assert_eq!(old.1,260);
+        assert_eq!(old.0.unwrap(),late);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_needs_exact_success_and_one_live_alternative() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let addr = SocketAddr::new(v4(), 8443);
+    let alt = SocketAddr::new(v6(2), 8443);
+    for (active, error, witness, count) in [
+        (true,io::ErrorKind::PermissionDenied,addr,1),
+        (true,io::ErrorKind::ConnectionRefused,addr,1),
+        (true,io::ErrorKind::NetworkUnreachable,SocketAddr::new(v4(), 8444),1),
+        (true,io::ErrorKind::NetworkUnreachable,alt,1),
+        (false,io::ErrorKind::NetworkUnreachable,addr,1),
+        (true,io::ErrorKind::NetworkUnreachable,addr,2),
+    ] {
+        let attempts = AtomicUsize::new(0);
+        let start = Instant::now();
+        let race = DIRECT.scope(active, updated(vec![addr,alt],start+Duration::from_secs(1),|a| {
+            let attempts = &attempts;
+            async move {
+                if a == alt { pending::<()>().await; }
+                attempts.fetch_add(1,Ordering::SeqCst);
+                Err::<(),_>(error.into())
+            }
+        }));
+        let signal = DIRECT.scope(true, async {
+            for _ in 0..3 {
+                sleep(Duration::from_millis(120)).await;
+                connected(witness);
+            }
+        });
+        let (outcome, ()) = tokio::join!(race, signal);
+        assert!(outcome.is_err());
+        assert_eq!(start.elapsed().as_millis(),1000);
+        assert_eq!(attempts.load(Ordering::SeqCst),count);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn bypass_and_expiry() {
     let addr = SocketAddr::new(v6(1), 443);
     let start = Instant::now();
@@ -234,6 +306,24 @@ async fn successful_probe_restores_without_an_application_handshake() {
     };
     assert_eq!(syn_epoch(v6(1)), Some(epoch));
     let target = SocketAddr::new(v6(1), 443);
+    let before = STATE.lock().unwrap().silent.clone();
+    sent(epoch, SocketAddr::new(v6(3), 443));
+    tokio::task::yield_now().await;
+    sleep(Duration::from_millis(2100)).await;
+    assert_eq!(STATE.lock().unwrap().silent, before);
+    sent(epoch, SocketAddr::new(v6(2), 443));
+    tokio::task::yield_now().await;
+    sleep(Duration::from_millis(1101)).await;
+    assert!(!reject_syn(epoch));
+    let epoch = {
+        let mut h = STATE.lock().unwrap();
+        h.update(String::new());
+        h.update(wifi());
+        let epoch = h.epoch;
+        h.success(epoch, false);
+        for i in 0..3 { h.observe(epoch, i, Instant::now()); }
+        epoch
+    };
     sent(epoch, target);
     tokio::task::yield_now().await;
     assert!(reject_syn(epoch));

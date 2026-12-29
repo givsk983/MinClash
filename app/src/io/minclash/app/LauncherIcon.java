@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.ToIntFunction;
 
 enum LauncherIcon {
     GRAPHITE("石墨灰", "LauncherGraphite", R.drawable.ic_launcher),
@@ -29,12 +30,25 @@ enum LauncherIcon {
     }
 
     static LauncherIcon current(Context context) {
+        LauncherIcon active = selected(context);
+        return active != null ? active : GRAPHITE;
+    }
+
+    // The artwork fallback is not evidence of an enabled launcher alias.
+    static LauncherIcon selected(Context context) {
         PackageManager packages = context.getPackageManager();
+        return resolve(icon -> packages.getComponentEnabledSetting(icon.component(context)));
+    }
+
+    static LauncherIcon resolve(ToIntFunction<LauncherIcon> state) {
+        boolean graphiteDefault = false;
         for (LauncherIcon icon : values()) {
-            if (packages.getComponentEnabledSetting(icon.component(context))
-                == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return icon;
+            int setting = state.applyAsInt(icon);
+            if (setting == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return icon;
+            if (icon == GRAPHITE && setting == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                graphiteDefault = true;
         }
-        return GRAPHITE;
+        return graphiteDefault ? GRAPHITE : null;
     }
 
     void select(Context context) {

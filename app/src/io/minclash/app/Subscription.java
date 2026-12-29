@@ -22,6 +22,16 @@ final class Subscription {
 
     static final class HttpFailure extends IOException {
         final int status;
+        final boolean retryable;
+
+        static String gatewayReason(int status) {
+            return switch (status) {
+                case 502 -> "订阅网关响应异常（HTTP 502）";
+                case 503 -> "订阅服务暂不可用（HTTP 503）";
+                case 504 -> "订阅网关超时（HTTP 504）";
+                default -> null;
+            };
+        }
 
         HttpFailure(int status) {
             this(status, 0);
@@ -30,8 +40,10 @@ final class Subscription {
         HttpFailure(int status, long waitSeconds) {
             super(status == 429 ? "订阅请求过于频繁（HTTP 429），" +
                 (waitSeconds > 0 ? "请在 " + waitSeconds + " 秒后重试。" : "请稍后重试。")
+                : gatewayReason(status) != null ? gatewayReason(status) + "，请稍后重试。"
                 : "订阅服务器返回 HTTP " + status + "，请检查链接是否有效。");
             this.status = status;
+            retryable = gatewayReason(status) != null && waitSeconds == 0;
         }
     }
 
@@ -76,7 +88,14 @@ final class Subscription {
     }
 
     static Download download(String address, DownloadRequest request, SubscriptionRequests.Origin origin) throws IOException {
-        return SubscriptionRequests.get(address, request, origin);
+        try {
+            return SubscriptionRequests.get(address, request, origin);
+        } catch (HttpFailure failure) {
+            // Scheduled updates own their retry budget. Reuse the manual request's
+            // cancellation and deadline, and rejoin any concurrent transfer.
+            if (origin != SubscriptionRequests.Origin.MANUAL || !failure.retryable) throw failure;
+            return SubscriptionRequests.get(address, request, origin);
+        }
     }
 
     static SubscriptionUsage usage(String address) throws IOException {
@@ -131,7 +150,11 @@ final class Subscription {
                 }
                 transfer.received(status);
                 if (status == 429) throw transfer.limited(connection.getHeaderField("Retry-After"));
-                if (status != 200) throw new HttpFailure(status);
+                if (status != 200) {
+                    long now = System.currentTimeMillis();
+                    long until = SubscriptionRequests.retryDeadline(connection.getHeaderField("Retry-After"), now);
+                    throw new HttpFailure(status, until > now ? 1 + (until - now - 1) / 1000 : 0);
+                }
                 SubscriptionUsage usage = SubscriptionUsage.parse(connection.getHeaderField("Subscription-Userinfo"), System.currentTimeMillis());
                 String name = SubscriptionName.fromHeaders(connection.getHeaderField("Profile-Title"),
                     connection.getHeaderField("Content-Disposition"), host);

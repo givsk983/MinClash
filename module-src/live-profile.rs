@@ -312,11 +312,6 @@ fn reload_body(yaml: &str) -> Vec<u8> {
     body
 }
 
-fn time_left(deadline: Instant) -> io::Result<Duration> {
-    deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
-        .ok_or_else(|| io::ErrorKind::TimedOut.into())
-}
-
 fn connect_controller(path: PathBuf) -> Result<UnixStream, Failure> {
     // A full AF_UNIX accept queue can block connect. This one-shot command exits on timeout,
     // releasing action.lock even if the controller has stopped accepting connections.
@@ -328,45 +323,10 @@ fn connect_controller(path: PathBuf) -> Result<UnixStream, Failure> {
         .map_err(|_| Failure::State)
 }
 
-fn reload(mut socket: UnixStream, body: &[u8]) -> io::Result<u16> {
+fn reload(socket: UnixStream, body: &[u8]) -> io::Result<u16> {
     let deadline = Instant::now() + CONTROLLER_TIMEOUT;
     let header = format!("PUT /configs HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    for mut bytes in [header.as_bytes(), body] {
-        while !bytes.is_empty() {
-            socket.set_write_timeout(Some(time_left(deadline)?))?;
-            match socket.write(bytes) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(written) => bytes = &bytes[written..],
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    let mut reply = [0; 8192];
-    let mut received = 0;
-    while received < reply.len() {
-        socket.set_read_timeout(Some(time_left(deadline)?))?;
-        match socket.read(&mut reply[received..]) {
-            Ok(0) => break,
-            Ok(count) => received += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-        let bytes = &reply[..received];
-        if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
-            let line = bytes.split(|byte| *byte == b'\n').next().ok_or_else(invalid_data)?;
-            let line = line.strip_suffix(b"\r").ok_or_else(invalid_data)?;
-            let mut fields = line.splitn(3, |byte| *byte == b' ');
-            if !matches!(fields.next(), Some(b"HTTP/1.0" | b"HTTP/1.1")) {
-                return Err(invalid_data());
-            }
-            let status = fields.next().filter(|code| code.len() == 3).ok_or_else(invalid_data)?;
-            return std::str::from_utf8(status).ok().and_then(|code| code.parse().ok())
-                .ok_or_else(invalid_data);
-        }
-    }
-    Err(invalid_data())
+    supervisor::controller::exchange(socket, header.as_bytes(), body, deadline)
 }
 
 fn apply(module: &Path, data: &Path, _busybox: &OsStr, input: impl BufRead) -> Result<(), Failure> {

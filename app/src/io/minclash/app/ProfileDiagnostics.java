@@ -45,10 +45,12 @@ final class ProfileDiagnostics {
         + "(obfs-password|server|port|password|uuid|cipher|psk|type|name|network|flow|private-key|public-key|"
         + "short-id|client-fingerprint|sni|host|path|url|token|interval|payload|proxies|rules|proxy-groups|"
         + "proxy-providers|rule-providers|dns|tun|nameserver|proxy-server-nameserver)\\b(?![-.])");
-    private static final Pattern ERROR = Pattern.compile(
-        "(?im)^(?:[ \\t]*(?:error:|fatal:|panic:)|.*?(?:\\blevel=(?:fatal|error)\\b|meow-rs stopped with an error))");
-    private static final Pattern NOISE = Pattern.compile(
-        "(?im)^.*?\\b(?:level=)?(?:warn(?:ing)?|debug|info|trace)\\b[: ](?:.*)$");
+    // Only a log prefix starts a new record. An indented cause can contain
+    // "parse error:" and node names can include words such as "info".
+    private static final Pattern LEVEL = Pattern.compile(
+        "^\\s*(?:(?:\\[?[0-9][0-9t:z.,+/-]*\\]?|time=\"[^\"]*\")\\s+){0,2}"
+        + "(?:level=|\\[)?(fatal|error|panic|warn(?:ing)?|debug|info|trace)(?=[:\\s\\]]|$)");
+    private static final Pattern HTTP = Pattern.compile("\\bhttp(?: status)?[ :]+([45][0-9]{2})\\b");
     private static final Pattern VERSION = Pattern.compile("v?[0-9]{1,6}(?:\\.[0-9]{1,6}){1,3}");
 
     static String version(String value) {
@@ -60,10 +62,20 @@ final class ProfileDiagnostics {
     static Reason diagnose(String log, boolean starting) {
         String text = ANSI.matcher(log).replaceAll("").toLowerCase(Locale.ROOT);
         // The core may have logged unrelated network warnings before the fatal error chain.
-        Matcher errors = ERROR.matcher(text);
-        int offset = 0;
-        while (errors.find()) offset = errors.start();
-        text = NOISE.matcher(text.substring(offset)).replaceAll("");
+        StringBuilder details = new StringBuilder();
+        for (String line : text.split("\n")) {
+            Matcher level = LEVEL.matcher(line);
+            if (level.find()) {
+                switch (level.group(1)) {
+                    case "fatal", "panic", "error" -> details.setLength(0);
+                    default -> { continue; }
+                }
+            } else if (line.contains("meow-rs stopped with an error")) {
+                details.setLength(0);
+            }
+            details.append(line).append('\n');
+        }
+        text = details.toString().trim();
         String location = "";
         Matcher line = LOCATION.matcher(text);
         if (line.find()) {
@@ -76,12 +88,16 @@ final class ProfileDiagnostics {
         if (reason == null) {
             reason = starting
                 ? new Reason("RUST_START", "Rust 内核未能完成启动前检查。请核对当前配置和模块安装状态。")
-                : new Reason("PROFILE_REJECTED", "内核拒绝了这份配置，未能从本次日志中识别具体原因。");
+                : text.isEmpty()
+                    ? new Reason("PROFILE_NO_DETAIL", "配置未通过校验，本次没有捕获到错误详情。请重试后立即查看内核日志。")
+                    : new Reason("PROFILE_REJECTED", "配置未通过校验。请查看内核日志末尾的错误及后续原因，反馈前请隐藏链接和节点凭据。");
         }
         return new Reason(reason.code(), reason.message() + location);
     }
 
     private static Reason classify(String text) {
+        if (text.contains("delegates policy to its supervisor") || text.contains("requires auto-route: false"))
+            return new Reason("TUN_ROUTE", "TUN 路由由模块管理，请检查 auto-route 和 TUN 高级设置。");
         if (text.contains("requires the default app tun routing policy and stack"))
             return new Reason("TUN_POLICY", "Rust 内核要求使用默认 TUN 路由和 mips 协议栈。请检查「TUN 高级设置」和应用绕过 TUN 的设置。");
         if (text.contains("without process paths"))
@@ -102,12 +118,34 @@ final class ProfileDiagnostics {
             return new Reason("CORE_KILLED", "校验进程被系统终止。请检查可用内存和系统进程限制。");
         if (text.contains("segmentation fault") || text.contains("panicked at") || text.contains("illegal instruction"))
             return new Reason("CORE_CRASH", "内核在校验时异常退出。请反馈模块版本和 Android 版本。");
-        if (text.contains("invalid cidr") || text.contains("invalid ip prefix"))
+        if (text.contains("invalid cidr") || text.contains("invalid ip prefix") || text.contains("not a cidr")
+                || text.contains("not a valid cidr") || text.contains("not a valid ipv6 cidr") || text.contains("bad prefix length"))
             return new Reason("CIDR", "配置中的 IP 网段格式无效。请检查 CIDR 地址和前缀长度。");
         if (text.contains("invalid regex") || text.contains("regex parse error") || text.contains("invalid regular expression"))
             return new Reason("REGEX", "配置中的正则表达式无效。请检查过滤条件和正则规则。");
         if (text.contains("unknown rule-set") || text.contains("not found rule-set") || text.contains("rule set") && text.contains("not found"))
             return new Reason("RULE_SET", "规则引用了不存在的规则集。请核对 RULE-SET 与 rule-providers 中的名称。");
+        if (text.contains("is not a known proxy or group"))
+            return new Reason("PROXY_REFERENCE", "下载出口引用了不存在的节点或代理组，请检查提供者的 proxy 设置。");
+        if (text.contains("proxy-provider") || text.contains("rule-provider") || text.contains("fetching ")
+                || text.contains("http provider") || text.contains("file provider")) {
+            Matcher http = HTTP.matcher(text);
+            if (http.find())
+                return new Reason("RESOURCE_HTTP", "校验时下载配置依赖的资源失败（HTTP " + http.group(1)
+                    + "）。请检查资源链接和下载出口。");
+            if (text.contains("timed out") || text.contains("fetch deadline") || text.contains("connection refused")
+                    || text.contains("network is unreachable") || text.contains("dns lookup failed"))
+                return new Reason("RESOURCE_NETWORK", "校验时无法连接配置依赖的数据源。请检查下载出口、DNS 和网络。");
+            if (text.contains("requires a 'url'") || text.contains("requires a 'path'"))
+                return new Reason("PROVIDER_SOURCE", "提供者缺少来源，请检查 HTTP 类型的 url 或文件类型的 path。");
+        }
+        if (text.contains("rule-set yaml") || text.contains("rule-set 'payload'") || text.contains("mrs parse error")
+                || text.contains("rule-set entry error"))
+            return new Reason("RULE_PAYLOAD", "规则集内容无效，请核对 rule-providers 的格式、行为和文件内容。");
+        if (text.contains("subscription missing 'proxies'") || text.contains("subscription root is not a mapping")
+                || text.contains("'proxies' is not a sequence") || text.contains("provider content is not a proxy list")
+                || text.contains("subscription body is not utf-8"))
+            return new Reason("PROVIDER_CONTENT", "节点数据格式无效，请检查节点提供者是否返回了包含 proxies 列表的 UTF-8 配置。");
         if (text.contains("failed to parse nameserver") || text.contains("no valid nameservers") || text.contains("nameserver-policy"))
             return new Reason("DNS_SERVER", "DNS 上游地址或 nameserver-policy 配置无效，请检查地址格式和引用的出口。");
         if (text.contains("references unknown provider") || text.contains("proxy-provider") && text.contains("not found"))
@@ -117,7 +155,8 @@ final class ProfileDiagnostics {
         if (text.contains("references unknown proxy") || text.contains("unknown proxy '")
                 || text.contains("proxy") && (text.contains("not found") || text.contains("does not exist")))
             return new Reason("PROXY_REFERENCE", "配置引用了不存在的节点或代理组。请核对代理组和分流规则中的出口名称。");
-        if (text.contains("circular reference") || text.contains("cycle detected") || text.contains("proxy group loop"))
+        if (text.contains("circular reference") || text.contains("cycle detected") || text.contains("proxy group loop")
+                || text.contains("dialer-proxy points to itself"))
             return new Reason("CYCLE", "配置中存在循环引用。请检查代理组、代理链和域名别名。");
         if (text.contains("unsupported proxy type") || text.contains("unsupport proxy type"))
             return new Reason("PROXY_TYPE", "内核不支持此节点的代理协议。请检查 proxies 中的 type。");
@@ -147,7 +186,8 @@ final class ProfileDiagnostics {
             return new Reason("DUPLICATE", "配置中有重复的字段或名称。请检查 YAML 键名、节点名和代理组名。");
         if (text.contains("rules: failed to parse") || text.contains("invalid rule"))
             return new Reason("RULE", "分流规则格式有误或类型不受支持，请检查 rules 中的规则类型和参数。");
-        if (text.contains("yaml:") || text.contains("yaml error") || text.contains("did not find expected")
+        if (text.contains("yaml:") || text.contains("yaml error") || text.contains("yaml parse error")
+                || text.contains("provider yaml is malformed") || text.contains("did not find expected")
                 || text.contains("mapping values are not allowed") || text.contains("could not find expected"))
             return new Reason("YAML", "内核无法解析 YAML，请检查缩进、冒号和列表格式。");
         if (text.contains("no such file or directory"))

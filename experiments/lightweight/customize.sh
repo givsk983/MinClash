@@ -19,10 +19,13 @@
     [ -s "$pending/bootstrap/session.dex" ] || reject "Incomplete split ZIP. Export it again."
     chmod 444 "$pending/bootstrap/session.dex" || exit 1
     chmod 755 "$pending"/*.sh "$pending/bootstrap/"*.sh "$pending/bootstrap/protection" || exit 1
+    ui_print "MinClash: checking runtime, migration and saved profile..."
     report=$(/system/bin/sh "$pending/bootstrap/deploy.sh" prepare 2>&1) || {
-        ui_print "$report"
+        rc=$?
+        [ -z "$report" ] || ui_print "$report"
+        ui_print "MinClash: migration preflight failed (exit $rc)."
         exit 1
     }
-    [ -s "$pending/install-id" ] || exit 1
+    [ -s "$pending/install-id" ] || reject "Missing installation receipt."
 ) || abort "MinClash: installation stopped. Check the error above, staging permissions and available storage. Keep the existing module."
 ui_print "MinClash: prepared for the next boot."

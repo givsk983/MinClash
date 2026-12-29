@@ -1,0 +1,202 @@
+# MinClash 历史问题与回归清单
+
+截至 2026-12-29，基于 Git 历史至 `b3b3919`、[更新记录](CHANGELOG.md)、[兼容性回归矩阵](tests/COMPATIBILITY.md)、专项文档、本轮反馈和未发布改动整理。相同问题按触发条件合并，保留重要复发版本。范围限于有记录可追溯的现象。未归档的私聊、设备日志和外部反馈不在覆盖范围内。
+
+**使用方法**　先按症状查下表，再按编号搜索。每行最后一列给出复测动作或测试入口，文件名相对于 [tests](tests/)。版本默认指 App，模块单列或写在括号内，r 表示功能修订号。版本标示处理节点，首次发生版本不明时不推定受影响范围。
+
+| 先看什么 | 查哪些编号 |
+|---|---|
+| 更新失败、校验拒绝、导入或恢复后规则变了 | S01–S12、C01–C08 |
+| 保存后断流、应用出口不对、游戏或保护冲突 | R01–R11、P01–P06 |
+| 切网首包超时、部分图片打不开、发热或流量暴涨 | N01–N12、U01–U06 |
+| DNS、热点下游没网或可能绕过策略 | D01–D08、H01–H05 |
+| 无法安装、反复提示重装、开机或回退异常 | M01–M15 |
+| 概览、测速、通知、统计、桌面入口与实际不符 | A01–A13 |
+
+**状态**　「已修」有对应修复记录，限所列场景。「缓解」仍有外部依赖或复现边界。「限制」是必须保留的能力或安全边界。「候选」仅在本地改动或测试包中处理。「部分已修」有已发布处理和后续候选。「待查」尚无足够证据关闭。测试入口不代表已在每台手机执行。旧版行为以当时版本为准，现行要求见 [AGENTS.md](AGENTS.md)。
+
+## 仍需跟进
+
+| 编号与状态 | 已知证据 | 下一次如何确认 |
+|---|---|---|
+| S01 待查 | App 4.6.6、模块 1.3.3、Android API 37。配置页记有 HTTP 504，弹窗为 PROFILE_REJECTED。下载收到 504 会终止该次 HTTP 请求，该响应体不会送去校验。缺少操作时序和当次错误链。 | 分别记录自动更新、手动重试、切换已保存配置或改分流的时间。取当次脱敏校验日志，区分主订阅、依赖资源及进程退出。不能据此认定旧模块、系统版本或服务商配置有错。 |
+| R01 候选 · 模块 1.3.10 r52 | [H10-05](tests/COMPATIBILITY.md#h09-d-与-h10-05) 修复前真机空操作 4/4 复用，同配置热重载 4/4 重连，增删规则 4/4 重连，响应均为 200。 | h13 已通过双栈隔离和真机 TCP 复用、定向撤销对照。真实双栈分族、成功换代理出口和受保护 App 仍待验收。 |
+| A01 本次已定位 · h13 | 历史 Dozing 应用 UID 两域名 curl 7，Shell 和 Root 200。此次复现同一目标失败时厂商 REJECT 计数 0→1，仅唤醒后规则消失，请求 200。不能倒推全部旧样本。 | [H09-E](tests/COMPATIBILITY.md#h13-唤醒与候选回归) 两轮概览速率刷新、6/6 HTTPS 成功。遵守系统拒绝，不改模块。其他固件待验证。 |
+| N01 待查 | [轻量模块实测](tests/COMPATIBILITY.md) 中 NX769J 的 Wi-Fi 直连 IPv6 在运行、停服、恢复时均超时，停服时有 SYN 无 SYN-ACK。另一次默认代理换节点可恢复 IPv6，固定地区组和直连仍未证实恢复。 | 换 Wi-Fi、蜂窝或设备，分别测直连、指定组、主组的 IPv4/IPv6 TCP、TLS 和 DNS。核对实际出口，不能仅看双栈地址。 |
+| N02 部分验收 | [切网任务 H05、H06、H09](docs/network-handoff.zh-CN.md) 已测同一 Wi-Fi 恢复和唤醒概览。蜂窝仅 IMS、Wi-Fi 缺 IPv6，真实切网、双卡、受保护 App 和代理逐族出口待测。 | [h13](tests/COMPATIBILITY.md#h13-唤醒与候选回归) 隔离双向 160/160。逐项记录系统路由、首个可用出口、首个成功请求、旧连接与 DNS。禁止用固定延时隐藏失败。 |
+| D01 待查 | [私人出口 DNS 实测](docs/private-dns-validation.zh-CN.md) 首次保存曾报错，重新打开 App 后事务恢复。只有 Android 16 的实测记录。 | 首开、重开、重启后核对开关、隔离 UID 数、解析网络、服务器和实际请求。确认前不能依赖隔离。 |
+| M01 待查 | [分离式模块](docs/lightweight-module.zh-CN.md) 有真机及隔离验证，进程中断无法覆盖物理断电，模拟管理器无法覆盖所有固件。 | 分别补真实管理器、SKRoot、冷启动、断电恢复和损坏组件修复。核对配置、回滚槽、保护与自启。 |
+
+### R01 的候选修复与验收边界
+
+原重载路径会批量关闭受跟踪的 TCP 连接。按[差异判断](meow-patches/android_reload.rs)及[内核补丁](meow_patches.py)，无外部动态来源且配置等价时保留连接。仅变更可精确识别的 PROCESS-NAME 规则时，按受影响的应用缩小关闭范围。提供者内容可能独立变化、其他配置字段改变或规则不能安全归属时，保留保守处理。不能直接取消全部连接撤销操作。
+
+本地候选 h13 的 `build/h13/exits-reload.log` 第 69–80 行记录双栈隔离验证。相同配置及无关应用改动两组保留，要求关闭的三组执行关闭。仓库内可查[双栈保持与撤销用例](tests/traffic-check.sh)和 [TUN 探针](experiments/rust-core/examples/tun_probe.rs)。
+
+[真机重载探针](tests/android-reload-reuse.sh)及应用 UID 对照中，同配置 8/8 复用，增删规则时无关 Root 连接 4/4 复用。临时拒绝规则生效时目标 UID 请求被拒，撤销后恢复。当前 Wi-Fi 缺 IPv6 默认路由，代理延迟探测失败。待可用双栈及代理恢复后逐族核对实际出口，另测受保护应用。此修复限运行组件的 TCP 热重载，未调整 UDP、引导或 App 的应用规则写入逻辑。
+
+## 订阅、导入与反馈
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| S02 候选 · 4.6.6 本地 | 502、503、504 被笼统提示检查链接，自动任务漏掉网关故障。 | 手动在原截止时间内补试一次，自动沿用约 15 秒的一次重试，有有效等待要求则不补试。持续失败保留原配置。[SubscriptionRequestsCheck.java](tests/SubscriptionRequestsCheck.java) 覆盖恢复、持续失败、鉴权和等待头。 |
+| S03 候选 · 4.6.6 本地 | 旧失败与新操作同时显示，辅助订阅丢失失败阶段，迟到结果可能改写时间。 | 按订阅和尝试顺序记录成功、失败时间及安全反馈码，成功清除失败。旧记录无时间不补造。[SubscriptionUpdateStatusCheck.java](tests/SubscriptionUpdateStatusCheck.java) 对照乱序完成。 |
+| S04 候选 · 4.5.9 至本地 | Rust 日志中的警告、节点名或多行原因干扰分类。没有新日志与有日志但未识别曾共用反馈码。 | 区分 PROFILE_NO_DETAIL、PROFILE_REJECTED、RESOURCE_HTTP 等。识别提供者、规则集、CIDR、TUN、循环引用。[ProfileDiagnosticsCheck.java](tests/ProfileDiagnosticsCheck.java) 复测日志轮转、空日志、CRLF、敏感值及旧模块。 |
+| S05 已修 · 0.0.6、0.3.0 | 网络、证书、授权、格式错误混为一谈。明文订阅和 HTTPS 降级可能暴露凭据。 | 分开提示 DNS、连接、TLS、401/403、404/410 与 YAML 错误。保留旧配置，公网更新使用 HTTPS，拒绝降级及重定向循环。[DownloadRequestCheck.java](tests/DownloadRequestCheck.java)。 |
+| S06 已修 · 0.1.4、0.2.6 | 慢速正文、阻塞读取占住工作队列，取消后迟到结果仍可能提交。 | 下载与控制分离，60 秒总时限，提交前核对取消和代次。复测慢滴、断开、旋转、切换订阅后旧下载完成。[BackgroundWorkCheck.java](tests/BackgroundWorkCheck.java)。 |
+| S07 已修 · 0.3.1、4.5.6 | 自动更新碰上切网，手动、用量、提醒并发请求又触发 429。 | 共享在途请求，取消只影响该等待者。重试前核对开关、地址和配置代次。429 按 Retry-After 在进程内限流，测试秒数、日期、非法值。 |
+| S08 已修 · 0.1.8–0.2.6 | 刷用量误要求有效 YAML，旧请求覆盖较新额度，缓存失败连带阻止应用。 | 只读最终响应头，按 checkedAt 排序。缺字段时保留未知状态，刷新用量不替换配置。[SubscriptionUsageCheck.java](tests/SubscriptionUsageCheck.java)、[UsageOrderingCheck.java](tests/UsageOrderingCheck.java)。 |
+| S09 缓解 · 0.2.1、4.5.6、4.6.4 | 续费后到期信息陈旧，提醒重复请求或受后台限制延迟。 | 有效期内优先用本地快照，过期或未知再查，支持手动刷新。[SubscriptionReminderCheck.java](tests/SubscriptionReminderCheck.java) 检查独立开关、通知权限、续费和重启。系统调度不保证准点。 |
+| S10 已修 · 0.1.2、0.3.7–0.3.8 | 换订阅覆盖个人规则、已删除代理组仍被引用、离线无法切回旧配置。 | 每个订阅和本地文件独立保存，优先用已存副本，主动更新另行下载。预览删除项、失效出口和不可恢复节点，阻止冲突提交。[SubscriptionPreviewCheck.java](tests/SubscriptionPreviewCheck.java)。 |
+| S11 缓解 · 4.6.0 | 混用订阅时同名节点、嵌套组、缓存和测速碰撞，辅助来源删除后规则悬空。 | 按来源隔离，重命名保留引用，缺出口先解决冲突。[SubscriptionMixCheck.java](tests/SubscriptionMixCheck.java) 与[多订阅验收](docs/multi-subscription.zh-CN.md)覆盖切主、关闭混用、失败回退，动态大订阅仍需实测。 |
+| S12 已修 · 0.3.0、0.3.8–0.3.9 | Android 9–13 导入纯节点失败，主组为空、无默认规则。手改订阅 YAML 更新后消失。 | 本地导入预览自动补组、提供者和默认规则。订阅更新以源文件为准，需长期保留的改动使用个人规则。检查空组、仅提供者、超限与非法文件。 |
+
+## 配置事务、备份与兼容
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| C01 已修 · 0.0.7、0.1.1、0.3.1 | 下载地理数据慢或新配置启动失败，直接覆盖导致原服务不可用。 | 先校验候选，区分数据下载、超时、工具缺失与拒绝。核对会话和控制接口后提交，失败尝试恢复原配置。[profile-replacement-check.sh](tests/profile-replacement-check.sh)。 |
+| C02 已修 · 0.2.9 | 管道连续用 head 读两份配置预取丢字节，Android mksh 未传递 flock 描述符，短时锁竞争导致保存失败。 | 精确分段读取，核对锁传递，等锁后重验。[LiveRoutingCheck.java](tests/LiveRoutingCheck.java) 对照两份不同长度内容、截断及并发写。 |
+| C03 已修 · 0.3.3、0.3.10 | App、通知和后台写入相互覆盖，校验占全局锁，内核已提交但 App 未落盘。 | 串行写入，锁外校验，锁内核对会话、配置和保护，原子替换。[ProfileApplyRecoveryCheck.java](tests/ProfileApplyRecoveryCheck.java)、[RoutingMutationsCheck.java](tests/RoutingMutationsCheck.java) 覆盖中断、外部修改与不明确回执。 |
+| C04 已修 · 0.1.7、0.3.0 | 恢复中被杀、密码错误、预览后本机已变化可能造成半恢复。 | 预览后再核对，停止 TUN，保留回滚记录，重开恢复。[BackupArchiveCheck.java](tests/BackupArchiveCheck.java) 验证损坏、旧格式、加密、明文警示与失败不写入。 |
+| C05 已修 · 0.3.7、0.3.9、0.3.13 | 旧备份遗漏分配置规则、私人节点或高级 DNS。 | 迁移后对比每份源、个人规则、解析模式、上游和域名策略。系统权限及本机保护独立核验，不能用恢复成功推断授权完成。 |
+| C06 限制 · 4.5.2、4.5.9 | Rust 单内核无法回退 Go。旧协议栈、PROCESS-PATH、部分节点或自定义 system 上游不可用。 | 按能力预检，区分跳过节点、不可用与整份拒绝，提供清理预览。[RustCompatibilityCheck.java](tests/RustCompatibilityCheck.java)、[rust-profile-compat.sh](tests/rust-profile-compat.sh) 对照旧配置和备份。 |
+| C07 候选 · 4.5.2 至本地 | 恢复默认协议栈后旧值仍生效，升级预检可能漏掉旧 TUN 应用、UID 选择项或误拒空值。 | 核对实际生成配置，接受兼容空值，冲突保留原配置。[UpgradePreflightCheck.java](tests/UpgradePreflightCheck.java)、[TunSettingsCheck.java](tests/TunSettingsCheck.java) 检查迁移与默认值。 |
+| C08 已修 · 4.0.0、4.5.4–4.5.5 | 大配置反复解析、嵌套组查找及高频刷新使预览和搜索变慢。 | 合并构图、索引查找和页面刷新。[ProfileIndexCheck.java](tests/ProfileIndexCheck.java) 检查重复名称、深层组、规则顺序及变更后索引失效。 |
+
+## 应用分流、游戏与连接
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| R02 已修 · 0.0.2–0.0.3、0.3.1 | 厂商权限使应用列表为空，旧 Android 读取 UID 失败，图标阻塞列表。 | 先走系统授权，用户选择后才使用 Root 补读。当前用户清单与图标分开缓存，安装变化后失效。[AndroidInventoryCheck.java](tests/AndroidInventoryCheck.java)。 |
+| R03 已修 · 0.1.8、0.2.8、4.5.5 | 批量指定部分成功、旋转或从授权页返回丢失草稿。 | 整批校验再写，保留草稿、筛选、搜索和错误，退出确认。[AppRoutingCheck.java](tests/AppRoutingCheck.java)、[AppRefreshCheck.java](tests/AppRefreshCheck.java) 复测共享 UID、卸载重装。 |
+| R04 已修 · 0.1.8–0.1.9、0.3.2 | 过滤后改错规则，域名与 IP 顺序变化，普通分流在全局模式下表现不同。 | 固定原始规则身份和顺序，分别验证域名、IPv4/IPv6 CIDR、拒绝、应用与订阅优先级。[PersonalRulesCheck.java](tests/PersonalRulesCheck.java)，区分规则模式与强制保护。 |
+| R05 缓解 · 0.2.3、0.3.0、0.3.10 | 保存分流导致整机重连，旧连接继续使用旧策略。 | 源与会话匹配才热更新，保留模式和可恢复选择；改变 TUN 参数走重建。区分已保存、已热更、已重建。Rust 同配置重连另见 R01。 |
+| R06 已修 · 0.3.9、4.6.4 | 断开旧连接时整秒时间戳误伤保存后同秒新连接。 | 仅处理归属和先后均可确认的连接。[LiveConnectionsCheck.java](tests/LiveConnectionsCheck.java) 复测同秒、跨秒、未知时间和新建连接。 |
+| R07 已修 · 0.1.9、4.5.4 | 同包多用户串线，断开前的旧查询覆盖新快照，读取失败误显示零连接。 | 有 UID 时精确匹配，区分未连接、空列表与过期快照。[ConnectionSnapshotCheck.java](tests/ConnectionSnapshotCheck.java)、[ConnectionRefreshCheck.java](tests/ConnectionRefreshCheck.java) 覆盖数字与字符串、乱序和超时。 |
+| R08 限制 · 0.2.7、4.5.9 | Mihomo 绕过 TUN 后仍拿到 Fake-IP，普通直连与绕过被混淆。 | 绕过时使用真实 IP，变更重建 TUN，拒绝系统组件、共享 UID 和保护冲突。Rust 不展示旧绕过能力。[TunBypassCheck.java](tests/TunBypassCheck.java)。 |
+| R09 缓解 · 4.6.2 | 游戏加速器与 TUN 路由冲突，单独选择游戏可能遗漏加速服务。 | 仅主用户独立 UID，所有模式用 Android 路由，所有应用 DNS 返回真实 IP。[game-compat-check.sh](tests/game-compat-check.sh) 复测双栈、启停、保护冲突；各加速器仍需实测。 |
+| R10 候选 · 1.3.10 模块 | 文本回退解析误匹配游戏规则优先级和跳转目标，同优先级陌生规则存在覆盖风险。 | 核对完整规则及两族，精确匹配后补齐和撤销，遇冲突保留记录。[route-transaction-check.sh](tests/route-transaction-check.sh)、[route-namespace-check.sh](tests/route-namespace-check.sh)。 |
+| R11 限制 · 0.3.9、4.5.2 | 私人出口被停用、节点删除或跨配置引用失效，保护目标可能不可用。 | 区分私人节点与订阅组，核对内联集合、备份及重命名。[PrivateNodesCheck.java](tests/PrivateNodesCheck.java) 验证停用后受保护流量保持阻断，不能静默改直连。 |
+
+## 防泄漏与后台限制
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| P01 限制 · 0.2.5–0.2.8 | UID 共享、重装变号或超过 128 项导致策略不可安全应用。 | 核对每用户安装信息及共享关系，失败保留草稿。[ProtectionPolicyCheck.java](tests/ProtectionPolicyCheck.java) 验证批量上限、卸载、改 UID、旧模块能力。 |
+| P02 已修 · 0.3.5–0.3.6 | TCP/UDP 归属不全，多个套接字共用端口时可能错误放行或误拦。 | 完整枚举并用系统表补证，按协议和目标核对。启用保护时无法确认则拒绝，日志限频。[rust-root-tun-protection.sh](tests/rust-root-tun-protection.sh) 对照共享和独占。 |
+| P03 缓解 · 0.2.5、0.3.5、4.0.0 | 某地址族写规则失败、停服、崩溃或升级窗口可能失去阻断。 | 双栈分别安装和复核，保留成功部分，显式关闭后恢复。[protection-lifecycle-check.sh](tests/protection-lifecycle-check.sh) 覆盖切换与回退，真实冷启动、热点和故障组合仍需验证。 |
+| P04 限制 · 0.2.5、0.3.5 | 严格 DNS 与系统私人 DNS、局部绕过或节点引导解析冲突。 | 指定代理及独立信任，直连引导需明确开启。[h13 本地 DoH](tests/COMPATIBILITY.md#h13-唤醒与候选回归) 三个目标均验证成功与拒绝。仍需验证 Android 严格策略成功、系统设置及双栈。 |
+| P05 已修 · 0.2.9–0.3.0 | 关闭开发中功能后保护或绕过仍可能残留。 | 验证用户明确关闭时联动清理、失败恢复以及重新开启后的状态。[ExperimentalFeaturesCheck.java](tests/ExperimentalFeaturesCheck.java)，不能把隐藏入口等同于策略已撤销。 |
+| P06 限制 · 0.3.2、4.5.2 | WebRTC 限制影响点对点直播或通话，保存后旧会话未立即改变。 | 默认关闭，仅按选中应用测试，确认生效时机、其他应用与保活共用重连提示。不要推断所有应用自带协议都会受控。 |
+
+## 网络切换与双栈
+
+参照[直连恢复对照](docs/direct-recovery.zh-CN.md)和[切网验收](docs/network-handoff.zh-CN.md)。测量时区分系统事件、策略路由命中、实际建连和首个有效响应。记录方向、地址族、UID、模式和网络，提前请求与路由恢复后请求分开统计。
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| N03 已修 · 0.0.8、0.1.3、0.3.1–0.3.4 | 开机无网、划掉 App、双卡或同网卡换网后 TUN 仍指旧接口，靠固定冷却延迟恢复。 | 守护进程独立监听，按实际路由更新出口，确认必要路径缺失才重建。[boot-uplink-check.sh](tests/boot-uplink-check.sh)、[rust-handoff-check.sh](tests/rust-handoff-check.sh) 复测开机、离线与快速往返。 |
+| N04 已修 · 0.3.11–0.3.13、4.0.0、模块 1.2.8 | 纯 IPv4 Wi-Fi 借用待机蜂窝 IPv6，IMS 或系统专用网络被误选为公网。 | 各族独立核对默认路由与策略，排除专用及待机网络。[wifi-ipv6-check.sh](tests/wifi-ipv6-check.sh) 对照双栈、纯 IPv4、默认规则缺失。 |
+| N05 已修 · 模块 1.2.6–1.2.9 | 旧 IPv6 清理失败拖住 IPv4，退避期间原路由恢复却继续等待。 | 保留健康族，监听接口、地址、路由与策略变化，网络事件立即唤醒，监听不可用时定期复核。[resident-loop-check.sh](tests/resident-loop-check.sh)。 |
+| N06 已修 · 4.5.3（模块 1.2.5） | 部分小米 Wi-Fi 清除 Rust 出站标记，流量重复进入 TUN，耗尽连接。 | 需含对应修复的运行组件。复测标记、真实出口、连接总数及长时间负载；区别 U04 的回包自收。 |
+| N07 缓解 · 0.3.12、4.0.1、4.6.1、模块 1.3.8 | 双栈热点有 IPv6 路由但公网静默，图片头像慢。单个节点、目标或 TLS 失败不能证明整族故障。 | 同出口 IPv4 成功及跨 IPv6 前缀失败才调整。可并发的同域双栈提前尝试另一族。切网清证据，保留恢复机会。曾有约 5 秒个别超时，见直连对照。 |
+| N08 限制 · 4.0.1、4.5.7、4.6.1 | 明确无路由仍等待，应用不能及时换族；提前请求也可能立即失败。 | 已确认直连和归属才快速反馈，区分 TCP、UDP、ICMP 与代理。H10-02 中 curl 35 对应无路由，其他场景仍需查日志。不能全局解释成 TLS 故障。 |
+| N09 候选 · 模块 1.3.10 | 双栈一族明确无路由、另一族静默，在途请求错过新出口。 | 同 IP 和端口有后续成功证据才允许旧请求在原期限补拨一次。H10-04 受控旧版超过 3 秒，新版三轮 263–294 ms。单独无路由仍快速失败。 |
+| N10 已修 · 模块 1.3.9 | 切回 Wi-Fi 后残留蜂窝连接，粗放清理会误断另一族和其他应用。 | 分族确认 Wi-Fi，就已标记且来源明确的蜂窝连接做清理。H04 核对健康长连、无标记流量及两族不同步。 |
+| N11 已修 · 模块 1.3.9 | 读取路由快照不完整、事件监听退出、空闲巡检频繁派生进程。 | Netlink 读取失败整组回退系统 ip，常驻进程断开后接续已确认状态。[resident-check.sh](tests/resident-check.sh) 比较稳定空闲、监听受限、缺路由和规则冲突。 |
+| N12 候选 · 模块 1.3.10 | Wi-Fi 重连连续收到仅 IPv4 快照，过早撤销 IPv6 接管，首批 DNS 绕过或超时。 | 离线和恢复初期保留接管，持续单栈再清理。H10-03/04 同机路由命中后及复测 40/40 成功，提前仍有无路由。[android-wifi-recovery.sh](tests/android-wifi-recovery.sh)。 |
+
+## UDP、QUIC 与后台连接
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| U01 已修 · 0.3.12–0.3.13 | 切网后无回包旧 UDP 会话卡死，全部重建又影响健康连接。 | 跟踪回包，对持续无响应者换出口；有回包保留原套接字。对照单向、双向、NAT 端口及离线恢复。 |
+| U02 已修 · 模块 1.3.1 | 单包过大、临时发送缓冲不足导致整条会话失效。 | 保留原会话和端口，下一包恢复；明确无路由另行反馈。[rust-root-tun-check.sh](tests/rust-root-tun-check.sh) 核对健康包和超大包交错。 |
+| U03 已修 · 模块 1.2.7、1.3.1 | 端口复用继承旧分流，逐包查归属造成高负载。 | 确认套接字更换才重新分流，共享恢复独占后复查；最多 32 个已排队包批量核对，不等待凑批。 |
+| U04 已修 · 4.6.2（模块 1.3.5，r47） | 应用退出后端口复用，内核自收 TUN 回包，未识别流量暴涨、CPU 高和发热。 | 统计前按入接口过滤。隔离真机单次 1,200 字节旧计 10,800，新计 1,200。[udp_single_flow.c](tests/udp_single_flow.c) 复测双栈、自收、互投及合法重复包。 |
+| U05 缓解 · 模块 1.3.2 | 单流高速突发丢包，诊断计数显示 lwIP 入口及会话入队失败。 | 有界缓冲、共享全局额度，可写时最多连续发 8 包。对照同速同长、序号缺口、调度迟滞和内存。隔离吞吐不能外推公网零丢包。 |
+| U06 限制 · 0.1.10/11 测试、0.2.0、0.2.4 | 熄屏消息延迟可能来自 NAT 空闲、系统冻结或应用自身权限。 | TCP 保活按设备能力回退，保存与生效分开；不改全局参数，不作用于 UDP/QUIC。[TcpKeepAliveCheck.java](tests/TcpKeepAliveCheck.java)、[tcp-keepalive-check.sh](tests/tcp-keepalive-check.sh)，长锁屏送达率和耗电另测。 |
+
+## DNS 与解析出口
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| D02 已修 · 0.0.7、0.3.8 | 仅有本机 DNS 上游时导入后无法解析，缺省上游的查询出口不明确。 | 提供旧配置修复及查询出口选择。[DnsSettingsCheck.java](tests/DnsSettingsCheck.java) 区分缺省、显式上游、hosts、域名策略和节点解析。 |
+| D03 已修 · 0.3.6、0.3.12 | 切网复用旧查询和上游连接，等待不可用族使部分应用持续超时。 | 复核普通、直连、节点和策略 DNS，重置失效路径，保留可用族。分别比较缓存命中、首次解析、Fake-IP 映射缺失和真实出站。 |
+| D04 已修 · 4.5.2（模块 1.2.4） | 加密 DNS 上游的 #DIRECT 被当成 TLS 服务器名，代理节点域名解析超时。 | 区分路由标记与主机名。复测有无标记的 TLS、域名节点与 IP 节点，核对证书和实际出口。 |
+| D05 已修 · 4.5.9 | Rust DNS 未走指定代理，含中文、空格、加号或百分号的出口名传递错误。 | 重新应用原出口并确认上下游，节点域名解析独立，严格 DNS 优先。[RustCompatibilityCheck.java](tests/RustCompatibilityCheck.java)；该项 App 修复沿用模块 1.3.2。 |
+| D06 限制 · 4.6.1（模块 1.3.4） | 私人应用可能共用系统解析缓存。显式网络、进程缓存、应用自带加密 DNS 及共享 UID 无法保证按包隔离。 | Android 12+ 主用户，核对 private-system-dns 能力、IP 节点、无 dialer-proxy、与严格 DNS 互斥。按[验收步骤](docs/private-dns-validation.zh-CN.md)比较系统解析、UDP/TCP 53 和 DoH。 |
+| D07 限制 · 0.3.8、4.5.9 | 更新后已保存 DNS 出口被删除，自动替换可能改变隐私策略。 | 在预览中显式处理缺失组；自动更新不得擅自切到直连。复测订阅更新、私人出口停用、跨版本恢复与严格 DNS。 |
+| D08 已修 · 4.6.4 | 独立模式运行时因 DNS 状态误报组件需要修复。 | 分开判断运行态、组件完整性和解析能力。[skroot-standalone.sh](tests/skroot-standalone.sh)、[ModuleStatusCheck.java](tests/ModuleStatusCheck.java)，勿因瞬时 DNS 故障触发重装。 |
+
+## 热点共享
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| H01 已修 · 0.1.2–0.1.3 | 共享代理关闭时热点转发被送进 TUN，系统 dns_tether 收到 Fake-IP 导致下游断网。 | 恢复原生共享，仅让相应系统服务绕过，手机应用仍接管。[hotspot-forwarding-check.sh](tests/hotspot-forwarding-check.sh) 分别测手机、热点客户端和开关前后。 |
+| H02 已修 · 4.5.6（模块 1.3.0） | 共享开启时 DNS 目标与本机或局域网地址冲突，请求到手机后无人应答。 | 检查本机和局域网路由，避开被占用目标。[hotspot-sharing-check.sh](tests/hotspot-sharing-check.sh) 对照地址重叠、不同下游接口和实际回包。 |
+| H03 限制 · 0.1.3、4.5.6 | IPv6 NAT 表可读取但规则写入失败，可能绕过代理。 | 以实际写入为准；保留 IPv4 共享，拒绝热点 IPv6 转发。验证两族独立、停止清理与失败回滚。 |
+| H04 缓解 · 0.1.3、模块 1.3.9 | 硬件加速或 BPF 绕过转发，停用后覆盖用户新设置。 | 备份、回读、检查实际加速状态，恢复失败保留备份，保留用户后改值。[hotspot-actions-check.sh](tests/hotspot-actions-check.sh) 覆盖重启和卸载。 |
+| H05 缓解 · 模块 1.3.9、1.3.10 候选 | 上游暂失、下游重命名、探测失败或冲突导致重复撤销规则、状态与实际不符。 | 区分短暂探测失败和明确冲突，记录所管理规则，清理后复核。对照真实下游 DNS、收发计数、双卡和离线恢复。 |
+
+## Root、安装、升级与进程生命周期
+
+以[分离式模块说明](docs/lightweight-module.zh-CN.md)和[兼容性矩阵](tests/COMPATIBILITY.md)核对引导、运行组件与当前运行修订。管理器安装使用完整 split 包，runtime 供兼容入口管理。仅在具体修复依赖引导或运行组件时说明对应更新要求。
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| M02 已修 · 0.0.3、4.5.2、4.6.5 | App 升级或历史版本名变化引起重复更新提示，内置版本被误看成已运行版本。 | 模块 0.0.1/0.0.2 同为 r1；历史 3.0.0 为 r31，Rust 1.2.4 为 r35。按功能修订及能力核对，分开展示已安装、暂存、运行与引导。[ModuleUpdatePlanCheck.java](tests/ModuleUpdatePlanCheck.java)。 |
+| M03 已修 · 0.0.1、模块 1.3.9 | BusyBox PID 误判、旧 PID 复用可能误停进程或误报就绪。 | 核对开机身份、PID 和启动时间，支持时用 pidfd。[pid-check.sh](tests/pid-check.sh) 对照残留记录、复用和退出竞态。 |
+| M04 候选 · 模块 1.3.10 | 常驻进程与内核启动竞态，启动失败和运行崩溃混淆，残留就绪标记。 | 先登记身份再执行，控制套接字核对对端，清理后重试；主管退出保留已登记内核。[core-manager-check.sh](tests/core-manager-check.sh) 验证重连、异常退出与离线模式。 |
+| M05 已修 · 4.5.2、4.6.6 | 控制请求偶发空响应导致误重启；首次启动、等待网络和停止状态混淆。 | 区分会话、控制接口和上游状态，限制重复检查。[runtime-status-check.sh](tests/runtime-status-check.sh)、[ModuleStatusCheck.java](tests/ModuleStatusCheck.java) 覆盖短暂失联与真实死亡。 |
+| M06 已修 · 4.5.3、4.6.4 | SKRoot 独立安装与管理器路径混用，修订 45–48 无法直接更新。 | 按实际 Root 来源、su -c 和命令能力选入口，核对独立模式更新、停止及移除。不能将隔离结果推及所有真实管理器。 |
+| M07 已修 · 4.6.0、4.6.3–4.6.5 | 整包迁移、旧测试引导或已有候选时可能误覆盖配置和回滚组件。 | 验证旧包清单与候选、单独处理已验证的 1.3.3-test。[split-client-check.sh](tests/split-client-check.sh)、[SplitPayloadCheck.java](tests/SplitPayloadCheck.java) 验证损坏、重复准备、迁移中改自启和保护。 |
+| M08 已修 · 4.6.3（模块 1.3.6） | 首次添加订阅读不到保护策略，被报为 su 授权失败。 | 区分模块能力、策略缺失和 Root 拒绝。旧 1.3.3–1.3.5 分离引导有 App 兼容路径。[split-dispatch-check.sh](tests/split-dispatch-check.sh)。 |
+| M09 已修 · 4.6.4（模块 1.3.7） | 离线验证后恢复网络时，候选正在启动却被判失败并回退。 | 完整引导区分等待网络、启动和失败。[runtime-recovery-check.sh](tests/runtime-recovery-check.sh) 验证重启接管、失败回滚及双版本无效。 |
+| M10 部分已修 · 4.6.4 至本地候选 | 管理器提前移入正式目录、未建目录、空占位或解压中断，引发误报未启用、安装失败或无法重装。 | 既有 1.3.3–1.3.6 处理与本地 1.3.7–1.3.9 清单补齐分开核对。只接受可核验残留，保留未知文件和已暂存更新。[android-manager-check.sh](tests/android-manager-check.sh)、[android-reinstall-check.sh](tests/android-reinstall-check.sh)。 |
+| M11 候选 · 4.6.6 本地 | 安装命令失败丢失退出码和日志尾部，暂存目录为空被误认成功。 | 核对本次安装记录和退出码，未确认时不自动重装。验证日志截断、旧回执、失败后手动重试。[RuntimeTaskCheck.java](tests/RuntimeTaskCheck.java)。 |
+| M12 已修 · 0.1.1、0.1.4、0.3.13 | 签名不一致无法覆盖，旧编译类残留或通用 APK 与版本包错配。 | [构建脚本](build.py)校验签名、隔离编译输出，从已签名 APK 读取版本，比对包名、构建号、摘要及内嵌模块。保留已发布附件和历史测试包。 |
+
+### 回退与恢复的判断
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| M13 缓解 · 4.6.0 起 | 切换、候选验证或故障回退时进程中断，界面丢失上一次任务，重复操作可能覆盖已准备的版本。 | 重新读取任务回执、活动版本、暂存和原配置，区分等待确认、取消、已回退与失败。按[中断验收](tests/COMPATIBILITY.md)复查恢复两次结果一致。物理断电另验。 |
+| M14 限制 · 4.6.0 起 | 候选无法启动且旧组件损坏、首次安装没有旧版，不能承诺自动恢复。 | 核验旧组件及清单，优先回到可用版本。无可信回退时保持停止、保留配置并走显式修复。用[恢复测试](tests/runtime-recovery-check.sh)检查双槽失效、停用、自启和早期保护。 |
+| M15 缓解 · 4.6.0 起 | 控制请求已返回但运行组件尚未切换，或只换运行组件、未换引导，重开页面误以为升级完成。 | 对照引导 API、运行修订、任务回执和实际会话。已停止时核对下次启动，在线失败时核对回退后代理、DNS、热点及保护。见[分离会话测试](tests/split-session-check.sh)。不承诺切换时旧连接无损。 |
+
+## 概览、测速、通知与统计
+
+| 编号 · 状态 · 处理节点 | 现象与原因 | 处理和防复发验证 |
+|---|---|---|
+| A02 已修 · 0.0.1、0.1.3、4.5.5 | 状态查询使按钮闪动，已停止页面漏掉后台启动，首次相同快照被当成切网。 | 合并刷新，按页面更新，核对通知、磁贴与概览一致。[AppRefreshCheck.java](tests/AppRefreshCheck.java)、[ModuleStatusCheck.java](tests/ModuleStatusCheck.java)。 |
+| A03 已修 · 0.0.4–0.1.1、4.6.6 | 官网响应影响延迟，Android 正则兼容问题，切节点后显示旧结果。 | 区分主代理延迟、手机 HTTPS 和 DNS，Cloudflare 测静态资源响应头，首测 3.5 秒、复测 7.5 秒。[LatencyOverviewCheck.java](tests/LatencyOverviewCheck.java)、[ServiceProbeCheck.java](tests/ServiceProbeCheck.java)。 |
+| A04 已修 · 0.1.6、4.5.5 | 批量测速阻塞控制，排序过滤后点错节点，进度刷新卡顿。 | 限并发，可取消，按节点身份选择，保留未测项和分订阅收藏，不自动切换。[NodePickerCheck.java](tests/NodePickerCheck.java)。 |
+| A05 限制 · 4.5.7 基线 | 不同网络与同名节点的历史延迟不可直接比较。 | 按[节点质量记忆](docs/node-quality-memory.zh-CN.md)核对采样、过期和隔离。阶段 A 有 JVM 验证，推荐及自动选路不能当作已验收修复。 |
+| A06 缓解 · 0.0.8–0.1.5 | 划掉任务、息屏、系统重建后通知消失或旧偏好复活，部分小米设备受自启动限制。 | 独立前台进程、跨进程原子偏好、短时重连保留通知；明确停用和系统强停应尊重。[NotificationLifecycleCheck.java](tests/NotificationLifecycleCheck.java)，验证自启动允许与拒绝。 |
+| A07 限制 · 0.2.2、0.3.6、0.3.13 | 通知沉底、升级覆盖已定制渠道或刷新过密。 | 只迁移未被用户修改的默认渠道，静音、亮灭屏差异刷新，最终排序由系统决定。[NotificationChannelCheck.java](tests/NotificationChannelCheck.java)、[AndroidNotificationChannelsCheck.java](tests/AndroidNotificationChannelsCheck.java)。 |
+| A08 缓解 · 0.0.9、0.3.1、4.5.3、4.6.4 | 无浮窗权限无法操作，前台识别错误导致给其他应用改出口。 | 核对使用情况权限、应用身份、共享 UID 和实际连接。应用分流与整组切换分开，需要重建时先确认。复测多窗口、无连接及授权返回。 |
+| A09 已修 · 0.3.0–0.3.6 | 首次速率慢、重启计数归零、跨日采样或未知归属导致应用合计与总量不同。 | 区分瞬时速率、七天本地采样和订阅额度。[DailyTrafficCheck.java](tests/DailyTrafficCheck.java)、[AppDailyTrafficCheck.java](tests/AppDailyTrafficCheck.java)、[traffic-check.sh](tests/traffic-check.sh) 核对跨日、旧记录及计数回退。 |
+| A10 缓解 · 0.0.7、0.2.1–0.2.2、4.6.6 | 搜索键盘不弹、提示常驻、大字号裁切、流量卡拦截上滑、底部入口遮挡。 | 复测输入法、点按与滑动、横屏、导航栏、TalkBack 和超时提示；多厂商无障碍与触控仍需真机抽查。 |
+| A11 已修 · 0.1.4、0.2.6、4.5.5 | 空配置引导不清，旋转或后台返回时预览、下载进度和失败提示丢失。 | 保留待确认结果，区分空目录与读取失败，已有本地配置时避免误导添加订阅。[BackgroundWorkCheck.java](tests/BackgroundWorkCheck.java)。 |
+| A12 限制 · 0.0.6、0.2.6、4.5.9 至本地 | 通用联网失败掩盖路由、代理、TLS 和厂商 UID 限制；直接分享日志可能泄露凭据。 | [IpFamilyDiagnosticCheck.java](tests/IpFamilyDiagnosticCheck.java)、[DiagnosticPrivacyCheck.java](tests/DiagnosticPrivacyCheck.java) 分层探测并校验脱敏。分享摘要与本地原始日志分开，拒绝规则不可擅自移除。 |
+| A13 候选 · App 4.6.6 本地 | 无可用桌面别名时，图标设置误选默认图标并忽略点击。系统查询无入口，最初禁用原因未知。 | [LauncherIcon](app/src/io/minclash/app/LauncherIcon.java) 分离图像回退与入口选择，允许用户重选。无需更新模块。[JVM 和真机只读核对](tests/COMPATIBILITY.md#h13-唤醒与候选回归) 已通过。2026-12-29 覆盖安装后仍无入口，恢复 Graphite 默认状态后解析及冷启动成功，禁用原因未知。见[本机升级记录](tests/COMPATIBILITY.md#review-r52)，实际点击和桌面刷新待测。 |
+
+## 4.6.6 发布包复核补记
+
+2026-12-29，App 105、Rust 1.3.9 r51。下列编号仅在本节使用，沿用[逐项复核表](tests/REVIEW-4.6.6.md)的外审序号。原始证据保留如下，后续修复合入 App 105、Rust 1.3.10 r52 未发布候选。详见[候选处理范围](tests/REVIEW-4.6.6.md#未发布候选的处理范围)和[回归证据](tests/COMPATIBILITY.md#review-r52)。其余条件性风险及复测入口见该表。主机和 Android 隔离回归通过。同机 H01 对照中，h13 和修复候选各 320 次均首次成功，恢复 P95 分别为 24.20 和 24.00 ms。真实切网、通知并发、换机、卸载和外网私人 DNS 仍待验收。
+
+| 外审编号 | 范围与证据 | 处理与验证 |
+|---|---|---|
+| #1 | ARM64 运行组件日志轮转传入的标志与 NDK 不符。未证实其他应用能修改目录。 | 按目标 ABI 取常量，同查候选锁文件。对照普通日志和链接。 |
+| #2、#3 | 关联 N03、N05、H04。分离运行组件等网检查了错误目录。引导卸载遇到热点关闭失败跳过保护清理。主机模拟已复现。 | 分别修正等待目录和清理顺序。隔离复测禁用、正常联网、恢复失败和重试。 |
+| #6 | 关联 D03。加密 DNS 补拨快速失败后仍占额度，八路并发影响下一次补拨。主机虚拟时间已复现。 | 补拨结束释放额度，保留原请求和总期限，按专项表复测。 |
+| #9、#10 | 关联 D01、D06。私人 DNS 缺 UID 时进入普通解析，次用户 UID 可能被过滤。未确认实际出站。 | 分开核对归属、普通解析、系统解析及实际出口。 |
+| #13、#15、#24、#25 | App 通知跨进程写偏好、保存中下滑、绕过副标题、测速方法差异。关联 A06、A10、A03，静态核实。 | 依专项表验证并发保存、错误显示、两种空目标与不同测速路径。 |
+
+## 新增和关闭问题
+
+1. 先搜索症状、反馈码和历史编号。同一原因复发时保留原证据并补版本差异；不同原因另分编号。表中 H 编号指热点，网络专项 Hxx/H10-xx 使用原文档链接区分。
+2. 最小记录包含编号、状态、影响范围、触发步骤、预期与实测、已证实原因或待证假设、处理与回滚办法、修复版本、验证入口和未测范围。涉及模块时记录运行修订、引导与必要能力，只有 App 改动时注明。
+3. 关闭前用原复现条件或能覆盖同一原因的回归验证，并检查邻近正常路径。无真机证据时注明 JVM、主机、模拟、命名空间或隔离真机范围；发布后同步实际版本。原始日志、订阅地址、密钥、节点身份、设备序列号不要写进仓库。

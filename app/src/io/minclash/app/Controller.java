@@ -271,7 +271,7 @@ final class Controller {
 
     static ProbeOutcome overviewDelay(String outlet, NetworkCheck target, boolean retry) {
         try {
-            String path = delayPath(outlet, "", target, retry ? 7500 : 3500);
+            String path = delayPath(outlet, "", target, retry ? 7500 : 3500) + "&method=" + target.method;
             return ProbeOutcome.parse(exchange("GET", path, "", true), true);
         } catch (Exception unavailable) {
             return ProbeOutcome.UNKNOWN;

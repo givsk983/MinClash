@@ -6,10 +6,10 @@ use super::{attributes, word, IPV4, IPV6, NEW_RULE};
 pub(super) struct Rule {
     family: u8,
     prefix: [u8; 3],
-    priority: u32,
+    pub(super) priority: u32,
     action: u8,
     flags: u32,
-    table: u32,
+    pub(super) table: u32,
     attrs: BTreeMap<u16, Vec<u8>>,
 }
 
@@ -141,7 +141,7 @@ impl Rule {
     }
 }
 
-fn named(family: &str, name: &str) -> Option<Rule> {
+pub(super) fn named(family: &str, name: &str) -> Option<Rule> {
     match name {
         "end" => Rule::parse(family, &["pref", "8810", "nop"]),
         "bypass" => Rule::parse(family, &["pref", "8800", "fwmark", "0x1000000/0x1000000", "goto", "8810"]),
@@ -156,7 +156,7 @@ fn named(family: &str, name: &str) -> Option<Rule> {
 
 // The bitmap indexes only the authorized list. Validate the entire batch
 // before opening a socket, including the last UID of the second family.
-fn games(family: &str, ids: &str, bits: Option<&str>, rules: &mut Vec<Rule>) -> Option<()> {
+pub(super) fn games(family: &str, ids: &str, bits: Option<&str>, rules: &mut Vec<Rule>) -> Option<()> {
     let mut seen = std::collections::BTreeSet::new();
     for (i, uid) in ids.split_ascii_whitespace().enumerate() {
         if i >= 128 || !super::super::journal::valid_uid(uid) || !seen.insert(uid) { return None; }

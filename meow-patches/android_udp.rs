@@ -18,39 +18,46 @@ static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 #[derive(Default)]
 pub(super) struct Uplink {
     pub direct: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    borrowed: bool,
+    pub grant: std::sync::Arc<Grant>,
+}
+
+#[derive(Default)]
+pub(super) struct Grant(std::sync::atomic::AtomicBool);
+
+impl Grant {
+    pub(super) fn drained(&self, free: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if free > EXTRA && self.0.load(Relaxed) && self.0.swap(false, Relaxed) {
+            ACTIVE.fetch_sub(1, Relaxed);
+        }
+    }
 }
 
 impl Uplink {
     pub(super) fn admit(&mut self, free: usize, bytes: usize) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         if free > EXTRA {
-            self.release();
+            self.grant.drained(free);
             return true;
         }
         if free == 0 || bytes > 1500 || !self.direct.load(Relaxed) {
             return false;
         }
-        if !self.borrowed {
+        // Only the single ingress task acquires grants. Either side can
+        // return one as soon as the original queue has headroom again.
+        if !self.grant.0.load(Relaxed) {
             if ACTIVE.fetch_add(1, Relaxed) >= MAX_BURSTS {
                 ACTIVE.fetch_sub(1, Relaxed);
                 return false;
             }
-            self.borrowed = true;
+            self.grant.0.store(true, Relaxed);
         }
         true
     }
-
-    fn release(&mut self) {
-        if self.borrowed {
-            ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-            self.borrowed = false;
-        }
-    }
 }
 
-impl Drop for Uplink {
-    fn drop(&mut self) { self.release(); }
+impl Drop for Grant {
+    fn drop(&mut self) { self.drained(EXTRA + 1); }
 }
 
 // The app may close and rebind the same port to retry a failed session.

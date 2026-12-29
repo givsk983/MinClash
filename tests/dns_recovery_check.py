@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+(ROOT / "build").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
     project = Path(tmp)
     (project / "Cargo.lock").write_bytes((ROOT / "module-src/protection/Cargo.lock").read_bytes())
@@ -26,7 +27,21 @@ type ExpectedResponse = ();
 #[allow(dead_code)]
 #[derive(Debug, PartialEq)]
 enum ClientError { Io(()), Timeout(Duration) }
+struct PooledTls { stream: (), est_rtt: Duration }
+struct PoolEntry { element: PooledTls, generation: u32 }
+#[derive(Default)]
+struct Pool(Cell<u32>);
+impl Pool {
+    fn generation(&self) -> u32 { 1 }
+    async fn push(&self, entry: PoolEntry) {
+        assert_eq!(entry.generation, 1);
+        let _ = (entry.element.stream, entry.element.est_rtt);
+        self.0.set(self.0.get()+1);
+    }
+}
+#[derive(Default)]
 struct Client {
+    tls_pool: Pool, tls_pool_disabled: bool,
     pooled: u64, fresh: u64, calls: Cell<u32>
 }
 impl Client {
@@ -41,7 +56,7 @@ impl Client {
         Ok(())
     }
     async fn tls_message_exchange(&self, _: &mut (), _: &[u8], _: &()) -> Result<(u8,bool), ClientError> {
-        Ok((2,false))
+        Ok((2,true))
     }
     OVERLAY
 }
@@ -53,7 +68,7 @@ async fn main() {
         (4800,4500,5000,1,4800,1), (2800,4000,5000,1,2800,1),
         (900,100,300,0,300,0)
     ] {
-        let client = Client { pooled, fresh, calls:Cell::new(0) };
+        let client = Client { pooled, fresh, calls:Cell::new(0), ..Default::default() };
         let t = Instant::now();
         let timeout = Duration::from_millis(budget);
         let result = tokio::time::timeout(timeout,client.tls_exchange_pooled(&[], &())).await
@@ -62,7 +77,21 @@ async fn main() {
         assert_eq!(result, if answer == 0 { Err(ClientError::Timeout(limit)) } else { Ok(answer) });
         assert!(t.elapsed() >= limit && t.elapsed() <= limit + Duration::from_millis(5));
         assert_eq!(client.calls.get(),calls);
+        assert_eq!(client.tls_pool.0.get(), u32::from(answer == 2));
     }
+    tokio::task::LocalSet::new().run_until(async {
+        let tasks: Vec<_> = (0..8).map(|_| tokio::task::spawn_local(async {
+            let c = Client { pooled:4800, fresh:0, calls:Cell::new(0), ..Default::default() };
+            assert_eq!(c.tls_exchange_pooled(&[], &()).await, Ok(1));
+            assert_eq!(c.calls.get(), 1);
+        })).collect();
+        sleep(Duration::from_millis(600)).await;
+        let c = Client { pooled:1500, fresh:20, calls:Cell::new(0), ..Default::default() };
+        let start = Instant::now();
+        assert_eq!(c.tls_exchange_pooled(&[], &()).await, Ok(2));
+        assert!(start.elapsed() <= Duration::from_millis(575));
+        for task in tasks { task.await.unwrap(); }
+    }).await;
     println!("PASS: DNS recovery, preserved fast path, competing dials, failure and deadlines");
 }
 """

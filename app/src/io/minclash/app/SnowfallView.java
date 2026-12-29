@@ -101,10 +101,11 @@ final class SnowfallView extends View {
             float dt = lastFrameNanos == 0L ? 0.016f : (frameTimeNanos - lastFrameNanos) * 1e-9f;
             lastFrameNanos = frameTimeNanos;
             if (dt < 0f) dt = 0f;
-            else if (dt > 0.033f) dt = 0.033f;
+            else if (dt > 0.05f) dt = 0.05f;
             step(dt);
             invalidate();
-            Choreographer.getInstance().postFrameCallback(this);
+            if (targetEmphasis < 1f) Choreographer.getInstance().postFrameCallbackDelayed(this, 25);
+            else Choreographer.getInstance().postFrameCallback(this);
         }
     };
 
@@ -166,6 +167,7 @@ final class SnowfallView extends View {
         boolean shouldRun = mode != Mode.OFF
             && !motionReduced
             && active
+            && hasWindowFocus()
             && isAttachedToWindow()
             && getWindowVisibility() == VISIBLE
             && isShown();
@@ -244,15 +246,9 @@ final class SnowfallView extends View {
         return bitmap;
     }
 
-    private void recycleSprites() {
-        if (spritePrimary != null) {
-            spritePrimary.recycle();
-            spritePrimary = null;
-        }
-        if (spriteCool != null) {
-            spriteCool.recycle();
-            spriteCool = null;
-        }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        updateRunning();
     }
 
     private void seedFlakes(int w, int h) {
@@ -369,7 +365,8 @@ final class SnowfallView extends View {
         running = false;
         lastFrameNanos = 0L;
         Choreographer.getInstance().removeFrameCallback(frameCallback);
-        recycleSprites();
+        // Previously submitted rendering commands can still reference these bitmaps.
+        spritePrimary = spriteCool = null;
         super.onDetachedFromWindow();
     }
 

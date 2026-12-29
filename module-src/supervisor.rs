@@ -14,9 +14,14 @@ mod journal;
 mod maintenance;
 #[path = "lifecycle.rs"]
 mod lifecycle;
+#[path = "controller.rs"]
+pub(crate) mod controller;
 #[cfg(any(test, target_os = "android", target_os = "linux"))]
 #[path = "core_process.rs"]
 mod core_process;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+#[path = "core_manager.rs"]
+mod core_manager;
 
 // /proc/PID/stat field 22 follows the final ')' even if comm contains
 // spaces, parentheses, or bytes which are not valid UTF-8.
@@ -26,10 +31,14 @@ fn matches_core(record: &str, boot: &str, pid: u32, stat: &[u8]) -> bool {
     if *saved_boot != boot || id.parse::<u32>().ok() != Some(pid) || pid < 2 {
         return false;
     }
-    let Some(end) = stat.iter().rposition(|&c| c == b')') else { return false };
+    process_stamp(stat) == Some(stamp.as_bytes())
+}
+
+fn process_stamp(stat: &[u8]) -> Option<&[u8]> {
+    let end = stat.iter().rposition(|&c| c == b')')?;
     let mut rest = stat[end+1..].split(|c| c.is_ascii_whitespace()).filter(|s| !s.is_empty());
-    if matches!(rest.next(), None | Some(b"Z" | b"X" | b"x")) { return false; }
-    stamp.bytes().all(|b| b.is_ascii_digit()) && rest.nth(18) == Some(stamp.as_bytes())
+    if matches!(rest.next(), None | Some(b"Z" | b"X" | b"x")) { return None; }
+    rest.nth(18).filter(|stamp| stamp.iter().all(u8::is_ascii_digit))
 }
 
 // A single read-only query for the app. Never cache its result for signals,
@@ -56,7 +65,7 @@ fn process_status(data: &std::path::Path, boot: &str) -> Option<String> {
         if pid < 2 || *id != pid.to_string() { return None; }
         let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return absent,
+            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(3) => return absent,
             Err(_) => return None,
         };
         if matches_core(&format!("{id} {stamp} {saved}"), boot, pid, &stat) {
@@ -71,8 +80,7 @@ fn process_status(data: &std::path::Path, boot: &str) -> Option<String> {
         let raw = read("state")?;
         match raw.trim_end_matches('\n') {
             "" => "starting".to_owned(),
-            s @ ("starting" | "running" | "waiting_network" | "retrying" | "orphaned" | "stopped") =>
-                s.to_owned(),
+            s if controller::valid_state(s) => s.to_owned(),
             _ => return None,
         }
     } else {
@@ -283,8 +291,15 @@ fn game_repairs(rules: &str, first: u32, last: u32, ids: &str) -> Option<String>
             || !seen.insert(uid) || seen.len() > 128 {
             return None;
         }
-        let selector = format!("iif lo uidrange {uid}-{uid} goto {last}");
-        bits.push(if rules.contains(&selector) { '0' } else { '1' });
+        let range = format!("{uid}-{uid}");
+        let target = last.to_string();
+        let found = rules.lines().any(|row| {
+            let mut fields = row.split_ascii_whitespace();
+            [slot.as_str(), "from", "all", "iif", "lo", "uidrange", &range, "goto", &target]
+                .into_iter().all(|field| fields.next() == Some(field))
+                && matches!(fields.next(), None | Some("[unresolved]")) && fields.next().is_none()
+        });
+        bits.push(if found { '0' } else { '1' });
     }
     if bits.is_empty() { return None; }
     if bits.contains('1') {
@@ -309,10 +324,30 @@ fn decide(args: &[&str]) -> Option<String> {
             let game = game_repairs(&rules, first, last, ids).unwrap_or_else(|| "blocked".into());
             Some(format!("{plan}:{game}"))
         }
+        ["--supervisor", "state", data, phase] => {
+            controller::phase(data.as_ref(), phase).ok()?;
+            Some(String::new())
+        }
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "switch-mode", data, boot, mode] =>
+            controller::switch(data.as_ref(), boot, mode),
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "controller", data, boot, pid, restored @ ("0" | "1")] =>
+            Some(controller::check(data.as_ref(), boot, pid.parse().ok()?, *restored == "1").into()),
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "report", data, boot, pid, sample, network] => {
+            controller::report(data.as_ref(), boot, pid.parse().ok()?, sample, network)?;
+            Some("published".into())
+        }
         ["--supervisor", "app-status", data, boot, now] => {
             let dir = std::path::Path::new(data);
             if *now != "-" { maintenance::heartbeat(dir, boot, now.parse().ok()?).ok()?; }
-            Some(format!("{} {}", process_status(dir, boot)?, hotspot::report(dir, boot)))
+            let summary = process_status(dir, boot)?;
+            #[cfg(any(target_os = "android", target_os = "linux"))]
+            let ready = controller::ready(dir, summary.split_ascii_whitespace().nth(2)?);
+            #[cfg(not(any(target_os = "android", target_os = "linux")))]
+            let ready = false;
+            Some(format!("{summary} {} {}", u8::from(ready), hotspot::report(dir, boot)))
         }
         ["--supervisor", "process-status", data, boot] => process_status(data.as_ref(), boot),
         ["--supervisor", "process-status-heartbeat", data, boot, now] => {
@@ -341,8 +376,18 @@ fn decide(args: &[&str]) -> Option<String> {
         #[cfg(any(target_os = "android", target_os = "linux"))]
         ["--supervisor", "resident"] => resident::run(),
         #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "exec-core", module, data, boot, backend] =>
+            core_manager::enter(module, data, boot, backend),
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "start-core", args @ ..] =>
+            Some(core_manager::start(args)?.id().to_string()),
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "retire-core", data, boot] => core_manager::retire(data, boot),
+        #[cfg(any(target_os = "android", target_os = "linux"))]
         ["--supervisor", action @ ("wifi-handoff" | "stop-core" | "await-daemon" | "stop-daemon"), pid, data, boot] =>
             core_process::native::run(action, pid, data, boot),
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "routing", args @ ..] => netlink::manage(args),
         #[cfg(any(target_os = "android", target_os = "linux"))]
         ["--supervisor", "policy", family, "rule", op, spec @ ..] =>
             netlink::write_policy(family, op, spec),
@@ -381,6 +426,10 @@ pub fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     #[cfg(any(target_os = "android", target_os = "linux"))]
+    if let ["--supervisor", "recover-core", module, data, delay, previous] = words.as_slice() {
+        return ExitCode::from(core_manager::retry(module, data, delay, previous).unwrap_or(1));
+    }
+    #[cfg(any(target_os = "android", target_os = "linux"))]
     if let ["--supervisor", "await-uplink", dir, until, previous] = words.as_slice() {
         return match resident::await_uplink(dir, until, previous) {
             Some(true) => ExitCode::SUCCESS,
@@ -412,9 +461,13 @@ mod tests {
     #[test]
     fn game_repair_positions() {
         let row = "8801: from all iif lo uidrange 10236-10236 goto 8810";
-        let check = |rules, ids| game_repairs(rules, 8800, 8810, ids);
+        let check = |rules: &str, ids: &str| game_repairs(rules, 8800, 8810, ids);
         assert_eq!(check(row, "10361 10236 11919").unwrap(), "101");
         assert_eq!(check(row, "10236").unwrap(), "0");
+        assert!(check(&format!("{row}0"), "10236").is_none());
+        assert_eq!(check(&row.replace("8801:", "7801:"), "10236").unwrap(), "1");
+        assert_eq!(check(&row.replace("iif lo", "iif\tlo"), "10236").unwrap(), "0");
+        assert_eq!(check(&format!("{row} [unresolved]"), "10236").unwrap(), "0");
         assert!(check("8801: vendor", "10236").is_none());
         assert!(check(row, "10236 10236").is_none());
         assert!(check(row, "10236 1000").is_none());

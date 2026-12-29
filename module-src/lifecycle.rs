@@ -1,6 +1,11 @@
-//! The resident chooses the next operation. The lock-owning shell executes
-//! exactly one operation and mirrors its acknowledgement for worker failover.
+//! Rust chooses the next phase and manages the core. The lock-owning shell
+//! runs Android hooks and mirrors acknowledgements for worker failover.
 //! A new launch is forbidden while a previous process still needs cleanup.
+#[cfg(any(test, target_os = "android", target_os = "linux"))]
+pub(super) fn exit_event(ready: bool) -> &'static str {
+    if ready { "exited" } else { "early-exit" }
+}
+
 pub(super) fn advance(phase: &str, event: &str, delay: u64) -> Option<(&'static str, u64)> {
     if delay > 60 { return None; }
     let next = match (phase, event) {
@@ -30,6 +35,15 @@ pub(super) fn reply(phase: &str, event: &str, delay: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_after_readiness_cannot_select_startup_fallback() {
+        for delay in [0, 1, 60] {
+            assert_eq!(advance("probe", exit_event(false), delay), Some(("clean-startup", delay)));
+            assert_eq!(advance("probe", exit_event(true), delay), Some(("clean", delay)));
+            assert!(advance("clean", "compatible", delay).is_none());
+        }
+    }
 
     #[test]
     fn launch_only_after_cleanup() {

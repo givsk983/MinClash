@@ -57,6 +57,18 @@ final class SelectorMemory {
     static void select(Context context, String group, String option) throws Exception {
         String primary = new RoutingStore(context).savedSubscription("");
         Controller.select(group,option);
+        SelectionProvider.remember(context, primary, group, option);
+    }
+
+    static String choices(Context context) {
+        return prefs(context).getString(KEY,"{}");
+    }
+
+    static void markPending(Context context) {
+        prefs(context).edit().putBoolean(PENDING,true).apply();
+    }
+
+    static synchronized void save(Context context, String primary, String group, String option) throws Exception {
         SharedPreferences prefs = prefs(context);
         Map<String,String> choices = parse(prefs.getString(KEY,"{}"));
         remember(choices,primary,group,option);

@@ -15,8 +15,11 @@ digest "$id"
 [ -f "$rt/prepare-$id" ] && [ "$(cat "$rt/latest-install")" = "$id" ] || exit 1
 control() { /system/bin/sh "$mod/control.sh" "$1"; }
 control stop
-control hotspot-off
-control protection-off
+# Keep the recovery files on failure, but always attempt both cleanups.
+cleanup_status=0
+control hotspot-off || cleanup_status=1
+control protection-off || cleanup_status=1
+[ "$cleanup_status" = 0 ] || exit 1
 exec 8<"$rt/update.lock"
 flock -n 0 <&8
 [ ! -e "$pending" ] && [ ! -e "$data/core.pid" ] && [ ! -e "$data/daemon.pid" ] || exit 1
