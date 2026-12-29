@@ -1,5 +1,28 @@
 # 兼容性回归矩阵
 
+<a id="hotspot-h06"></a>
+
+## H06 · 个人热点启动后自动关闭
+
+**原版真机，2026-12-29**　小米 Android 16，HyperOS 3，App 4.6.7（106），分离引导 1.3.3，运行组件 1.3.10（62，r52）。Wi-Fi 上游、TUN 运行、私人应用系统解析 ready、共享代理关闭。用户两次点开个人热点，均出现下游进入 TETHERED 后设置 DNS 转发失败（121）、接口错误 5、热点自动关闭。第二次实时日志依次出现 dnsmasq 监听地址已占用、启动失败、netd 写管道失败。主网络中仅 meow 在随机 IPv4 回环地址同时监听 UDP/TCP 53，未见 67 端口占用。无须客户端接入即可复现。
+
+**候选组件隔离验证**　[HotspotDnsNamespace.java](HotspotDnsNamespace.java) 与 [ResolverNetwork.java](../module-src/ResolverNetwork.java) 一起用 `build.session_dex` 编译。在该手机新建 `/data/local/tmp/h06.XXXXXXXX` 临时目录，放入只读 DEX。外层记录网络命名空间 ID，`unshare -n` 后确认与外层、PID 1 不同且路由表为空，才启用 lo 并添加 127.42.0.54/32。通过 CLASSPATH 指向 DEX，用 `app_process /system/bin io.minclash.app.HotspotDnsNamespace` 传入外层网络命名空间 ID 和临时目录。退出复核两表 OUTPUT 并清理测试文件。
+
+| 项目 | 结果 |
+|---|---|
+| 模拟旧监听，启动手机自带 dnsmasq 2.51 | 仅绑定回环 UDP/TCP 53 即复现 Address already in use |
+| 先启动私人解析，再启动通配监听，及相反顺序 | 生产 Mapping 和 iptables 调用配合两个本地 DNS 应答器，两种顺序下 UDP/TCP 53 均收到各自预设答案 |
+| 单独撤去两条 DNAT 规则 | 私人 UDP、TCP 均被拒绝，普通 DNS 仍能查询。测试接受本机 OUTPUT 拒绝返回的 EPERM |
+| 正常退出 | 专用映射记录消失，nat 与 filter 的 OUTPUT 均只剩默认策略，原私人测试地址重新由通配服务应答 |
+
+Windows Git Bash 下另通过 [hotspot-forwarding-check.sh](hotspot-forwarding-check.sh)、[hotspot-actions-check.sh](hotspot-actions-check.sh) 和 [hotspot-sharing-check.sh](hotspot-sharing-check.sh)。后两项使用本轮由 `module-src/supervisor.rs` 编译的主机程序，模拟原生 DNS 绕行、保护互斥、双栈转发、接口变化、碰撞与加速设置恢复。
+
+**主机与构建**　[ResolverNetworkCheck.java](ResolverNetworkCheck.java) 覆盖规则范围、部分写入、回读缺失、冲突、清理重试、非法记录及 UID 归属。[private_dns_order.py](private_dns_order.py) 核对生成源码和私人解析顺序。Python 单测 50 项通过。离线构建 ARM64 Rust，内外包校验及 APK 内嵌一致性通过，APK 签名指纹与发布证书一致。App 4.6.8（107）、模块 1.3.11（63，r53）仅为本地候选。APK、完整包、运行包 SHA-256 前 16 位依次为 `d4a94d3d7b59854a`、`cd4c27b3237081e0`、`e51819d1e2157f61`。
+
+**后续真机安装**　同机覆盖安装 4.6.8。重复准备时事务已变化，确认已准备组件摘要匹配后通过 apply 切换，任务 done、状态 confirmed，r53 running，previous 为 r52。系统解析 ready 16，meow 的 TCP 与 UDP 均在同一回环高端口，53 已释放。
+
+**待测边界**　隔离实验不注册真实 netId 和 UID，未用候选核心接入真实热点。需在两种启动顺序下确认热点保持开启、私人和普通应用系统解析分离、客户端 DNS 与双向流量、共享代理开关及 TUN 停启清理。若外部同时清空转换和阻断规则，仍有落到通配 DNS 的风险。强杀辅助进程后下一次可回收记录的规则，未验证旧 netId 和 UID 清理，不凭编号接管现有网络。
+
 <a id="review-r52"></a>
 
 ## 4.6.6 本地候选外审修复回归

@@ -16,6 +16,11 @@ with TemporaryDirectory(dir=BUILD) as tmp:
     main = (root / "crates/meow-app/src/main.rs").read_text(encoding="utf8")
     assert "system_dns::start(tunnel.clone())" in main
     system = (tun / "system_dns.rs").read_text(encoding="utf8")
+    assert "let port=49152 | u16::from_be_bytes" in system
+    assert (system.index("UdpSocket::bind((ip,port))")
+            < system.index("TcpListener::bind((ip,port))")
+            < system.index('.arg("--resolver-network").arg(ip.to_string()).arg(dir).arg(port.to_string())'))
+    assert "bind((ip,53))" not in system
     query = system.split("async fn query(", 1)[1].split("async fn listen(", 1)[0]
     assert (query.index("private_dns::answer(tunnel,private_dns::selected_node(tunnel)")
             < query.index("!Arc::ptr_eq(&resolver,&tunnel.resolver())")

@@ -89,13 +89,16 @@ fn status(dir:&Path,value:&str) {
 
 async fn session(tunnel:&Tunnel, dir:&Path, helper:&Path)->io::Result<()> {
     use std::io::Read;
-    let mut bytes=[0;3];
+    let mut bytes=[0;5];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     let ip=Ipv4Addr::new(127,bytes[0].max(1),bytes[1],bytes[2].max(1));
-    let udp=UdpSocket::bind((ip,53)).await?;
-    let tcp=TcpListener::bind((ip,53)).await?;
+    // A bind even on 127.x:53 conflicts with tethering's wildcard dnsmasq.
+    // Reserve both sockets before asking the helper to publish the mapping.
+    let port=49152 | u16::from_be_bytes([bytes[3],bytes[4]]);
+    let udp=UdpSocket::bind((ip,port)).await?;
+    let tcp=TcpListener::bind((ip,port)).await?;
     let mut child=tokio::process::Command::new("/system/bin/sh")
-        .arg(helper).arg("--resolver-network").arg(ip.to_string()).arg(dir)
+        .arg(helper).arg("--resolver-network").arg(ip.to_string()).arg(dir).arg(port.to_string())
         .env_remove("LD_LIBRARY_PATH").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut input=child.stdin.take().unwrap();
     let mut output=BufReader::new(child.stdout.take().unwrap()).lines();
@@ -144,7 +147,23 @@ pub fn start(tunnel:Tunnel) {
                     tokio::time::sleep(Duration::from_secs(3)).await;
                 }
             } else {
-                if !off {status(&dir,"off");off=true;}
+                if !off {
+                    status(&dir,"off");
+                    // A killed helper can leave a journal even when the next
+                    // profile has no private resolver network.
+                    if dir.join("system-dns.nat").exists() {
+                        let mut cleanup=tokio::process::Command::new("/system/bin/sh");
+                        cleanup.arg(&helper).arg("--resolver-network").arg("--cleanup").arg(&dir)
+                            .env_remove("LD_LIBRARY_PATH").stdin(Stdio::null()).kill_on_drop(true);
+                        if !matches!(tokio::time::timeout(Duration::from_secs(10),cleanup.status()).await,
+                                     Ok(Ok(exit)) if exit.success()) {
+                            status(&dir,"error cleanup");
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                            continue;
+                        }
+                    }
+                    off=true;
+                }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }

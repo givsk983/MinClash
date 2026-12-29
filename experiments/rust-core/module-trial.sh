@@ -9,7 +9,7 @@ if [ "${0##*/}" = rust-trial.sh ]; then
         printf '%s' '@RESOLVER_DEX@' | base64 -d > "$dex.$$" &&
             chmod 400 "$dex.$$" && mv -f "$dex.$$" "$dex" || exit 1
         export CLASSPATH="$dex:/apex/com.android.tethering/javalib/service-connectivity.jar:/system/framework/services.jar"
-        exec /system/bin/app_process /system/bin io.minclash.app.ResolverNetwork "$2"
+        exec /system/bin/app_process /system/bin io.minclash.app.ResolverNetwork "$2" "$4" "$3"
     fi
     export MINCLASH_DNS_HELPER="$0"
     export MINCLASH_MODULE_TRIAL=1
