@@ -6,17 +6,17 @@
 down=${2:-wlan2}
 end=$(($(date +%s) + ${1:-30})); last=
 while [ $(date +%s) -lt $end ]; do
-    counts=$(for f in iptables ip6tables; do for c in tetherctrl_counters MINCLASH_HOTSPOT; do
+    counts=$(for f in iptables ip6tables; do for c in tetherctrl_counters MINCLASH_HOTSPOT MINCLASH_GUARD_FWD MINCLASH_GUARD_IN; do
         echo "C $f $c"; $f -w 1 -t filter -nvxL $c 2>/dev/null
     done; done | awk -v down="$down" '
         $1 == "C" { family = $2 == "iptables" ? 4 : 6; chain = $3; next }
         $1 ~ /^[0-9]+$/ {
             for (i = 5; i <= NF; i++) if ($i ~ /^(0\.0\.0\.0\/0|::\/0)$/) break
-            if (i > NF || $(i - 2) != down) next
+            if (i > NF || $(i - 2) != down || (chain ~ /GUARD/ && $3 == "RETURN")) next
             kind = chain == "tetherctrl_counters" ? "native" : ($3 == "ACCEPT" ? "tun" : "reject")
             n[kind, family] += $1
         }
-        END { printf "绕过4=%d 接管4=%d 绕过6=%d 拒绝6=%d", n["native", 4], n["tun", 4], n["native", 6], n["reject", 6] }')
+        END { printf "绕过4=%d 接管4=%d 拒绝4=%d 绕过6=%d 拒绝6=%d", n["native", 4], n["tun", 4], n["reject", 4], n["native", 6], n["reject", 6] }')
     now="热点=$([ -e "/sys/class/net/$down" ] && echo 1 || echo 0) TUN=$([ -e /sys/class/net/minclash0 ] && echo 1 || echo 0) 状态=$(cat /data/adb/minclash/hotspot-state) $counts"
     [ "$now" = "$last" ] || { echo "$(date +%T.%N | cut -c1-12) $now"; last=$now; }
     sleep 0.1

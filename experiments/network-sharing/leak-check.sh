@@ -44,7 +44,7 @@ downstream() {
 # 绕过取自 netd 自带的转发计数，被 MinClash 接管的流量不会到达那里。
 counters() {
     host 'for f in 4 6; do t=iptables; [ $f = 4 ] || t=ip6tables; echo F $f;
-        for c in tetherctrl_counters MINCLASH_HOTSPOT; do echo C $c; $t -w 2 -t filter -nvxL $c; done; done; echo END' |
+        for c in tetherctrl_counters MINCLASH_HOTSPOT MINCLASH_GUARD_FWD MINCLASH_GUARD_IN; do echo C $c; $t -w 2 -t filter -nvxL $c; done; done; echo END' |
     awk -v down="$down" '
         $1 == "F" { family = $2; next }
         $1 == "C" { chain = $2; next }
@@ -53,7 +53,7 @@ counters() {
         $1 ~ /^[0-9]+$/ {
             # ip6tables 可能缺少 opt 列，从地址列向前取入口和出口。
             for (i = 5; i <= NF; i++) if ($i ~ /^(0\.0\.0\.0\/0|::\/0)$/) break
-            if (i > NF || $(i - 2) != down) next
+            if (i > NF || $(i - 2) != down || (chain ~ /GUARD/ && $3 == "RETURN")) next
             kind = chain == "tetherctrl_counters" ? "native" : ($3 == "ACCEPT" ? "tun" : "reject")
             n[family, kind] += $1
         }
@@ -138,6 +138,7 @@ run() {
             else if (leak) print "结论  有流量绕过 MinClash"
             else if (!done) print "结论  无效，客户端采集中断，请检查 USB 连接"
             else if (native) print "结论  未见转发绕过，但 DNS 可能未被接管"
+            else if (d[1, 3] + d[2, 3] == 0 && d[1, 4] + d[2, 4] > 0) print "结论  未见绕过，客户端流量均被拒绝"
             else if (d[1, 3] + d[2, 3] == 0) print "结论  无效，没有客户端流量经过"
             else print "结论  本轮未见绕过"
         }'

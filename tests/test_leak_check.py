@@ -84,6 +84,9 @@ class LeakCheck(unittest.TestCase):
         self.assertIn("无效，没有客户端流量", self.verdict(counters(5, 5, 9), counters(5, 5, 9)))
         self.assertIn("无效，系统转发计数被重置", self.verdict(counters(50, 5, 9), counters(5, 5, 99)))
 
+    def test_fully_blocked_client_is_not_a_leak(self):
+        self.assertIn("未见绕过，客户端流量均被拒绝", self.verdict(counters(reject=1), counters(reject=9)))
+
     def test_interrupted_client_is_inconclusive(self):
         self.assertIn("无效，客户端采集中断", self.verdict(counters(), counters(0, 0, 9), finished=False))
 
