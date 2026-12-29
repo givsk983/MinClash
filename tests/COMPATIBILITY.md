@@ -571,13 +571,26 @@ PROBES count=35 elapsed_us=3578955 helper_cpu_us=36382
 
 ### r52 复核表 NX769J 隔离复核
 
-2026-12-29，NX769J，Android 16（API 36），KernelSU，`adb shell` 为 root。使用本树 `e81642c` 构建的 Rust 单内核运行组件 `build/r52-review/runtime.zip`，SHA-256 `873e9b9a261d867915fc89bd737c5b47189ec421ac5facfad23a2f3ae21cd636`，随附 ARM64 meow `840275057509db001dbda97eed96fdfe25697d6c5cc5cc8e82f57590bcf88aed`。全部在 `/data/local/tmp` 临时目录和独立网络命名空间中运行，结束后已删除。手机原有模块 1.3.10 r52 候选与 App 4.6.6 未替换，测试前后运行中的内核 PID 不变。
+2026-12-29，NX769J，Android 16（API 36），KernelSU，`adb shell` 为 root。使用本树 `e81642c` 构建的 Rust 单内核运行组件 `build/r52-review/runtime.zip`，SHA-256 `873e9b9a261d867915fc89bd737c5b47189ec421ac5facfad23a2f3ae21cd636`，随附 ARM64 meow `840275057509db001dbda97eed96fdfe25697d6c5cc5cc8e82f57590bcf88aed`。全部在 `/data/local/tmp` 临时目录和独立网络命名空间中运行，结束后已删除。手机原有安装（引导为 1.3.8 r50，运行组件已在线更新到 r52，另有一份 1.3.10 整包在管理器中暂存待重启）与 App 4.6.6 未替换，测试前后运行中的内核 PID 不变。
 
 - 设备单测：`supervisor.rs --test` 57/57；`socket-request.rs --test` 9/9，含四个 UnixListener 用例和新增“读空后关闭”用例，`--test-threads=1` 连续 100 次全部通过。首轮“读 1 字节后关闭”用例断言 BrokenPipe 失败，实际为 ConnectionReset：对端带未读数据关闭时内核重置连接，读空后关闭才走 V2 的 EOF 分支。两者 CLI 都退出 1，产品行为符合 V2，测试改为接受两种错误。
 - `android-supervisor-isolated.py --suite integration` 12 组通过，`core-manager-check` 覆盖坏 `core.pid` → retire gone → start 成功（V3）。
 - `--suite namespace --handoff-fixture --dup-rule-fixture` 通过，真实内核上 0、1、2、8 条重复 `dns`/`forward` 规则和同优先级外部规则一次清理成功，9 条返回 busy（V1）。
 - `--suite traffic`：H01 双向双栈 TCP/UDP 160/160 成功，恢复耗时中位 6.1 ms、最大 22.7 ms，无旧路径、超时或错误。`--suite exits`、`--suite real-core` 通过。
 - 未运行：真机蜂窝与 Wi-Fi 互切时 DNS 首次成功时间（V5）与双栈补拨耗时（V4）；App 的 V6、V7、V8、V14 设备交互，需安装新 APK。
+
+### r52 复核表 NX769J 真机 App 复核
+
+2026-12-29，同一台 NX769J。并列安装本树构建的实验包 `io.minclash.lab`（4.6.6，105，调试签名，内置模块 SHA-256 `78b313721b07c314fbf88258b7785b1046edaabc53a867bfc4bd3822ada5da48`，运行组件 `873e9b…`），在 KernelSU 中单独授予 Root，复制正式版 App 的偏好与分流设置。正式版 App 未替换。改动前备份 `/data/adb/minclash` 与模块目录，留在手机上。
+
+- 起始状态：引导 1.3.8 r50，运行组件 r52 `fad18e1b…`（已确认），上一槽 `9e65f356…`；管理器中暂存 1.3.10 整包，等待重启。订阅已过期，测试期间所有代理节点 TCP 可达但协议握手超时，当日中午起已有大量同类错误，与本轮操作无关。直连正常。
+- 运行组件更新未完成：模块暂存期间 App 不提供“准备内置运行组件”，按 App 的上传与提交方式手动提交 `update` 任务，在 checking 步骤以 validation 失败，状态未变，上传残留已删除。原因见[问题库 M16](../KNOWN_ISSUES.md#root安装升级与进程生命周期)。新运行组件需重启手机让暂存整包生效后再在线更新。
+- 发现 M16：停止 TUN 后 App 与 `control.sh start` 都无法再启动，`deploy.sh start` 自检时 `module.prop` 校验失败。KernelSU 暂存安装时把新包 `module.prop` 镜像到活动目录（14:17:43 改写），活动引导的 `files.sha256` 仍记录 1.3.8 原文件。把与清单一致的 1.3.8 原描述写回活动目录后立即恢复，之后多次停止、启动均成功。重启后管理器会以暂存整包替换该目录。
+- V7 通过：先在 App 中把 HK 组选为 02（记忆写入），再用控制接口把内核当前选择改回 01 并重启，确认内核自身持久化为 01。随后以 root 停止 TUN、强制结束 App、写入待恢复标记，只点实验包的快捷设置磁贴启动。4 秒 TUN 就绪，7 秒内 HK 变为 02，待恢复标记清除，全程无 MainActivity。未能单独构造“磁贴内恢复失败、由 SelectionRestoreJob 30 秒内补做”的路径，该分支只有主机检查。
+- V14 通过：App 前台时用磁贴停止，约 2.5 秒截图已显示“TUN 已停止”，与内核退出同步。用磁贴启动时 TUN 接口约 2.5 秒出现，模块状态从 starting 变为 running 的同一采样窗口内 App 显示“已连接”，未见缓存旧状态滞留。采样间隔约 2 秒，不能给出毫秒级时延。
+- `tests/android-wifi-recovery.sh --wifi-cycle` 已改为接受任意 `wlan[0-9]*` 默认接口（本机 Wi-Fi 为 `wlan1`）。在旧运行组件 `fad18e1b…` 上的基线检查中直连探测 200，经代理的 Cloudflare 探测超时，脚本按前置条件退出，未关闭 Wi-Fi。V4、V5 的真机切网时间仍未测得。
+- 未运行：V6 辅订阅单独更新期间磁贴与浮窗响应（订阅已过期，更新可能用服务商返回的过期配置替换现有配置）；V8 浮窗节点恢复失败的按钮与文案（需在真实配置上构造热重载后恢复失败）；新运行组件上的真机切网。
+- 测试结束时：TUN 运行，规则模式，HK 为 01，运行组件仍为 `fad18e1b…`。实验包、其 Root 授权、快捷设置磁贴和备份保留在手机上，待确认后清理。
 
 ### 1.3.10 r52 controller-test 控制接口、模式与状态
 

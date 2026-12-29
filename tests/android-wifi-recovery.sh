@@ -28,7 +28,9 @@ cd /data/adb/minclash
 old=$(cat core.pid)
 stamp() { read -r t rest < /proc/uptime; echo "$t"; }
 route_now() { ip -4 rule | grep "fwmark 0x0/0xffff iif lo lookup" | head -1 | sed "s/.*lookup //;s/ .*//"; }
-[ "$(route_now)" = wlan0 ]
+# Dual Wi-Fi devices may bring the network up on wlan0 or wlan1.
+on_wifi() { case "$(route_now)" in wlan[0-9]*) return 0 ;; esac; return 1; }
+on_wifi
 probe() {
   start=$(stamp)
   rc=0
@@ -58,7 +60,7 @@ check_validation() {
   echo "validation_not_seen"
 }
 marked() {
-  ip -4 route get 1.1.1.1 mark 0x1000000 2>/dev/null | grep -q 'dev wlan0 '
+  ip -4 route get 1.1.1.1 mark 0x1000000 2>/dev/null | grep -q 'dev wlan[0-9]* '
 }
 marked
 phase=baseline
@@ -66,7 +68,7 @@ both
 failed=0
 trap 'exit 130' HUP INT TERM
 for round in 1 2 3 4 5; do
-  [ "$(route_now)" = wlan0 ]
+  on_wifi
   [ "$(cat hotspot-state)" = off ]
   trap "svc wifi enable" EXIT
   dumpsys power | grep 'mWakefulness=' | head -1
@@ -80,20 +82,20 @@ for round in 1 2 3 4 5; do
   echo "offline_tun6=$(ip -6 route show table 20882 | grep -c default)"
   if [ "$trace" = 1 ]; then
     (timeout 8 tcpdump -l -ni any -tt -vv "udp port 53" 2>/dev/null | awk '
-      $1~/^[0-9]+\.[0-9]+$/ && ($2=="minclash0" || $2=="wlan0") && / IP6 / {
+      $1~/^[0-9]+\.[0-9]+$/ && ($2=="minclash0" || $2~/^wlan[0-9]+$/) && / IP6 / {
         for(i=1;i<NF;i++) {
           if ($i!="A?" && $i!="AAAA?") continue
           if ($(i+1)!="www.baidu.com." && $(i+1)!="cdnjs.cloudflare.com.") continue
           label=($(i+1)=="www.baidu.com."?"bd":"cf")
           print $1,$2,"v6",($0~/ q: /?"response":"request"),$i,label
           if ($0!~/ q: /) {
-            if ($2=="wlan0") leaked=1
+            if ($2~/^wlan/) leaked=1
             else seen[label]=1
           }
         }
       }
       END {
-        if (leaked) {print "FAIL: test DNS observed on wlan0"; exit 8}
+        if (leaked) {print "FAIL: test DNS observed on Wi-Fi"; exit 8}
         if (!seen["bd"] || !seen["cf"]) {print "INCONCLUSIVE: missing IPv6 DNS witness"; exit 9}
       }') &
     cap=$!
@@ -107,7 +109,7 @@ for round in 1 2 3 4 5; do
       /^\[/ && /default/ && /dev minclash0 / && /table 20882/ {
         print $1,"tun_default",(/Deleted/?"del":"add"),(/pref (low|medium|high)/?"6":"unknown")
       }
-      /^\[/ && !/Deleted/ && /default/ && /dev wlan0 / {
+      /^\[/ && !/Deleted/ && /default/ && /dev wlan[0-9]+ / {
         print $1,"wlan_default",(/via [^ ]*:/?"6":"4")
       }') &
     mon=$!
@@ -117,18 +119,18 @@ for round in 1 2 3 4 5; do
   i=0
   limit=90; interval=0.08
   if [ -n "$watch" ]; then limit=300; interval=0.01; fi
-  while [ "$(route_now)" != wlan0 ]; do
+  until on_wifi; do
     i=$((i+1)); [ "$i" -lt "$limit" ] || exit 4
     sleep "$interval"
   done
-  echo "route=$(stamp) state=$(cat state)"
+  echo "route=$(stamp) state=$(cat state) dev=$(route_now)"
   trap - EXIT
   phase=early
   both &
   b=$!
   check_validation &
   cv=$!
-  (for k in 1 2 3 4; do echo "snap=$(stamp) tun6=$(ip -6 route show table 20882 | grep -c default) wifi6=$(ip -6 route show table wlan0 2>/dev/null | grep -c default) rule6=$(ip -6 rule | grep -c 'lookup 20882')"; sleep 0.4; done) &
+  (for k in 1 2 3 4; do echo "snap=$(stamp) tun6=$(ip -6 route show table 20882 | grep -c default) wifi6=$(ip -6 route show table "$(route_now)" 2>/dev/null | grep -c default) rule6=$(ip -6 rule | grep -c 'lookup 20882')"; sleep 0.4; done) &
   snaps=$!
   (
     n=0
@@ -170,5 +172,5 @@ for round in 1 2 3 4 5; do
   sleep 1
 done
 echo "end $(cat state) $(route_now)"
-[ "$(cat state)" = running ] && [ "$(route_now)" = wlan0 ] || exit 7
+[ "$(cat state)" = running ] && on_wifi || exit 7
 exit "$failed"

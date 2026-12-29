@@ -157,6 +157,7 @@
 | M10 部分已修 · 4.6.4 至本地候选 | 管理器提前移入正式目录、未建目录、空占位或解压中断，引发误报未启用、安装失败或无法重装。 | 既有 1.3.3–1.3.6 处理与本地 1.3.7–1.3.9 清单补齐分开核对。只接受可核验残留，保留未知文件和已暂存更新。[android-manager-check.sh](tests/android-manager-check.sh)、[android-reinstall-check.sh](tests/android-reinstall-check.sh)。 |
 | M11 候选 · 4.6.6 本地 | 安装命令失败丢失退出码和日志尾部，暂存目录为空被误认成功。 | 核对本次安装记录和退出码，未确认时不自动重装。验证日志截断、旧回执、失败后手动重试。[RuntimeTaskCheck.java](tests/RuntimeTaskCheck.java)。 |
 | M12 已修 · 0.1.1、0.1.4、0.3.13 | 签名不一致无法覆盖，旧编译类残留或通用 APK 与版本包错配。 | [构建脚本](build.py)校验签名、隔离编译输出，从已签名 APK 读取版本，比对包名、构建号、摘要及内嵌模块。保留已发布附件和历史测试包。 |
+| M16 待修 · 引导 1.3.8 r50 起，r52 未改 | 管理器暂存新整包、尚未重启时，停止 TUN 后无法再启动，在线更新运行组件也以 validation 失败。2026-12-29 NX769J（KernelSU）复现：暂存时活动目录的 `module.prop` 被改写为新包内容，`deploy.sh` 对 start、boot、update 等操作先用活动引导的 `files.sha256` 自检，`module.prop` 不符即退出。原会话不受影响，任何停止、崩溃后的重启都会失败，直到重启手机。在线更新另受 `can_prepare` 要求无暂存目录的限制，属预期。 | 现场把与清单一致的原 `module.prop` 写回后可启动，见[真机复核](tests/COMPATIBILITY.md#r52-复核表-nx769j-真机-app-复核)。修复方向：自检时若活动 `module.prop` 与暂存目录 `module.prop` 一致则放行（prepare 路径的 `check_active` 已这样处理），并让 App 在已暂存时提示“停止后需重启手机才能再启动”。只改 r52 引导保护不了正在由旧引导运行的用户，需 App 侧提示兜底。未改代码，SKRoot、Magisk 是否同样镜像未核实。 |
 
 ### 回退与恢复的判断
 
@@ -208,7 +209,7 @@
 
 ### r52 复核表第二批：内核补丁
 
-2026-12-28，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。上游 meow-rs 按构建脚本锁定的提交和 SHA-256 对照。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机实验和 ARM64 完整构建通过，NX769J 隔离 traffic、exits、real-core 通过，真机切网未运行。
+2026-12-28，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。上游 meow-rs 按构建脚本锁定的提交和 SHA-256 对照。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机实验和 ARM64 完整构建通过，NX769J 隔离 traffic、exits、real-core 通过。真机切网未运行：手机暂存整包期间无法在线换上新运行组件（[M16](#root安装升级与进程生命周期)），且订阅节点失效，Wi-Fi 切换脚本的代理基线不通过。
 
 | 复核编号 | 范围与证据 | 处理与验证 |
 |---|---|---|
@@ -218,17 +219,17 @@
 
 ### r52 复核表第三批：App
 
-2026-12-28，只改 App，不动模块版本、功能修订和模块更新提示。App 版本号仍为已发布的 4.6.6（105），发布前需另定。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机 JVM 检查通过，设备未运行。
+2026-12-28，只改 App，不动模块版本、功能修订和模块更新提示。App 版本号仍为已发布的 4.6.6（105），发布前需另定。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机 JVM 检查通过。2026-12-29 NX769J 并列安装实验包复核 V7、V14 通过，V6、V8 未在设备运行，见[真机复核](tests/COMPATIBILITY.md#r52-复核表-nx769j-真机-app-复核)。
 
 | 复核编号 | 范围与证据 | 处理与验证 |
 |---|---|---|
-| V6 | 辅订阅“单独更新，不切换”在控制队列里下载，最长 60 秒期间磁贴和浮窗操作排队。节点恢复失败时配置已生效，却记为更新失败，用量缓存也被跳过。 | 下载移到 `BackgroundWork.DOWNLOADS` 的保留任务，结果回来后才交给控制队列应用。节点恢复失败时记成功、写入用量缓存，提示检查节点选择。下载期间配置变化时沿用原有的“请重试”拒绝。MainActivity 无主机测试，设备待验证。 |
+| V6 | 辅订阅“单独更新，不切换”在控制队列里下载，最长 60 秒期间磁贴和浮窗操作排队。节点恢复失败时配置已生效，却记为更新失败，用量缓存也被跳过。 | 下载移到 `BackgroundWork.DOWNLOADS` 的保留任务，结果回来后才交给控制队列应用。节点恢复失败时记成功、写入用量缓存，提示检查节点选择。下载期间配置变化时沿用原有的“请重试”拒绝。MainActivity 无主机测试，设备待验证（订阅过期，2026-12-29 未在真机运行以免覆盖现有配置）。 |
 | V9 | 配置写着空的 `rules:`（YAML null）时，加了应用分流、自定义规则或绕过就保存失败。 | 按空列表处理。[PersonalRulesCheck](tests/PersonalRulesCheck.java) 覆盖 `rules:`、`rules: []` 和不写三种情况，旧代码下报“rules 必须是规则列表”。 |
-| V7 | 停止时改的节点选择，经磁贴或开机启动后不恢复，要等打开 App。 | 磁贴启动后若已可控制立即恢复。磁贴和开机路径都安排一次性 [SelectionRestoreJob](app/src/io/minclash/app/SelectionRestoreJob.java)，最多等 30 秒，超时保留待恢复标记，交给 App。[SelectionRestoreJobCheck](tests/SelectionRestoreJobCheck.java) 用模拟时钟覆盖就绪、重试、超时和停止。 |
+| V7 | 停止时改的节点选择，经磁贴或开机启动后不恢复，要等打开 App。 | 磁贴启动后若已可控制立即恢复。磁贴和开机路径都安排一次性 [SelectionRestoreJob](app/src/io/minclash/app/SelectionRestoreJob.java)，最多等 30 秒，超时保留待恢复标记，交给 App。[SelectionRestoreJobCheck](tests/SelectionRestoreJobCheck.java) 用模拟时钟覆盖就绪、重试、超时和停止。NX769J：内核持久化为 01、记忆为 02 时，只点磁贴启动，7 秒内恢复为 02 并清除标记，未打开 App。磁贴内恢复失败转由 Job 补做的分支未在设备构造。 |
 | V8 | 浮窗遇到节点恢复失败时丢失应用方式，不显示“断开旧连接”，文案可能不对。 | `SelectionRestoreFailure` 带上 RELOADED 或 RESTARTED，热重载提示改为“配置已应用”。`QuickResult` 增加警告标记，保留断开按钮但不自动关闭。[AppRoutingCheck](tests/AppRoutingCheck.java)、[LiveRoutingCheck](tests/LiveRoutingCheck.java) 覆盖。 |
 | V15 | 订阅 `Content-Length` 超过 2 MiB 时提示成普通网络错误。 | 改抛 `Profile.TooLarge`，状态显示“订阅配置超过 2 MiB”。[SubscriptionRequestsCheck](tests/SubscriptionRequestsCheck.java) 覆盖。 |
 | V16 | HTTP 429 冷却截止时间按系统时钟保存，回拨时钟会延长冷却，前调会提前结束。 | 截止时间改存 `System.nanoTime()`，只在解析 Retry-After 时使用系统时钟。SubscriptionRequestsCheck 覆盖回拨 1 小时和前调 2 分钟。 |
-| V14 | 状态缓存失效时只尝试拿锁，正在读取时失效被跳过，读到的旧状态最多再用 1.25 秒。 | 失效时总写入按 `elapsedRealtime` 计时的跨进程标记。缓存记录读取开始时间，开始不晚于标记的读取既不提供也不写入。[RuntimeStatusCacheCheck](tests/RuntimeStatusCacheCheck.java) 覆盖判定。 |
+| V14 | 状态缓存失效时只尝试拿锁，正在读取时失效被跳过，读到的旧状态最多再用 1.25 秒。 | 失效时总写入按 `elapsedRealtime` 计时的跨进程标记。缓存记录读取开始时间，开始不晚于标记的读取既不提供也不写入。[RuntimeStatusCacheCheck](tests/RuntimeStatusCacheCheck.java) 覆盖判定。NX769J：App 前台时磁贴停止、启动，界面与模块状态在同一约 2 秒采样窗口内同步。 |
 
 ## 新增和关闭问题
 
