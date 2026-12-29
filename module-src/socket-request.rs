@@ -260,8 +260,17 @@ mod tests {
             (result, written)
         }
 
+        // A peer that closes before taking the whole request must not look like
+        // success. With unread data Linux resets the socket; after a full drain
+        // the relay sees EOF with bytes still pending and reports BrokenPipe.
+        fn early_close_fails(result: io::Result<()>, out: Vec<u8>) {
+            let kind = result.unwrap_err().kind();
+            assert!(matches!(kind, io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset), "{kind:?}");
+            assert!(out.is_empty());
+        }
+
         #[test]
-        fn peer_closes_after_one_byte_returns_broken_pipe() {
+        fn peer_closes_after_one_byte_fails() {
             let payload = vec![b'a'; 2 * 1024 * 1024];
             let (result, out) = run_relay_case("early", &payload, |mut peer| {
                 let mut byte = [0u8; 1];
@@ -269,8 +278,37 @@ mod tests {
                 assert_eq!(byte, [b'a']);
                 std::thread::sleep(Duration::from_millis(50));
             });
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-            assert!(out.is_empty());
+            early_close_fails(result, out);
+        }
+
+        #[test]
+        fn peer_drains_then_closes_mid_request_fails() {
+            use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+            const LEN: usize = 16 * 1024 * 1024;
+            let payload = vec![b'a'; LEN];
+            let seen = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&seen);
+            let (result, out) = run_relay_case("drained", &payload, move |mut peer| {
+                let mut first = [0u8; 1];
+                peer.read_exact(&mut first).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                peer.set_nonblocking(true).unwrap();
+                let mut buf = vec![0u8; 1 << 20];
+                let mut got = 1;
+                loop {
+                    match peer.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => got += n,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+                counter.store(got, Ordering::SeqCst);
+            });
+            let got = seen.load(Ordering::SeqCst);
+            println!("drained {got} of {LEN} bytes before closing");
+            // Only a request the peer fully received may end in success.
+            if got == LEN { assert!(result.is_ok()); } else { early_close_fails(result, out); }
         }
 
         #[test]

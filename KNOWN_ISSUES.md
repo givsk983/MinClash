@@ -197,18 +197,18 @@
 
 ### r52 复核表第一批：运行组件
 
-2026-12-28，按《修复方案（针对复核表 V1–V16）》第一批处理，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第一批运行组件)。主机单测通过，Linux 命名空间、Android 隔离和真机均未运行。
+2026-12-28，按《修复方案（针对复核表 V1–V16）》第一批处理，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第一批运行组件)。主机单测通过。2026-12-29 在 NX769J 隔离环境复核通过，真机使用场景未运行。
 
 | 复核编号 | 范围与证据 | 处理与验证 |
 |---|---|---|
 | V3（关联 M04） | `core.pid` 为空、截断或乱码时 `live()` 按硬错误处理，`retire` 拒绝清理，`start` 之后一直失败，旧脚本可自愈。静态核实，未见真机复现。 | 无法解析的记录视作旧记录，`retire` 删除记录、套接字、就绪标记和残留 `.core.pid.*.new`，返回 gone。`retire` 等锁最长约 10 秒，`start` 仍不等锁，未加 fsync。主机单测覆盖空文件、截断、乱码和旧 boot，[core-manager-check.sh](tests/core-manager-check.sh) 增加坏记录 → retire gone → start 成功。 |
 | V1 | 清理重复 `dns`/`forward` 规则时把每条命中行都作为模板传入，按命中计数删除，N 条重复删除 N² 次。超出部分返回错误或误删同优先级规则未证实。 | 只传单条模板，由命中计数按内核实际条数删除，超过 8 条仍返回 busy。计数抽成 `policy::delete_counts` 并加主机单测。[route-namespace-check.sh](tests/route-namespace-check.sh) 配合 `tests/dup-rule-fixture.c` 构造 0、1、2、8、9 条重复和同优先级外部规则。 |
-| V2 | `socket-request` 请求未发完对端就关闭时退出码为 0，调用方误判成功。 | 读到 EOF、未收到响应且请求被拒或仍有待发数据时返回 BrokenPipe。请求发送前对端关闭仍返回 0，与旧 C 版一致。判定逻辑主机单测，UnixListener 用例仅在 Linux/Android 编译运行。 |
+| V2 | `socket-request` 请求未发完对端就关闭时退出码为 0，调用方误判成功。 | 读到 EOF、未收到响应且请求被拒或仍有待发数据时返回 BrokenPipe。请求发送前对端关闭仍返回 0，与旧 C 版一致。判定逻辑主机单测。NX769J 上对端带未读数据关闭时内核返回 ConnectionReset，读空后关闭才走 EOF 分支返回 BrokenPipe，两者 CLI 都退出 1。设备用例据此改为接受两种错误，并只在对端收全请求时要求成功，100 次重复全部通过。 |
 | V12 | `socket-request.rs` 在 macOS 主机无法编译。 | `cfg(unix)` 收窄为 Linux/Android，其他平台为空 main。macOS 上 `rustc --edition 2024 --test` 和普通编译通过。 |
 
 ### r52 复核表第二批：内核补丁
 
-2026-12-28，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。上游 meow-rs 按构建脚本锁定的提交和 SHA-256 对照。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机实验和 ARM64 完整构建通过，真机切网未运行。
+2026-12-28，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。上游 meow-rs 按构建脚本锁定的提交和 SHA-256 对照。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第二批内核补丁与第三批-app)。主机实验和 ARM64 完整构建通过，NX769J 隔离 traffic、exits、real-core 通过，真机切网未运行。
 
 | 复核编号 | 范围与证据 | 处理与验证 |
 |---|---|---|

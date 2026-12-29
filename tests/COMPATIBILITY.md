@@ -558,7 +558,7 @@ PROBES count=35 elapsed_us=3578955 helper_cpu_us=36382
 
 - macOS 主机：`rustc --edition 2024 --test module-src/supervisor.rs` 57/57 通过，含 `corrupt_or_stale_core_pid_is_treated_as_absent`、`clean_staged_pids_removes_only_numeric_core_pid_temps` 和 `single_template_counts_exact_duplicates_without_squaring`。`rustc --edition 2024 --test module-src/socket-request.rs` 3/3 通过，普通编译成功。`python3 -m unittest tests/test_build.py tests/test_split.py` 46 项通过，跳过 6 项。`sh -n tests/core-manager-check.sh tests/route-namespace-check.sh` 通过。
 - 用 NDK clang 以 `--target=aarch64-linux-android28 -Wall -Wextra -Werror` 编译 `tests/dup-rule-fixture.c`，并以 `rustc --target=aarch64-linux-android` 交叉编译 socket-request（含 `--test`）和 supervisor `--test`，仅确认可链接，产物未保留。隔离运行前需将夹具输出到 `build/dup-rule-fixture`。
-- 未运行：`tests/core-manager-check.sh` 新坏记录场景（Android 隔离 `--suite lifecycle`）；`tests/route-namespace-check.sh` 重复规则场景（`--suite namespace --dup-rule-fixture`）；socket-request 的四个 UnixListener 用例（仅 Linux/Android 编译）；真机切网、停止与重启。
+- 2026-12-29 NX769J（Android 16，KernelSU）补测见下节“r52 复核表 NX769J 隔离复核”。真机切网、停止与重启仍未运行。
 
 ### r52 复核表第二批内核补丁与第三批 App
 
@@ -568,6 +568,16 @@ PROBES count=35 elapsed_us=3578955 helper_cpu_us=36382
 - ARM64 完整构建：`python3 build_rust_core.py --target aarch64-linux-android` 通过，补丁锚点全部命中。主机缺 cmake，本次用 `build/` 下临时虚拟环境的 cmake 4.5.2；构建前为锁定的 1.98.1 工具链补装 Android 目标。3 条编译警告均在未改动的代码。产物未打包、未安装。
 - App：用 aapt2 生成的 R.java 与 SnakeYAML 2.5、org.json 20240303 在主机 JVM 编译全部 App 源码并运行 49 项检查（不含需设备的 Android* 和需分包夹具的 SplitPayloadCheck），全部通过。新增 SelectionRestoreJobCheck、RuntimeStatusCacheCheck，扩充 PersonalRulesCheck、SubscriptionRequestsCheck、AppRoutingCheck、LiveRoutingCheck。
 - 未运行：真机蜂窝与 Wi-Fi 互切时直连 IPv4/IPv6、代理和 DNS 的首个成功时间；慢速订阅源单独更新期间磁贴与浮窗的响应；停止时改选择后经磁贴或开机启动的恢复；浮窗节点恢复失败的按钮与文案；跨进程状态缓存失效。
+
+### r52 复核表 NX769J 隔离复核
+
+2026-12-29，NX769J，Android 16（API 36），KernelSU，`adb shell` 为 root。使用本树 `e81642c` 构建的 Rust 单内核运行组件 `build/r52-review/runtime.zip`，SHA-256 `873e9b9a261d867915fc89bd737c5b47189ec421ac5facfad23a2f3ae21cd636`，随附 ARM64 meow `840275057509db001dbda97eed96fdfe25697d6c5cc5cc8e82f57590bcf88aed`。全部在 `/data/local/tmp` 临时目录和独立网络命名空间中运行，结束后已删除。手机原有模块 1.3.10 r52 候选与 App 4.6.6 未替换，测试前后运行中的内核 PID 不变。
+
+- 设备单测：`supervisor.rs --test` 57/57；`socket-request.rs --test` 9/9，含四个 UnixListener 用例和新增“读空后关闭”用例，`--test-threads=1` 连续 100 次全部通过。首轮“读 1 字节后关闭”用例断言 BrokenPipe 失败，实际为 ConnectionReset：对端带未读数据关闭时内核重置连接，读空后关闭才走 V2 的 EOF 分支。两者 CLI 都退出 1，产品行为符合 V2，测试改为接受两种错误。
+- `android-supervisor-isolated.py --suite integration` 12 组通过，`core-manager-check` 覆盖坏 `core.pid` → retire gone → start 成功（V3）。
+- `--suite namespace --handoff-fixture --dup-rule-fixture` 通过，真实内核上 0、1、2、8 条重复 `dns`/`forward` 规则和同优先级外部规则一次清理成功，9 条返回 busy（V1）。
+- `--suite traffic`：H01 双向双栈 TCP/UDP 160/160 成功，恢复耗时中位 6.1 ms、最大 22.7 ms，无旧路径、超时或错误。`--suite exits`、`--suite real-core` 通过。
+- 未运行：真机蜂窝与 Wi-Fi 互切时 DNS 首次成功时间（V5）与双栈补拨耗时（V4）；App 的 V6、V7、V8、V14 设备交互，需安装新 APK。
 
 ### 1.3.10 r52 controller-test 控制接口、模式与状态
 
