@@ -5,6 +5,9 @@ use std::{fs, path::Path};
 use std::io::{self, BufRead, Write};
 use std::process::{Command, Stdio};
 
+#[path = "hotspot_guard.rs"]
+mod guard;
+
 const DNS: &str = "MINCLASH_DNS";
 const FWD: &str = "MINCLASH_HOTSPOT";
 const TUN: &str = "minclash0";
@@ -39,6 +42,10 @@ trait Backend {
     fn batch(&mut self, _family: &str, _op: &str, _list: &[&str]) -> Result<bool> {
         Ok(false)
     }
+    // Apply a complete iptables-restore input in one kernel transaction.
+    fn commit(&mut self, family: &str, text: &str) -> Result<()> {
+        self.call("restore", family, &text.lines().collect::<Vec<_>>()).map(drop)
+    }
 }
 
 struct Android;
@@ -52,6 +59,17 @@ impl Backend for Android {
             Some("unsupported") => Ok(false),
             _ => Err(()),
         }
+    }
+
+    fn commit(&mut self, family: &str, text: &str) -> Result<()> {
+        let mut child = Command::new(if family == "-4" { "/system/bin/iptables-restore" }
+                                     else { "/system/bin/ip6tables-restore" })
+            .args(["-w", "2", "--noflush"]).stdin(Stdio::piped()).stdout(Stdio::null())
+            .stderr(Stdio::null()).spawn().map_err(|_| ())?;
+        // Always reap the child, even if it closed its input early.
+        let sent = child.stdin.take().ok_or(()).and_then(|mut pipe| pipe.write_all(text.as_bytes()).map_err(|_| ()));
+        let done = child.wait().map_err(|_| ())?;
+        if sent.is_ok() && done.success() { Ok(()) } else { Err(()) }
     }
 
     fn call(&mut self, tool: &str, family: &str, args: &[&str]) -> Result<String> {
@@ -358,6 +376,8 @@ fn dispatch(b: &mut dyn Backend, journal: &Journal, action: &str, input: &str) -
         "install" => journal.prepare(b, input).map(str::to_owned),
         "ready" => journal.verify(b, input).map(str::to_owned),
         "clean" => journal.clear(b).map(|()| "done".into()),
+        "guard" => guard::ensure(b, journal, input),
+        "unguard" => guard::clear(b, journal),
         _ => Err(()),
     }
 }

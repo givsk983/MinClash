@@ -232,6 +232,105 @@ hotspot_emergency_cleanup() {
     [ "$failed" = 0 ]
 }
 
+# Fail-closed rules for tethered clients. Core exit, uplink loss and takeover
+# cleanup never remove them. Only hotspot-off or hotspot-guard-off may.
+hotspot_guard_emergency() {
+    local family spec failed=0
+    for family in -4 -6; do
+        for spec in 'FORWARD MINCLASH_GUARD_FWD' 'INPUT MINCLASH_GUARD_IN'; do
+            set -- $spec
+            hotspot_iptables "$family" -t filter -S >/dev/null 2>&1 || { failed=1; continue; }
+            hotspot_delete_all hotspot_iptables "$family" -t filter -D "$1" -j "$2"
+            if hotspot_iptables "$family" -t filter -S "$2" >/dev/null 2>&1; then
+                hotspot_iptables "$family" -t filter -F "$2" &&
+                    hotspot_iptables "$family" -t filter -X "$2" || failed=1
+            fi
+        done
+    done
+    [ "$failed" = 0 ]
+}
+
+unguard_hotspot() {
+    hotspot_guard_checked=-15
+    hotspot_guard_list=
+    # Both records are written before the first rule, so no record means no rules.
+    [ -f "$DATA/hotspot-guard-state" ] || [ -f "$DATA/hotspot-guard-interfaces" ] || return 0
+    if [ -x "${SUPERVISOR:-}" ]; then
+        hotspot_firewall unguard - >/dev/null
+    else
+        hotspot_guard_emergency && rm -f "$DATA/hotspot-guard-state" "$DATA/hotspot-guard-interfaces"
+    fi
+}
+
+# Names seen once stay guarded while tethering is closed or the core is down.
+# Recheck every 15 seconds, or at once for downstreams not covered yet.
+guard_hotspot() {
+    local list=${1:--} now previous=
+    guard_state=off
+    if [ ! -f "$DATA/hotspot-on" ] || [ ! -f "$DATA/hotspot-guard-on" ]; then
+        unguard_hotspot
+        return
+    fi
+    now=$(hotspot_now)
+    if [ "$((now - ${hotspot_guard_checked:--15}))" -lt 15 ] &&
+       { [ "$list" = - ] || [ "$list" = "${hotspot_guard_list:-}" ]; }; then return 0; fi
+    if [ -f "$DATA/hotspot-guard-state" ]; then read -r _ previous < "$DATA/hotspot-guard-state" || :; fi
+    if ! guard_state=$(hotspot_firewall guard "$list"); then
+        guard_state=error
+        hotspot_save guard-state "$BOOT_ID error" || :
+    fi
+    hotspot_guard_checked=$now
+    [ "$list" = - ] || hotspot_guard_list=$list
+    case "$guard_state" in
+        ready|waiting) return 0 ;;
+        *)
+            [ "$guard_state" = "$previous" ] || log 'Hotspot blocking is incomplete. Clients may bypass MinClash.'
+            return 1 ;;
+    esac
+}
+
+guard_hotspot_now() {
+    local interfaces
+    interfaces=$(hotspot_interfaces) || interfaces=
+    hotspot_guard_checked=-15
+    guard_hotspot "${interfaces:--}"
+}
+
+set_hotspot_guard() {
+    local guard_state=off
+    if [ "$1" = on ]; then
+        [ -x "${SUPERVISOR:-}" ] || fail 'Hotspot blocking requires the native component.'
+        touch "$DATA/hotspot-guard-on" || fail 'Cannot save hotspot blocking.'
+        guard_hotspot_now || :
+        # One protected family is kept and reported. Do not claim protection without any.
+        if [ "$guard_state" = error ]; then
+            rm -f "$DATA/hotspot-guard-on"
+            unguard_hotspot || :
+            fail 'Cannot install hotspot blocking rules.'
+        fi
+    else
+        rm -f "$DATA/hotspot-guard-on" || fail 'Cannot save hotspot blocking.'
+        unguard_hotspot || fail 'Could not remove hotspot blocking rules.'
+    fi
+}
+
+hotspot_guard_report() {
+    local boot= value=off enabled=0
+    if [ -f "$DATA/hotspot-guard-on" ]; then
+        enabled=1
+        if [ -f "$DATA/hotspot-on" ]; then
+            value=waiting
+            if [ -f "$DATA/hotspot-guard-state" ] && read -r boot value < "$DATA/hotspot-guard-state" &&
+               [ "$boot" = "$BOOT_ID" ]; then
+                case "$value" in ready|waiting|partial|error) ;; *) value=error ;; esac
+            else
+                value=waiting
+            fi
+        fi
+    fi
+    printf 'hotspot_guard=%s\nhotspot_guard_state=%s\n' "$enabled" "$value"
+}
+
 clean_hotspot() {
     [ -f "$DATA/hotspot-owned" ] || return 0
     if [ -x "${SUPERVISOR:-}" ]; then
@@ -252,7 +351,8 @@ prepare_hotspot() {
 }
 
 sync_hotspot() {
-    local bpf_state interfaces uplink=${1:-} capability=commands mode=
+    local bpf_state interfaces uplink=${1:-} capability=commands mode= guard_state
+    guard_hotspot || :
     if [ ! -f "$DATA/hotspot-on" ]; then
         hotspot_transition disabled
     elif ! hotspot_preflight; then
@@ -272,6 +372,7 @@ sync_hotspot() {
     elif [ -z "$interfaces" ]; then
         hotspot_transition empty
     else
+        guard_hotspot "$interfaces" || :
         mode=$(hotspot_firewall ready "$interfaces") || mode=probe_failed
         hotspot_transition "$mode" "$interfaces"
     fi
@@ -321,7 +422,7 @@ restore_hotspot_offload() {
 }
 
 set_hotspot() {
-    local capability=commands existing=0 bpf_state=unknown
+    local capability=commands existing=0 bpf_state=unknown guard_state result=0
     if [ "$1" = on ]; then
         hotspot_preflight || fail 'This device is missing the firewall or system commands required for hotspot sharing.'
         [ ! -f "$DATA/hotspot-on" ] || existing=1
@@ -336,6 +437,7 @@ set_hotspot() {
             fi
             fail 'Cannot save hotspot setting.'
         fi
+        guard_hotspot_now || :
         if hotspot_bpf_ready; then
             hotspot_transition enabled || fail 'Cannot save hotspot status.'
         elif [ "$bpf_state" = unknown ]; then
@@ -346,6 +448,9 @@ set_hotspot() {
     else
         rm -f "$DATA/hotspot-on" "$DATA/hotspot-bpf-check" "$DATA/hotspot-offload-checked" "$DATA/hotspot-offload-applied" ||
             fail 'Cannot disable hotspot sharing.'
-        hotspot_transition disabled || fail 'Could not remove hotspot rules or restore tethering acceleration.'
+        # Always try both. A failed takeover cleanup must not leave clients blocked.
+        hotspot_transition disabled || result=1
+        unguard_hotspot || result=1
+        [ "$result" = 0 ] || fail 'Could not remove hotspot rules or restore tethering acceleration.'
     fi
 }
