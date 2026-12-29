@@ -52,7 +52,7 @@ final class SettingsSearch {
             case "private-nodes" -> "私人出口|私人节点 YAML|指定应用分流";
             case "appearance" -> "深色模式|浅色模式|跟随系统|主题颜色|界面氛围|下雪模式|微雪|飘雪|桌面图标";
             case "protection" -> "严格 DNS|域名查询保护|保护出口";
-            case "connection" -> "开机自动启动|个人热点共享代理|游戏加速兼容|系统路由|VPN 服务|加速器";
+            case "connection" -> "开机自动启动|个人热点共享代理|代理中断时阻止热点直连|热点阻断|游戏加速兼容|系统路由|VPN 服务|加速器";
             case "tun-settings" -> "协议栈|MTU";
             case "webrtc" -> "限制 WebRTC 连接|应用规则|直播上传|P2P";
             case "keepalive" -> "TCP 长连接|保活强度（保守、均衡、激进）";

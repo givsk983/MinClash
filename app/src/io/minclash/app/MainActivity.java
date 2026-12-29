@@ -200,10 +200,12 @@ public final class MainActivity extends ThemedActivity {
     private Button diagnosticsButton;
     private Switch bootSwitch;
     private Switch hotspotSwitch;
+    private Switch hotspotGuardSwitch;
     private Switch gameSwitch;
     private Button gameApps;
     private TextView gameSummary;
     private TextView hotspotSummary;
+    private TextView hotspotGuardSummary;
     private Switch keepAliveSwitch;
     private TextView keepAliveSummary;
     private Button keepAliveLevelButton;
@@ -583,6 +585,19 @@ public final class MainActivity extends ThemedActivity {
         add(hotspot, hotspotSwitch, 0);
         hotspotSummary = label("", 12, MUTED, false);
         add(hotspot, hotspotSummary, 6);
+        hotspotGuardSwitch = new Switch(this);
+        hotspotGuardSwitch.setText("代理中断时阻止热点直连");
+        ui.styleSwitch(hotspotGuardSwitch);
+        hotspotGuardSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (updatingSwitch) return;
+            mutate(checked ? "已开启热点阻断。" : "已关闭热点阻断，代理中断时热点设备可能直接联网。", () -> {
+                Module.run(checked ? Module.Command.HOTSPOT_GUARD_ON : Module.Command.HOTSPOT_GUARD_OFF, null);
+                return Module.status();
+            });
+        });
+        add(hotspot, hotspotGuardSwitch, 14);
+        hotspotGuardSummary = label("", 12, MUTED, false);
+        add(hotspot, hotspotGuardSummary, 6);
 
         LinearLayout game = card(servicePage, 14);
         gameSwitch = new Switch(this);
@@ -5507,6 +5522,9 @@ public final class MainActivity extends ThemedActivity {
         hotspotSwitch.setChecked(installed && status.hotspotEnabled);
         hotspotSwitch.setEnabled(!busy && enabled && status.hotspot);
         hotspotSummary.setText(installed ? status.hotspotSummary() : "安装新版内置模块并重启后可用。");
+        hotspotGuardSwitch.setChecked(installed && status.hotspotGuard.configured());
+        hotspotGuardSwitch.setEnabled(!busy && enabled && status.hotspotGuard.available());
+        hotspotGuardSummary.setText(installed ? status.hotspotGuardSummary() : "安装新版内置模块并重启后可用。");
         gameSwitch.setChecked(installed && status.gameConfigured);
         gameSwitch.setEnabled(!busy && enabled && status.gameAvailable && (!status.active() || running));
         gameApps.setEnabled(gameSwitch.isEnabled());
@@ -5647,6 +5665,8 @@ public final class MainActivity extends ThemedActivity {
         StringBuilder detail = new StringBuilder(description);
         if (installed && status.supportsProtection() && status.runtime.protectionDegraded())
             detail.append("\n防泄漏规则未通过检查，正在尝试恢复。请查看保护设置。");
+        if (installed && status.hotspotBlocked())
+            detail.append("\n热点设备已断网，代理恢复后自动联网。如需直接联网，请在设置中关闭热点共享代理。");
         if (installed && status.runtime.tun6Required() && !status.runtime.tun6())
             detail.append("\n检测到 IPv6 上游，IPv6 路由正在恢复。");
         if (installed && status.supportsProtection() && status.protectionArmed)

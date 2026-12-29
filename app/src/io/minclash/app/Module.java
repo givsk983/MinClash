@@ -59,6 +59,7 @@ final class Module {
         REPLACE_PROFILE("replace-profile"),
         BOOT_ON("boot-on"), BOOT_OFF("boot-off"), LOGS("logs"), API("api"),
         HOTSPOT_ON("hotspot-on"), HOTSPOT_OFF("hotspot-off"),
+        HOTSPOT_GUARD_ON("hotspot-guard-on"), HOTSPOT_GUARD_OFF("hotspot-guard-off"),
         GAME_OFF("game-off"), GAME_GET("game-get"), GAME_SET("game-set"),
         PROTECTION_POLICY("protection-policy"), PROTECTION_GET("protection-get"), PROTECTION_SET("protection-set"), PROTECTION_OFF("protection-off"),
         KEEPALIVE_OFF("keepalive-off"), KEEPALIVE_CONSERVATIVE("keepalive-conservative"),
@@ -88,6 +89,9 @@ final class Module {
                          String coreSession, boolean notificationHeartbeat, boolean appTraffic, boolean compactOverview,
                          boolean rustStandalone, boolean dualCore) {}
 
+    /** Only runtimes that report the setting support it. Never infer it from a revision. */
+    record HotspotGuard(boolean available, boolean configured, String state) {}
+
     record WebRtcStatus(boolean available, boolean rules, boolean configured, boolean active,
                         boolean pending, boolean legacy, int ruleCount) {
         boolean needsRestart(boolean running) {
@@ -114,6 +118,7 @@ final class Module {
         final boolean hotspot;
         final boolean hotspotEnabled;
         final String hotspotState;
+        final HotspotGuard hotspotGuard;
         final RuntimeStatus runtime;
         final TcpKeepAlive.Status keepAlive;
         final WebRtcStatus webRtc;
@@ -123,7 +128,7 @@ final class Module {
 
         Status(String state, boolean appManaged, boolean profile, boolean boot, boolean enabled, boolean control, boolean validate, boolean replaceProfile,
                String version, String pendingVersion, int revision, int pendingRevision,
-               boolean hotspot, boolean hotspotEnabled, String hotspotState,
+               boolean hotspot, boolean hotspotEnabled, String hotspotState, HotspotGuard hotspotGuard,
                RuntimeStatus runtime, TcpKeepAlive.Status keepAlive, WebRtcStatus webRtc, boolean protection, boolean protectionArmed, SplitStatus split, boolean migrationLab, boolean mixed,
                boolean gameSupported, boolean gameConfigured, boolean gameActive) {
             this.state = state;
@@ -145,6 +150,7 @@ final class Module {
             this.hotspot = hotspot;
             this.hotspotEnabled = hotspotEnabled;
             this.hotspotState = hotspotState;
+            this.hotspotGuard = hotspotGuard;
             this.runtime = runtime;
             this.keepAlive = keepAlive;
             this.webRtc = webRtc;
@@ -237,6 +243,23 @@ final class Module {
                         : runtime.hotspotSent() > 0 ? "已收到请求，暂未检测到回包。" : "等待热点设备产生流量。")
                     + "应用分流仅适用于手机本机。";
                 default -> "等待系统热点接口，热点开启后自动识别。";
+            };
+        }
+
+        /** Clients stay offline until takeover returns or the user turns blocking or sharing off. */
+        boolean hotspotBlocked() {
+            return hotspotEnabled && hotspotGuard.configured() && hotspotGuard.state().equals("ready") && !runtime.tun4();
+        }
+
+        String hotspotGuardSummary() {
+            if (!hotspotGuard.available()) return "当前运行组件不支持，更新后可用。";
+            if (!hotspotGuard.configured()) return "关闭时，切换网络、停止 TUN 或内核异常期间，热点设备可能直接联网。开启后改为断网，直到代理恢复。";
+            if (!hotspotEnabled) return "已开启，打开上方的共享代理后生效。";
+            return switch (hotspotGuard.state()) {
+                case "ready" -> hotspotBlocked() ? "热点设备已断网，代理恢复后自动联网。" : "已就绪。代理中断时，热点设备会断网。";
+                case "partial" -> "IPv4 和 IPv6 只有一项阻断成功，热点设备仍可能直接联网，正在重试。";
+                case "error" -> "阻断规则未生效，热点设备可能直接联网，正在重试。";
+                default -> "尚未生效。请在 TUN 运行时打开系统热点，识别后自动生效。";
             };
         }
 
@@ -381,6 +404,8 @@ final class Module {
         boolean hotspot = false;
         boolean hotspotEnabled = false;
         String hotspotState = "off";
+        boolean guardAvailable = false, guardConfigured = false;
+        String guardState = "off";
         boolean health = false, core = false, tun4 = false, tun6 = false, tun6Required = false, controller = false;
         boolean rustStandalone = false, dualCore = false;
         boolean trafficSummary = false, appTraffic = false, compactOverview = false, protectionDegraded = false;
@@ -445,6 +470,14 @@ final class Module {
                     default -> "off";
                 };
             }
+            if (line.equals("hotspot_guard=0") || line.equals("hotspot_guard=1")) {
+                guardAvailable = true;
+                guardConfigured = line.endsWith("1");
+            }
+            if (line.startsWith("hotspot_guard_state=")) guardState = switch (line.substring(20)) {
+                case "off", "waiting", "ready", "partial" -> line.substring(20);
+                default -> "error";
+            };
             if (line.startsWith("version=")) version = line.substring(8);
             if (line.startsWith("pending=")) pendingVersion = line.substring(8);
             if (line.startsWith("pending_revision=")) {
@@ -460,7 +493,8 @@ final class Module {
             default -> throw new IOException("无法读取 MinClash 模块状态。");
         }
         return new Status(state, appManaged, profile, boot, enabled, control, validate, replaceProfile, version, pendingVersion, revision, pendingRevision,
-            hotspot, hotspotEnabled, hotspotState, new RuntimeStatus(health, core, tun4, tun6, tun6Required, controller,
+            hotspot, hotspotEnabled, hotspotState, new HotspotGuard(hotspot && guardAvailable, hotspot && guardConfigured, guardState),
+            new RuntimeStatus(health, core, tun4, tun6, tun6Required, controller,
                 notificationRecovery, notificationEnabled, hotspotReason, hotspotSent, hotspotReceived, trafficSummary, protectionDegraded,
                 core ? coreSession : "", notificationRecovery && notificationHeartbeat, trafficSummary && appTraffic,
                 core && compactOverview, rustStandalone, dualCore),
@@ -694,6 +728,12 @@ final class Module {
                 : "模块命令执行失败，请检查模块状态和日志后重试。");
         }
         String status = result.substring(result.lastIndexOf('\n') + 1);
+        if (command == Command.HOTSPOT_GUARD_ON || command == Command.HOTSPOT_GUARD_OFF) {
+            if (status.startsWith("Hotspot proxy is busy.")) return new IOException("热点设置正在更新，请稍后重试。");
+            if (status.equals("Cannot install hotspot blocking rules.")) return new IOException("阻断规则未能安装，设置未开启。");
+            if (status.equals("Could not remove hotspot blocking rules."))
+                return new IOException("阻断规则未能完全撤除，热点设备可能仍然断网。请重试，或关闭热点共享代理。");
+        }
         if (status.equals("MINCLASH_BUSY")) {
             return new IOException("另一项模块操作仍在进行，TUN 暂未启动。请稍后重试。");
         }

@@ -284,6 +284,35 @@ public final class ModuleStatusCheck {
         require(traffic.runtime.hotspotReceived() == 12 && traffic.hotspotSummary().contains("已检测到热点回包"), "actual reply progress");
         require(Module.parseStatus(facts + "hotspot_reason=https://secret\nhotspot_received=overflow\n").runtime.hotspotReason().equals("none"),
             "status reasons and counters cannot inject arbitrary output");
+        String share = "hotspot=1\nhotspot_enabled=1\nhotspot_state=active_ipv4\n";
+        Module.Status unguarded = Module.parseStatus(facts + share + "revision=53\n");
+        require(!unguarded.hotspotGuard.available() && !unguarded.hotspotGuard.configured()
+            && unguarded.hotspotGuardSummary().contains("不支持"), "a revision alone never advertises blocking");
+        require(!Module.parseStatus(facts + "hotspot_guard=1\nhotspot_guard_state=ready\n").hotspotGuard.available(),
+            "blocking requires hotspot sharing support");
+        Module.Status guardOff = Module.parseStatus(facts + share + "hotspot_guard=0\nhotspot_guard_state=off\n");
+        require(guardOff.hotspotGuard.available() && !guardOff.hotspotGuard.configured() && !guardOff.hotspotBlocked()
+            && guardOff.hotspotGuardSummary().contains("可能直接联网"), "blocking is off by default and says what that means");
+        Module.Status guarded = Module.parseStatus(facts + share + "hotspot_guard=1\nhotspot_guard_state=ready\n");
+        require(guarded.hotspotGuard.configured() && !guarded.hotspotBlocked() && guarded.hotspotGuardSummary().contains("已就绪"),
+            "healthy takeover is not reported as an outage");
+        String halted = "state=stopped\nenabled=1\nhealth=1\n" + share + "hotspot_guard=1\nhotspot_guard_state=";
+        require(Module.parseStatus(halted + "ready\n").hotspotBlocked()
+            && Module.parseStatus(halted + "ready\n").hotspotGuardSummary().contains("已断网"), "stopped TUN explains offline clients");
+        for (String state : new String[] {"waiting", "error", "https://secret"}) {
+            Module.Status incomplete = Module.parseStatus(halted + state + "\n");
+            require(!incomplete.hotspotBlocked() && !incomplete.hotspotGuardSummary().contains("就绪")
+                && !incomplete.hotspotGuardSummary().contains("secret"), "incomplete blocking is never shown as protection: " + state);
+        }
+        require(!Module.parseStatus(halted + "partial\n").hotspotBlocked()
+            && Module.parseStatus(halted + "partial\n").hotspotGuardSummary().contains("仍可能直接联网"), "one protected family is not enough");
+        require(!Module.parseStatus(halted.replace("hotspot_enabled=1", "hotspot_enabled=0") + "off\n").hotspotBlocked(),
+            "blocking without sharing leaves clients online");
+        require(Module.commandFailure(Module.Command.HOTSPOT_GUARD_ON, "Cannot install hotspot blocking rules.").getMessage().contains("未开启")
+            && Module.commandFailure(Module.Command.HOTSPOT_GUARD_OFF, "Hotspot proxy is busy. Try again.").getMessage().contains("稍后重试"),
+            "blocking failures are explained");
+        require(Module.commandFailure(Module.Command.HOTSPOT_GUARD_ON, "Hotspot blocking requires the native component.").getMessage()
+            .contains("native component"), "other failures keep their cause");
         for (String invalid : new String[] {"", "permission denied", "state=unexpected\n"}) {
             try { Module.parseStatus(invalid); throw new AssertionError("invalid state accepted"); }
             catch (IOException expected) { }
