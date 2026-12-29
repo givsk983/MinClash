@@ -404,6 +404,35 @@ grep -q 'Sent SIGKILL' "$DATA/stop-log"
 [ ! -e "$DATA/core.pid" ] && [ ! -e "$DATA/controller-ready" ] || exit 37
 echo 'PASS: bounded pidfd escalation and Rust cleanup of an unresponsive mock core.'
 
+if [ -x ./dup-rule-fixture ]; then
+    for kind in dns forward; do
+        slot=8795
+        if [ "$kind" = forward ]; then slot=8799; fi
+        for family in -4 -6; do
+            "$IP" "$family" rule add pref "$slot" lookup 7777
+            for count in 0 1 2 8; do
+                ./dup-rule-fixture "$family" "$kind" "$count"
+                [ "$("$SUPERVISOR" --supervisor routing clear "$kind")" = applied ] || exit 91
+                "$IP" "$family" rule show | grep -q "^$slot:.*lookup 7777" || exit 92
+                [ "$("$IP" "$family" rule show | grep -c "^$slot:")" = 1 ] || exit 93
+            done
+            ./dup-rule-fixture "$family" "$kind" 9
+            [ "$("$SUPERVISOR" --supervisor routing clear "$kind")" = busy ] || exit 94
+            [ "$("$IP" "$family" rule show | grep -c "^$slot:")" = 10 ] || exit 95
+            if [ "$kind" = dns ]; then
+                "$IP" "$family" rule del pref 8795 iif lo uidrange 1052-1052 goto 8810
+            else
+                "$IP" "$family" rule del pref 8799 not iif lo goto 8810
+            fi
+            [ "$("$SUPERVISOR" --supervisor routing clear "$kind")" = applied ] || exit 96
+            "$IP" "$family" rule show | grep -q "^$slot:.*lookup 7777" || exit 97
+            [ "$("$IP" "$family" rule show | grep -c "^$slot:")" = 1 ] || exit 98
+            "$IP" "$family" rule del pref "$slot" lookup 7777
+        done
+    done
+    echo 'PASS: duplicate dns/forward rules (0/1/2/8/9) with same-priority foreign rule.'
+fi
+
 if [ -x ./handoff-fixture ]; then
     "$IP" link set lo up
     for dev in wlan0 rmnet0; do

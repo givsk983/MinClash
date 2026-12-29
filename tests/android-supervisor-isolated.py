@@ -36,6 +36,7 @@ def main():
     parser.add_argument("--busybox", type=Path)
     parser.add_argument("--control-load", action="store_true")
     parser.add_argument("--handoff-fixture", action="store_true")
+    parser.add_argument("--dup-rule-fixture", action="store_true")
     parser.add_argument("--compare-helper", type=Path, help="Prior controller-test runtime ZIP (isolated real-core only)")
     parser.add_argument("--suite", choices=SUITES, default="baseline")
     args = parser.parse_args()
@@ -45,6 +46,8 @@ def main():
         parser.error("control load requires the isolated traffic suite")
     if args.handoff_fixture and args.suite != "namespace":
         parser.error("handoff fixture requires an isolated namespace")
+    if args.dup_rule_fixture and args.suite != "namespace":
+        parser.error("dup-rule fixture requires an isolated namespace")
     files = verify_runtime(args.package.read_bytes(), args.sha256, COMPONENT)
     selected = SUITES[args.suite]
     adb = ["adb", "-s", args.serial]
@@ -70,6 +73,8 @@ def main():
                 (dest / "bench").write_bytes((ROOT / "build/socket-request-bench").read_bytes())
             if args.handoff_fixture:
                 (dest / "handoff-fixture").write_bytes((ROOT / "build/handoff-fixture").read_bytes())
+            if args.dup_rule_fixture:
+                (dest / "dup-rule-fixture").write_bytes((ROOT / "build/dup-rule-fixture").read_bytes())
             for name in ["control.sh", "runtime.sh", "hotspot.sh", "webrtc.sh", "keepalive.sh",
                          "bin/live-profile", "bin/socket-request", "rust-trial.sh"]:
                 if name == "bin/socket-request" and args.suite == "namespace":
@@ -117,6 +122,8 @@ def main():
             helpers = helpers.replace("socket-request", "bin/socket-request", 1) + " bin/meow rust-trial.sh"
         if args.handoff_fixture:
             helpers += " handoff-fixture"
+        if args.dup_rule_fixture:
+            helpers += " dup-rule-fixture"
         shell(prefix + f"chmod 700 {helpers}; mkdir module experiments experiments/rust-core; "
               "cp control.sh runtime.sh hotspot.sh webrtc.sh keepalive.sh module/; "
               "cp module-trial.sh experiments/rust-core/; test \"$(./live-profile --protocol)\" = 1")

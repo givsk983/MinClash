@@ -148,7 +148,7 @@
 |---|---|---|
 | M02 已修 · 0.0.3、4.5.2、4.6.5 | App 升级或历史版本名变化引起重复更新提示，内置版本被误看成已运行版本。 | 模块 0.0.1/0.0.2 同为 r1；历史 3.0.0 为 r31，Rust 1.2.4 为 r35。按功能修订及能力核对，分开展示已安装、暂存、运行与引导。[ModuleUpdatePlanCheck.java](tests/ModuleUpdatePlanCheck.java)。 |
 | M03 已修 · 0.0.1、模块 1.3.9 | BusyBox PID 误判、旧 PID 复用可能误停进程或误报就绪。 | 核对开机身份、PID 和启动时间，支持时用 pidfd。[pid-check.sh](tests/pid-check.sh) 对照残留记录、复用和退出竞态。 |
-| M04 候选 · 模块 1.3.10 | 常驻进程与内核启动竞态，启动失败和运行崩溃混淆，残留就绪标记。 | 先登记身份再执行，控制套接字核对对端，清理后重试；主管退出保留已登记内核。[core-manager-check.sh](tests/core-manager-check.sh) 验证重连、异常退出与离线模式。 |
+| M04 候选 · 模块 1.3.10 | 常驻进程与内核启动竞态，启动失败和运行崩溃混淆，残留就绪标记。损坏的 `core.pid` 曾阻止回收，见 [V3](#r52-复核表第一批运行组件)。 | 先登记身份再执行，控制套接字核对对端，清理后重试；主管退出保留已登记内核。[core-manager-check.sh](tests/core-manager-check.sh) 验证重连、异常退出与离线模式。 |
 | M05 已修 · 4.5.2、4.6.6 | 控制请求偶发空响应导致误重启；首次启动、等待网络和停止状态混淆。 | 区分会话、控制接口和上游状态，限制重复检查。[runtime-status-check.sh](tests/runtime-status-check.sh)、[ModuleStatusCheck.java](tests/ModuleStatusCheck.java) 覆盖短暂失联与真实死亡。 |
 | M06 已修 · 4.5.3、4.6.4 | SKRoot 独立安装与管理器路径混用，修订 45–48 无法直接更新。 | 按实际 Root 来源、su -c 和命令能力选入口，核对独立模式更新、停止及移除。不能将隔离结果推及所有真实管理器。 |
 | M07 已修 · 4.6.0、4.6.3–4.6.5 | 整包迁移、旧测试引导或已有候选时可能误覆盖配置和回滚组件。 | 验证旧包清单与候选、单独处理已验证的 1.3.3-test。[split-client-check.sh](tests/split-client-check.sh)、[SplitPayloadCheck.java](tests/SplitPayloadCheck.java) 验证损坏、重复准备、迁移中改自启和保护。 |
@@ -194,6 +194,17 @@
 | #6 | 关联 D03。加密 DNS 补拨快速失败后仍占额度，八路并发影响下一次补拨。主机虚拟时间已复现。 | 补拨结束释放额度，保留原请求和总期限，按专项表复测。 |
 | #9、#10 | 关联 D01、D06。私人 DNS 缺 UID 时进入普通解析，次用户 UID 可能被过滤。未确认实际出站。 | 分开核对归属、普通解析、系统解析及实际出口。 |
 | #13、#15、#24、#25 | App 通知跨进程写偏好、保存中下滑、绕过副标题、测速方法差异。关联 A06、A10、A03，静态核实。 | 依专项表验证并发保存、错误显示、两种空目标与不同测速路径。 |
+
+### r52 复核表第一批：运行组件
+
+2026-12-28，按《修复方案（针对复核表 V1–V16）》第一批处理，并入未发布的 Rust 1.3.10 r52，不递增版本和功能修订。证据见[兼容性矩阵](tests/COMPATIBILITY.md#r52-复核表第一批运行组件)。主机单测通过，Linux 命名空间、Android 隔离和真机均未运行。
+
+| 复核编号 | 范围与证据 | 处理与验证 |
+|---|---|---|
+| V3（关联 M04） | `core.pid` 为空、截断或乱码时 `live()` 按硬错误处理，`retire` 拒绝清理，`start` 之后一直失败，旧脚本可自愈。静态核实，未见真机复现。 | 无法解析的记录视作旧记录，`retire` 删除记录、套接字、就绪标记和残留 `.core.pid.*.new`，返回 gone。`retire` 等锁最长约 10 秒，`start` 仍不等锁，未加 fsync。主机单测覆盖空文件、截断、乱码和旧 boot，[core-manager-check.sh](tests/core-manager-check.sh) 增加坏记录 → retire gone → start 成功。 |
+| V1 | 清理重复 `dns`/`forward` 规则时把每条命中行都作为模板传入，按命中计数删除，N 条重复删除 N² 次。超出部分返回错误或误删同优先级规则未证实。 | 只传单条模板，由命中计数按内核实际条数删除，超过 8 条仍返回 busy。计数抽成 `policy::delete_counts` 并加主机单测。[route-namespace-check.sh](tests/route-namespace-check.sh) 配合 `tests/dup-rule-fixture.c` 构造 0、1、2、8、9 条重复和同优先级外部规则。 |
+| V2 | `socket-request` 请求未发完对端就关闭时退出码为 0，调用方误判成功。 | 读到 EOF、未收到响应且请求被拒或仍有待发数据时返回 BrokenPipe。请求发送前对端关闭仍返回 0，与旧 C 版一致。判定逻辑主机单测，UnixListener 用例仅在 Linux/Android 编译运行。 |
+| V12 | `socket-request.rs` 在 macOS 主机无法编译。 | `cfg(unix)` 收窄为 Linux/Android，其他平台为空 main。macOS 上 `rustc --edition 2024 --test` 和普通编译通过。 |
 
 ## 新增和关闭问题
 

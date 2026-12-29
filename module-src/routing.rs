@@ -258,7 +258,8 @@ mod native {
                     };
                     let rows = rules(family, select)?;
                     if rows.is_empty() { continue; }
-                    if target.is_none() || rows.len() > 8 || socket::apply("del", &rows)? != "applied"
+                    if target.is_none() || rows.len() > 8
+                        || socket::apply("del", std::slice::from_ref(target.as_ref()?))? != "applied"
                         || !rules(family, select)?.is_empty() { return Some("busy".into()); }
                 }
                 true

@@ -141,6 +141,18 @@ impl Rule {
     }
 }
 
+pub(super) fn delete_counts(targets: &[Rule], seen: &[Rule]) -> Option<Vec<usize>> {
+    let mut counts = vec![0; targets.len()];
+    for current in seen {
+        for (rule, found) in targets.iter().zip(&mut counts) {
+            let mut exact = false;
+            rule.inspect(current, &mut exact)?;
+            if exact { *found += 1; }
+        }
+    }
+    Some(counts)
+}
+
 pub(super) fn named(family: &str, name: &str) -> Option<Rule> {
     match name {
         "end" => Rule::parse(family, &["pref", "8810", "nop"]),
@@ -266,6 +278,38 @@ mod tests {
                 let mut foreign = add[16..].to_vec();
                 foreign.extend_from_slice(&[8, 0, 17, 0, b'a', b'p', b'0', 0]);
                 assert!(rule.inspect(&Rule::decode(&foreign).unwrap(), &mut false).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn single_template_counts_exact_duplicates_without_squaring() {
+        for family in ["-4", "-6"] {
+            let af = if family == "-4" { IPV4 } else { IPV6 };
+            for (slot, args) in [
+                (8795u32, ["pref", "8795", "iif", "lo", "uidrange", "1052-1052", "goto", "8810"].as_slice()),
+                (8799u32, ["pref", "8799", "not", "iif", "lo", "goto", "8810"].as_slice()),
+            ] {
+                let target = Rule::parse(family, args).unwrap();
+                let encoded = target.request("add").unwrap()[16..].to_vec();
+                let mut same_pref_other = vec![af, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+                same_pref_other.extend_from_slice(&[8, 0, 6, 0]);
+                same_pref_other.extend_from_slice(&slot.to_ne_bytes());
+                same_pref_other.extend_from_slice(&[8, 0, 15, 0]);
+                same_pref_other.extend_from_slice(&7777u32.to_ne_bytes());
+                let other = Rule::decode(&same_pref_other).unwrap();
+                for n in [0usize, 1, 2, 8, 9] {
+                    let mut seen: Vec<Rule> = (0..n).map(|_| Rule::decode(&encoded).unwrap()).collect();
+                    seen.push(Rule::decode(&same_pref_other).unwrap());
+                    assert_eq!(delete_counts(std::slice::from_ref(&target), &seen), Some(vec![n]));
+                }
+                assert_eq!(delete_counts(std::slice::from_ref(&target), &[other]), Some(vec![0]));
+                let mut extra_selector = encoded;
+                extra_selector.extend_from_slice(&[8, 0, 17, 0, b'a', b'p', b'0', 0]);
+                assert_eq!(
+                    delete_counts(std::slice::from_ref(&target), &[Rule::decode(&extra_selector).unwrap()]),
+                    None
+                );
             }
         }
     }

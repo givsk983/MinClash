@@ -552,6 +552,14 @@ PROBES count=35 elapsed_us=3578955 helper_cpu_us=36382
 5 ./bin/socket-request 30 459427 411217
 ```
 
+### r52 复核表第一批运行组件
+
+2026-12-28，V3、V1、V2、V12 并入 Rust 1.3.10（62，r52），未打包、未安装。问题摘要见[问题库](../KNOWN_ISSUES.md#r52-复核表第一批运行组件)。
+
+- macOS 主机：`rustc --edition 2024 --test module-src/supervisor.rs` 57/57 通过，含 `corrupt_or_stale_core_pid_is_treated_as_absent`、`clean_staged_pids_removes_only_numeric_core_pid_temps` 和 `single_template_counts_exact_duplicates_without_squaring`。`rustc --edition 2024 --test module-src/socket-request.rs` 3/3 通过，普通编译成功。`python3 -m unittest tests/test_build.py tests/test_split.py` 46 项通过，跳过 6 项。`sh -n tests/core-manager-check.sh tests/route-namespace-check.sh` 通过。
+- 用 NDK clang 以 `--target=aarch64-linux-android28 -Wall -Wextra -Werror` 编译 `tests/dup-rule-fixture.c`，并以 `rustc --target=aarch64-linux-android` 交叉编译 socket-request（含 `--test`）和 supervisor `--test`，仅确认可链接，产物未保留。隔离运行前需将夹具输出到 `build/dup-rule-fixture`。
+- 未运行：`tests/core-manager-check.sh` 新坏记录场景（Android 隔离 `--suite lifecycle`）；`tests/route-namespace-check.sh` 重复规则场景（`--suite namespace --dup-rule-fixture`）；socket-request 的四个 UnixListener 用例（仅 Linux/Android 编译）；真机切网、停止与重启。
+
 ### 1.3.10 r52 controller-test 控制接口、模式与状态
 
 - 51 项 Rust 单测和 49 项 Python 测试通过。覆盖 HTTP 状态行和响应头校验、未知模式、拒绝切换后保留旧偏好、离线就绪与开机等待的区别。

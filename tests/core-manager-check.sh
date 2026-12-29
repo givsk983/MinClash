@@ -15,7 +15,7 @@ if [ "$1" != run-resident ]; then
     export MODDIR
     mkdir "$MODDIR" "$MODDIR/bin" "$DATA/rust-trial"
     SOCKET=$DATA/control.sock
-    trap 'stop_core || :; rm -f "$MODDIR/bin/meow" "$MODDIR/bin/mihomo" "$DATA"/* 2>/dev/null || :; rmdir "$MODDIR/bin" "$MODDIR" "$DATA/rust-trial" "$DATA"' EXIT
+    trap 'stop_core || :; rm -f "$MODDIR/bin/meow" "$MODDIR/bin/mihomo" "$DATA"/* "$DATA"/.core.pid.*.new 2>/dev/null || :; rmdir "$MODDIR/bin" "$MODDIR" "$DATA/rust-trial" "$DATA"' EXIT
     printf 'com.example.one\ncom.example.two\n' > "$DATA/webrtc-active-apps"
     cat > "$MODDIR/bin/meow" <<'MOCK'
 #!/system/bin/sh
@@ -132,8 +132,17 @@ if "$SUPERVISOR" --supervisor exec-core "$MODDIR" "$DATA" "$BOOT_ID" go </dev/nu
 touch "$DATA/routes-owned"
 if recover_core; then exit 26; fi
 rm "$DATA/routes-owned"
-# An invalid record cannot authorize either a signal or a replacement.
-echo corrupt > "$DATA/core.pid"
-if stop_core; then exit 27; fi
-[ -f "$DATA/core.pid" ]
-rm "$DATA/core.pid"
+# A corrupt record cannot start a replacement directly, but retire clears it
+# (along with stale staged temp files) and returns gone so start can recover.
+for bad in "corrupt" "123 " ""; do
+    printf '%s' "$bad" > "$DATA/core.pid"
+    touch "$SOCKET" "$DATA/protection-core" "$DATA/controller-ready" "$DATA/.core.pid.99999.new"
+    if "$SUPERVISOR" --supervisor start-core "$MODDIR" "$DATA" "$BOOT_ID" go "$$" 0 off; then exit 27; fi
+    [ "$("$SUPERVISOR" --supervisor retire-core "$DATA" "$BOOT_ID")" = gone ] || exit 34
+    for name in core.pid protection-core controller-ready control.sock .core.pid.99999.new; do
+        [ ! -e "$DATA/$name" ] || exit 35
+    done
+done
+launch_core
+wait_started
+stop_core

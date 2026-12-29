@@ -19,7 +19,7 @@ pub(crate) mod controller;
 #[cfg(any(test, target_os = "android", target_os = "linux"))]
 #[path = "core_process.rs"]
 mod core_process;
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(any(test, target_os = "android", target_os = "linux"))]
 #[path = "core_manager.rs"]
 mod core_manager;
 

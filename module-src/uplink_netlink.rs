@@ -406,25 +406,23 @@ mod socket {
         let Some(socket) = route_socket() else { return Some("unsupported".into()) };
         let fd = socket.as_raw_fd();
         let mut messages = rules.iter().map(|r| r.request(op)).collect::<Option<Vec<_>>>()?;
-        let mut present = vec![usize::from(op == "add"); messages.len()];
-        if op == "del" {
+        let present = if op == "del" {
             // One complete read per affected family. A failed or ambiguous
             // preflight must not leave half of the exemptions removed.
+            let mut seen = Vec::new();
             let mut buf = vec![0; 65536];
             for (seq, family) in [(1, IPV4), (2, IPV6)] {
                 if !messages.iter().any(|msg| msg[16] == family) { continue; }
                 dump(fd, &mut buf, Instant::now() + Duration::from_millis(150),
                     seq, NEW_RULE, family, |data| walk(data, seq, NEW_RULE, family, |body| {
-                        let seen = policy::Rule::decode(body)?;
-                        for (rule, found) in rules.iter().zip(&mut present) {
-                            let mut exact = false;
-                            rule.inspect(&seen, &mut exact)?;
-                            if exact { *found += 1; }
-                        }
+                        seen.push(policy::Rule::decode(body)?);
                         Some(())
                     }))?;
             }
-        }
+            policy::delete_counts(rules, &seen)?
+        } else {
+            vec![1; messages.len()]
+        };
         // Reuse a single socket but require each ACK before installing the
         // next dependent rule. Never replay a partial batch through ip.
         let mut seq = 3u32;
