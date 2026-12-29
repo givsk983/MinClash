@@ -27,7 +27,7 @@ Windows Git Bash 下另通过 [hotspot-forwarding-check.sh](hotspot-forwarding-c
 
 ## H07 · 热点共享失效阻断
 
-2026-12-29，运行组件 1.3.11 r53 候选，未安装到手机。规则在 [hotspot_guard.rs](../module-src/hotspot_guard.rs)，生命周期在 `module/hotspot.sh`。默认关闭。
+2026-12-29，运行组件 1.3.11 r53 候选，未发布。规则在 [hotspot_guard.rs](../module-src/hotspot_guard.rs)，生命周期在 `module/hotspot.sh`。默认关闭。
 
 | 项目 | 结果 |
 |---|---|
@@ -35,10 +35,12 @@ Windows Git Bash 下另通过 [hotspot-forwarding-check.sh](hotspot-forwarding-c
 | [hotspot-guard-check.sh](hotspot-guard-check.sh) | sh、dash、bash 及手机自带 shell 通过。覆盖默认关闭、断网与会话清理不撤阻断、开机恢复、接管清理失败时仍撤阻断、开启失败回退 |
 | 手机隔离回归，shell 用户 | hotspot-actions、hotspot-sharing、hotspot-forwarding、resident、resident-loop、runtime-recovery、runtime-status、core-manager、route-transaction、boot-uplink 通过 |
 | ARM64 程序写真实防火墙，热点关闭 | NX769J。有默认路由的 wlan0 被排除，wlan2 双栈就绪，删除跳转后约 0.1 秒修复，健康复核约 0.1 秒，撤除后无残留。规则与原型一致 |
+| 在线更新，NX769J | 引导 1.3.10 下由 r52 切到本地测试包（摘要前缀 `caf7a91783380412`），约 21 秒，状态 confirmed，r52 保留为回退版本。未重启 |
+| 真实热点 L2 到 L6，NX769J 作主机，另一台手机作客户端 | 18 轮，阻断就位后 IPv4 均为 0 绕过，也没有测试域名直接发往上游。关闭阻断的 L6 对照 2 轮绕过 25、28 包。见[接入模块后的结果](../docs/network-sharing-leak-test.zh-CN.md#接入模块后的结果) |
 
 **行为**　记住见过的下游接口名，热点关闭或内核停止期间规则仍在。每 15 秒复核一次，出现新下游时立即安装。关闭共享代理或关闭阻断时撤除。规则不跨重启，开机后由运行组件恢复。
 
-**待测边界**　接入后的组件未在真实热点上测过 L2 到 L6。IPv6 转发、USB 共享、系统重建防火墙未测。首次使用的接口名在内核停止期间出现时，要等内核恢复后才会加入阻断。开机到运行组件启动之间没有阻断。切换到不支持阻断的旧组件前需先关闭共享代理，否则规则会保留到重启。
+**待测边界**　IPv6 转发、USB 共享、系统重建防火墙、重启后恢复及切到移动数据未在真实热点上测过。首次使用的接口名在内核停止期间出现时，要等内核恢复后才会加入阻断。开机到运行组件启动之间没有阻断。切换到不支持阻断的旧组件前需先关闭共享代理，否则规则会保留到重启。
 
 <a id="review-r52"></a>
 
