@@ -1,5 +1,51 @@
 # 兼容性回归矩阵
 
+## 4.6.8 发布包复核
+
+2026-12-29，使用 `python3 build.py --release` 构建。APK 为 io.minclash.app、4.6.8（107），v3 签名证书 SHA-256 与项目发布证书一致。内嵌完整模块与独立分离包一致，内层运行组件与独立运行包一致。验证引导和运行组件清单、ARM64 架构、内置更新记录及补丁后源码归档。完整摘要见发布附件 `SHA256SUMS-4.6.8.txt`。
+
+| 文件 | SHA-256 前 16 位 |
+|---|---|
+| MinClash.apk | `17caac28eb4cc1db` |
+| 1.3.11（63，r53）分离包 | `ba741ae0f49e14e0` |
+| 1.3.11 运行包 | `8a9ec3471732bfec` |
+| meow-rs 0.30.0 补丁后源码 | `939614bd239776db` |
+
+补齐 4.5.5–4.5.7、4.5.9 和 4.6.0–4.6.3 历史模块后，Python 测试 50/50 通过。ModuleStatusCheck、ModuleUpdatePlanCheck、RuntimeTaskCheck、ProfileDiagnosticsCheck、ModuleReleaseNotesCheck、ResolverNetworkCheck 和 private_dns_order.py 通过。下方分别记录隔离 App、正式包内核与热点验证范围。本轮未覆盖安装正式 APK 或刷入模块。
+
+<a id="split-m18-m19"></a>
+
+## M18、M19 · 分离式运行组件的前台恢复与回退提示
+
+App 4.6.8（107）候选，仅 App 变更。2026-12-29 在 JDK 21、Android 36 平台包上编译全部 App Java 源码通过。主机 [ModuleStatusCheck](ModuleStatusCheck.java) 验证提交回执与前台决策分离、一次性消费、60 秒边界、任务替换、仅准备、异常回执、热点与停机阻断，以及升级、降级和同修订候选标识。ModuleUpdatePlanCheck、RuntimeTaskCheck、ProfileDiagnosticsCheck 通过。
+
+**NX769J · Android 16 / API 36，隔离 App 实测**　并列安装临时调试包，使用本轮 MainActivity、SplitActions 和 SplitStatus。仅在临时副本加入事件记录和界面驱动，替换 Module.runRootBytes 为受控状态与任务回执，内嵌测试载荷。页面实际执行更新按钮点击、摘要校验、任务号保存、回执解析、轮询、生命周期恢复和生效请求。测试中的一次生效指发出一次 APPLY，未执行真实 Root 部署或切断当前 TUN。
+
+| 条件 | 观察 |
+|---|---|
+| UPDATE 首次响应延迟约 2.6 秒，期间竖屏转横屏、另一次主动重建 Activity | 两次均在响应之前重建并恢复实例状态，返回 prepared 后分别约 51、46 ms 发出一次 APPLY，未重复提交。 |
+| 首次响应前进入后台，期间锁屏，解锁回前台 | 后台收到 prepared 未提交 APPLY，约 22 秒后恢复前台，重新查询后提交一次。 |
+| 仅准备、提交时热点已开启而随后关闭、准备后开启热点、准备后停止代理、模块交易号被替换 | 五例均无 APPLY。热点保持开启提示先关闭，停止代理提示下次启动生效。 |
+| 首次回执为 running，延迟完成 | 实际等待约 60.7 秒，出现一次超时提示。约 62.7 秒收到 prepared，保留手动入口，无 APPLY。 |
+| 从 r53 准备回退到 r52；回退后从 r52 再准备 r53，候选标识与上一组件相同 | 首页和确认框分别显示“回退至修订 52”“立即回退至修订 52”，再升级显示“升级至修订 53”。 |
+
+未覆盖真实管理器部署、在线切换后的流量、实际回退、进程被系统回收和取消后的界面。临时包已卸载。测试前后正式版均为 running、confirmed，运行 r53，上一组件 r52，未更改正式版、引导或运行组件。
+
+<a id="rule-dead-domain-s13"></a>
+
+## S13 · 死域名规则在默认运行模式下拒载
+
+**候选验证，2026-12-29**　沿用未发布的 App 4.6.8（107）与运行组件 1.3.11（63，r53）。
+
+| 层次 | 入口和结果 |
+|---|---|
+| 补丁与脚本 | `python3 -m unittest tests/test_meow_patches.py`（4/4 通过）；`meow_patches.apply` 应用到固定源码 `8e4e948464656380f46f3a98cb168fc35d7708db` 通过；`sh -n tests/rust-profile-compat.sh` 语法通过。 |
+| 主机 Rust 单测 | `cargo test --offline -p meow-config --lib -- rule_parser sub_rules_parser` 24/24 通过。新增 `minclash_trial_rule_strictness` 与 `minclash_trial_sub_rules_strictness` 覆盖：`rules` 与 `sub-rules` 中正向死域名（含中文非 ASCII、尾随点、空通配符、非法字符、`AND`/`OR`/条件 `SUB-RULE` 正向腿）在 `Trial` 下记录警告并保留、在显式 `strict: true` 下拒绝；`NOT` 下死域名（含双重 `NOT` 和 `AND`/`OR`/条件 `SUB-RULE` 嵌套 `NOT`）、空域名全匹配（`DOMAIN`/`DOMAIN-SUFFIX`/`DOMAIN-KEYWORD`/`DOMAIN-REGEX`）及解析失败规则在 `Trial` 下仍拒绝。 |
+| Android 交叉检查 | `cargo check --offline --target aarch64-linux-android -p meow-config` 通过（0 警告），覆盖 `#[cfg(target_os = "android")]` 下的 `module_trial::enabled()` 路径。 |
+| App 诊断回归 | [ProfileDiagnosticsCheck.java](ProfileDiagnosticsCheck.java) 在 JDK 21 + Android 36 平台包下编译并运行通过，覆盖 `RULE_DOMAIN` 对死域名与空域名匹配条件的分类及隐私脱敏。 |
+
+**发布包内核隔离真机验证**　NX769J、API 36，从正式运行包提取 meow（SHA-256 前 16 位 `3562dcc32310dd23`）、libc++_shared.so 与 socket-request，在独立网络命名空间运行 [rust-profile-compat.sh](rust-profile-compat.sh) 通过。合成配置的正向死域名加载并警告，显式严格、取反及空关键字用例拒绝。加密 DNS #DIRECT、内联提供者校验、100 次控制探测与热重载通过。临时目录已清理，原代理保持运行。尚未用真实含无效规则的订阅走完整导入和启动流程。
+
 <a id="hotspot-h06"></a>
 
 ## H06 · 个人热点启动后自动关闭

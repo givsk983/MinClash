@@ -1,5 +1,9 @@
 # MinClash 项目约定
 
+## Git 提交署名
+
+- Codex 在本项目中每次创建 Git 提交时，保留用户作为主要作者，并在提交信息正文后空一行，在末尾的署名区加入 `Co-authored-by: Codex <codex@openai.com>`。已有该署名时不要重复添加。
+
 ## 历史问题查阅与维护
 
 - 开始排障、功能修改、重构或版本验收前，先查阅 [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 中对应症状和关联编号，对照 [更新记录](CHANGELOG.md)、[兼容性回归矩阵](tests/COMPATIBILITY.md) 与相关测试，确认历史修复、适用版本、保护边界和未测场景。将相关复发条件纳入本轮验证。

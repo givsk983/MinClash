@@ -30,11 +30,22 @@ proxy-providers:
     payload: [{name: PrivateA, type: socks5, server: 192.0.2.1, port: 1080}]
 proxy-groups:
   - {name: Private, type: select, use: [minclash-private-nodes]}
-rules: ['MATCH,Private']
+rules:
+  - 'DOMAIN-SUFFIX,smartdns链接全球.com,Private'
+  - 'MATCH,Private'
 EOF
 sed 's/payload:.*/payload: []/' profile.yaml > empty.yaml
 if ./meow -t -d "$PWD" -f "$PWD/empty.yaml" > empty.log 2>&1; then exit 1; fi
 grep -q 'non-empty list of nodes' empty.log
+{ echo 'strict: true'; cat profile.yaml; } > strict-dead.yaml
+if ./meow -t -d "$PWD" -f "$PWD/strict-dead.yaml" > strict-dead.log 2>&1; then exit 1; fi
+grep -q 'dead domain payload' strict-dead.log
+sed "s|DOMAIN-SUFFIX,smartdns链接全球.com,Private|NOT,((DOMAIN,smartdns链接全球.com)),Private|" profile.yaml > negated-dead.yaml
+if ./meow -t -d "$PWD" -f "$PWD/negated-dead.yaml" > negated-dead.log 2>&1; then exit 1; fi
+grep -q 'dead domain payload' negated-dead.log
+sed "s|DOMAIN-SUFFIX,smartdns链接全球.com,Private|DOMAIN-KEYWORD,,Private|" profile.yaml > empty-keyword.yaml
+if ./meow -t -d "$PWD" -f "$PWD/empty-keyword.yaml" > empty-keyword.log 2>&1; then exit 1; fi
+grep -q 'empty DOMAIN-KEYWORD payload' empty-keyword.log
 ./meow -d "$PWD" -f "$PWD/profile.yaml" --ext-ctl-unix "$PWD/test.sock" > core.log 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT
@@ -61,5 +72,6 @@ length=$(printf '%s' "$body" | wc -c)
 printf 'PUT /configs?force=true HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s' "$length" "$body" |
     ./socket-request "$PWD/test.sock" | grep -Eq '^HTTP/1\.[01] 204 '
 api http://localhost/proxies/Private | grep -q '"now":"PrivateB"'
+grep -q 'dead domain payload' core.log
 if grep -q "looks like it tags proxy 'DIRECT'" core.log; then exit 1; fi
-echo 'PASS: encrypted DNS #DIRECT, inline provider validation, 100 controller probes and reload'
+echo 'PASS: encrypted DNS #DIRECT, inline provider validation, dead domain warning, 100 controller probes and reload'
