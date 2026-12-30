@@ -50,7 +50,7 @@
 | S10 已修 · 0.1.2、0.3.7–0.3.8 | 换订阅覆盖个人规则、已删除代理组仍被引用、离线无法切回旧配置。 | 每个订阅和本地文件独立保存，优先用已存副本，主动更新另行下载。预览删除项、失效出口和不可恢复节点，阻止冲突提交。[SubscriptionPreviewCheck.java](tests/SubscriptionPreviewCheck.java)。 |
 | S11 缓解 · 4.6.0 | 混用订阅时同名节点、嵌套组、缓存和测速碰撞，辅助来源删除后规则悬空。 | 按来源隔离，重命名保留引用，缺出口先解决冲突。[SubscriptionMixCheck.java](tests/SubscriptionMixCheck.java) 与[多订阅验收](docs/multi-subscription.zh-CN.md)覆盖切主、关闭混用、失败回退，动态大订阅仍需实测。 |
 | S12 已修 · 0.3.0、0.3.8–0.3.9 | Android 9–13 导入纯节点失败，主组为空、无默认规则。手改订阅 YAML 更新后消失。 | 本地导入预览自动补组、提供者和默认规则。订阅更新以源文件为准，需长期保留的改动使用个人规则。检查空组、仅提供者、超限与非法文件。 |
-| S13 候选 · App 4.6.8 / 运行组件 1.3.11 r53 | 含中文等非 ASCII 或非法字符的死域名规则（如 `DOMAIN-SUFFIX` 含中文域名）在 Rust 运行组件 1.3.10 r52 及以前被拒载，日志报 `has a dead domain payload — it can never match a normalized host (strict mode)`，App 仅归入 `PROFILE_REJECTED`（关联 S04）。根因：`meow_patches.py` 对 `MINCLASH_MODULE_TRIAL=1` 强制启用规则 `strict`，将不会匹配任何规范化主机名的死域名也提升为硬错误。 | 运行组件在 [meow_patches.py](meow_patches.py) 中区分默认 `Trial` 与配置显式 `strict: true`：仅对 `rules` 与 `sub-rules` 中非 `NOT` 位置的正向死域名规则降级为 `WARN` 并保留；解析失败、空域名全匹配、`NOT` 下的死域名与显式 `strict: true` 仍拒绝。App 在 [ProfileDiagnostics.java](app/src/io/minclash/app/ProfileDiagnostics.java) 增加 `RULE_DOMAIN` 诊断，老运行组件仍需更新组件后方可加载。主机单测、`ProfileDiagnosticsCheck` 与脚本入口见 [S13 回归记录](tests/COMPATIBILITY.md#rule-dead-domain-s13)；真机隔离 [rust-profile-compat.sh](tests/rust-profile-compat.sh) 与真实订阅待验。 |
+| S13 部分验收 · App 4.6.8 / 运行组件 1.3.11 r53 | 含中文等非 ASCII 或非法字符的死域名规则（如 `DOMAIN-SUFFIX` 含中文域名）在 Rust 运行组件 1.3.10 r52 及以前被拒载，日志报 `has a dead domain payload — it can never match a normalized host (strict mode)`，App 仅归入 `PROFILE_REJECTED`（关联 S04）。根因：`meow_patches.py` 对 `MINCLASH_MODULE_TRIAL=1` 强制启用规则 `strict`，将不会匹配任何规范化主机名的死域名也提升为硬错误。 | 运行组件在 [meow_patches.py](meow_patches.py) 中区分默认 `Trial` 与配置显式 `strict: true`：仅对 `rules` 与 `sub-rules` 中非 `NOT` 位置的正向死域名规则降级为 `WARN` 并保留；解析失败、空域名全匹配、`NOT` 下的死域名与显式 `strict: true` 仍拒绝。App 在 [ProfileDiagnostics.java](app/src/io/minclash/app/ProfileDiagnostics.java) 增加 `RULE_DOMAIN` 诊断，老运行组件仍需更新组件后方可加载。主机单测、`ProfileDiagnosticsCheck` 与脚本入口见 [S13 回归记录](tests/COMPATIBILITY.md#rule-dead-domain-s13)；正式包内核真机隔离 [rust-profile-compat.sh](tests/rust-profile-compat.sh) 通过，真实订阅待验。 |
 
 ## 配置事务、备份与兼容
 
@@ -140,7 +140,7 @@
 | H03 限制 · 0.1.3、4.5.6 | IPv6 NAT 表可读取但规则写入失败，可能绕过代理。 | 以实际写入为准；保留 IPv4 共享，拒绝热点 IPv6 转发。验证两族独立、停止清理与失败回滚。 |
 | H04 缓解 · 0.1.3、模块 1.3.9 | 硬件加速或 BPF 绕过转发，停用后覆盖用户新设置。 | 备份、回读、检查实际加速状态，恢复失败保留备份，保留用户后改值。[hotspot-actions-check.sh](tests/hotspot-actions-check.sh) 覆盖重启和卸载。 |
 | H05 缓解 · 模块 1.3.9、1.3.10 候选 | 上游暂失、下游重命名、探测失败或冲突导致重复撤销规则、状态与实际不符。 | 区分短暂探测失败和明确冲突，记录所管理规则，清理后复核。对照真实下游 DNS、收发计数、双卡和离线恢复。 |
-| H06 候选 · 4.6.8 / 运行组件 1.3.11 r53 | 小米 Android 16，4.6.7、引导 1.3.3、运行组件 1.3.10 r52，TUN 开启且私人系统解析生效时，个人热点刚启用就关闭。共享代理关闭也复现。系统 dnsmasq 通配监听与 meow 回环 53 冲突，随后 netd 写入失败、DNS 转发报 121。关联 D06，区别于 H01 的下游断网。 | 运行组件将私人解析改为高端口，需支持 IPv4 回环 OUTPUT DNAT 与 REJECT，先核对规则再注册 UID。见[双启动顺序、隔离及待测项](tests/COMPATIBILITY.md#hotspot-h06)。真机 r53 已切换并释放 53，尚待真实热点和客户端验证。 |
+| H06 部分验收 · 4.6.8 / 运行组件 1.3.11 r53 | 小米 Android 16，4.6.7、引导 1.3.3、运行组件 1.3.10 r52，TUN 开启且私人系统解析生效时，个人热点刚启用就关闭。共享代理关闭也复现。系统 dnsmasq 通配监听与 meow 回环 53 冲突，随后 netd 写入失败、DNS 转发报 121。关联 D06，区别于 H01 的下游断网。 | 运行组件将私人解析改为高端口，需支持 IPv4 回环 OUTPUT DNAT 与 REJECT，先核对规则再注册 UID。见[双启动顺序、隔离及待测项](tests/COMPATIBILITY.md#hotspot-h06)。真机 r53 已切换并释放 53，尚待真实热点和客户端验证。 |
 
 ## Root、安装、升级与进程生命周期
 
@@ -169,8 +169,8 @@
 | M13 缓解 · 4.6.0 起 | 切换、候选验证或故障回退时进程中断，界面丢失上一次任务，重复操作可能覆盖已准备的版本。 | 重新读取任务回执、活动版本、暂存和原配置，区分等待确认、取消、已回退与失败。按[中断验收](tests/COMPATIBILITY.md)复查恢复两次结果一致。物理断电另验。 |
 | M14 限制 · 4.6.0 起 | 候选无法启动且旧组件损坏、首次安装没有旧版，不能承诺自动恢复。 | 核验旧组件及清单，优先回到可用版本。无可信回退时保持停止、保留配置并走显式修复。用[恢复测试](tests/runtime-recovery-check.sh)检查双槽失效、停用、自启和早期保护。 |
 | M15 缓解 · 4.6.0 起 | 控制请求已返回但运行组件尚未切换，或只换运行组件、未换引导，重开页面误以为升级完成。 | 对照引导 API、运行修订、任务回执和实际会话。已停止时核对下次启动，在线失败时核对回退后代理、DNS、热点及保护。见[分离会话测试](tests/split-session-check.sh)。不承诺切换时旧连接无损。 |
-| M18 候选 · App 4.6.8（关联 M15） | 分离式在线更新点「更新并生效」后，首次提交返回前旋转屏幕，或回执到达时 App 在后台。预期及时返回前台且条件仍满足时继续切换。静态审查 f2e48c3 发现 MainActivity.execute 只在可见时绑定交易号，旧实例销毁后直接返回，丢失切换意图。 | 提交线程在进程内按任务号保存一次性请求，前台复核回执与会话。超时、任务替换或进程重启后需手动确认。仅 App 修改，沿用分离式协议。[主机与隔离真机验证](tests/COMPATIBILITY.md#split-m18-m19)。 |
-| M19 候选 · App 4.6.8（关联 M15） | 选择「准备回退」后首页应明确回退目标。静态审查 f2e48c3 发现 offline.sh 将上一版设为候选并写入 prepared，首页对所有候选均提示「新运行组件」，可能误认升级。 | 首页和立即应用确认框共用目标修订与方向提示，核对上一组件标识以区分同修订回退。仅 App 修改，沿用分离式状态字段。[主机与隔离真机验证](tests/COMPATIBILITY.md#split-m18-m19)。 |
+| M18 部分验收 · App 4.6.8（关联 M15） | 分离式在线更新点「更新并生效」后，首次提交返回前旋转屏幕，或回执到达时 App 在后台。预期及时返回前台且条件仍满足时继续切换。静态审查 f2e48c3 发现 MainActivity.execute 只在可见时绑定交易号，旧实例销毁后直接返回，丢失切换意图。 | 提交线程在进程内按任务号保存一次性请求，前台复核回执与会话。超时、任务替换或进程重启后需手动确认。仅 App 修改，沿用分离式协议。[主机与隔离真机验证](tests/COMPATIBILITY.md#split-m18-m19)。 |
+| M19 部分验收 · App 4.6.8（关联 M15） | 选择「准备回退」后首页应明确回退目标。静态审查 f2e48c3 发现 offline.sh 将上一版设为候选并写入 prepared，首页对所有候选均提示「新运行组件」，可能误认升级。 | 首页和立即应用确认框共用目标修订与方向提示，核对上一组件标识以区分同修订回退。仅 App 修改，沿用分离式状态字段。[主机与隔离真机验证](tests/COMPATIBILITY.md#split-m18-m19)。 |
 
 ## 概览、测速、通知与统计
 

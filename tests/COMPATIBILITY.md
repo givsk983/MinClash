@@ -1,5 +1,18 @@
 # 兼容性回归矩阵
 
+## 4.6.8 发布包复核
+
+2026-12-29，使用 `python3 build.py --release` 构建。APK 为 io.minclash.app、4.6.8（107），v3 签名证书 SHA-256 与项目发布证书一致。内嵌完整模块与独立分离包一致，内层运行组件与独立运行包一致。验证引导和运行组件清单、ARM64 架构、内置更新记录及补丁后源码归档。完整摘要见发布附件 `SHA256SUMS-4.6.8.txt`。
+
+| 文件 | SHA-256 前 16 位 |
+|---|---|
+| MinClash.apk | `17caac28eb4cc1db` |
+| 1.3.11（63，r53）分离包 | `ba741ae0f49e14e0` |
+| 1.3.11 运行包 | `8a9ec3471732bfec` |
+| meow-rs 0.30.0 补丁后源码 | `939614bd239776db` |
+
+补齐 4.5.5–4.5.7、4.5.9 和 4.6.0–4.6.3 历史模块后，Python 测试 50/50 通过。ModuleStatusCheck、ModuleUpdatePlanCheck、RuntimeTaskCheck、ProfileDiagnosticsCheck、ModuleReleaseNotesCheck、ResolverNetworkCheck 和 private_dns_order.py 通过。下方分别记录隔离 App、正式包内核与热点验证范围。本轮未覆盖安装正式 APK 或刷入模块。
+
 <a id="split-m18-m19"></a>
 
 ## M18、M19 · 分离式运行组件的前台恢复与回退提示
@@ -31,7 +44,7 @@ App 4.6.8（107）候选，仅 App 变更。2026-12-29 在 JDK 21、Android 36 �
 | Android 交叉检查 | `cargo check --offline --target aarch64-linux-android -p meow-config` 通过（0 警告），覆盖 `#[cfg(target_os = "android")]` 下的 `module_trial::enabled()` 路径。 |
 | App 诊断回归 | [ProfileDiagnosticsCheck.java](ProfileDiagnosticsCheck.java) 在 JDK 21 + Android 36 平台包下编译并运行通过，覆盖 `RULE_DOMAIN` 对死域名与空域名匹配条件的分类及隐私脱敏。 |
 
-**待测边界**　尚未重新构建 ARM64 二进制、APK 或分离包，也未在 Android 真机隔离命名空间运行 [rust-profile-compat.sh](rust-profile-compat.sh)（已补充正向死域名加载与警告、显式 `strict: true`、`NOT` 死域名与空关键字拒绝用例）及真实含脏规则订阅的导入、启动和热重载。
+**发布包内核隔离真机验证**　NX769J、API 36，从正式运行包提取 meow（SHA-256 前 16 位 `3562dcc32310dd23`）、libc++_shared.so 与 socket-request，在独立网络命名空间运行 [rust-profile-compat.sh](rust-profile-compat.sh) 通过。合成配置的正向死域名加载并警告，显式严格、取反及空关键字用例拒绝。加密 DNS #DIRECT、内联提供者校验、100 次控制探测与热重载通过。临时目录已清理，原代理保持运行。尚未用真实含无效规则的订阅走完整导入和启动流程。
 
 <a id="hotspot-h06"></a>
 
