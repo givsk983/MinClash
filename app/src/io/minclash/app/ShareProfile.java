@@ -102,6 +102,14 @@ final class ShareProfile {
 
     static void copy(Context context, Choice choice) throws Exception {
         RoutingStore.State saved = saved(context, choice.kind(), choice.identity());
+        if (saved == null && choice.kind() == Kind.SUBSCRIPTION) {
+            // Listed but never used by the phone. The clients can have it without the phone switching to it.
+            try (DownloadRequest request = new DownloadRequest()) {
+                saved = new RoutingStore.State(Subscription.download(choice.identity(), request).source(), Map.of(), choice.identity());
+            }
+            install(context, choice.kind(), choice.identity(), choice.name(), saved, "", System.currentTimeMillis());
+            return;
+        }
         if (saved == null) throw new IOException("「" + choice.name() + "」还没有保存内容，请先在配置页更新或导入它。");
         long checked = choice.kind() == Kind.SUBSCRIPTION ? libraryChecked(context, choice.identity()) : 0;
         install(context, choice.kind(), choice.identity(), choice.name(), saved, digest(saved), checked);
