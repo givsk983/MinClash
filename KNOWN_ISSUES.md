@@ -6,7 +6,7 @@
 
 | 先看什么 | 查哪些编号 |
 |---|---|
-| 更新失败、校验拒绝、导入或恢复后规则变了 | S01–S12、C01–C08 |
+| 更新失败、校验拒绝、导入或恢复后规则变了 | S01–S13、C01–C08 |
 | 保存后断流、应用出口不对、游戏或保护冲突 | R01–R11、P01–P06 |
 | 切网首包超时、部分图片打不开、发热或流量暴涨 | N01–N12、U01–U06 |
 | DNS、热点自动关闭、下游没网或可能绕过策略 | D01–D08、H01–H06 |
@@ -41,7 +41,7 @@
 |---|---|---|
 | S02 候选 · 4.6.7 本地 | 502、503、504 被笼统提示检查链接，自动任务漏掉网关故障。 | 手动在原截止时间内补试一次，自动沿用约 15 秒的一次重试，有有效等待要求则不补试。持续失败保留原配置。[SubscriptionRequestsCheck.java](tests/SubscriptionRequestsCheck.java) 覆盖恢复、持续失败、鉴权和等待头。 |
 | S03 候选 · 4.6.7 本地 | 旧失败与新操作同时显示，辅助订阅丢失失败阶段，迟到结果可能改写时间。 | 按订阅和尝试顺序记录成功、失败时间及安全反馈码，成功清除失败。旧记录无时间不补造。[SubscriptionUpdateStatusCheck.java](tests/SubscriptionUpdateStatusCheck.java) 对照乱序完成。 |
-| S04 候选 · 4.5.9 至本地 | Rust 日志中的警告、节点名或多行原因干扰分类。没有新日志与有日志但未识别曾共用反馈码。 | 区分 PROFILE_NO_DETAIL、PROFILE_REJECTED、RESOURCE_HTTP 等。识别提供者、规则集、CIDR、TUN、循环引用。[ProfileDiagnosticsCheck.java](tests/ProfileDiagnosticsCheck.java) 复测日志轮转、空日志、CRLF、敏感值及旧模块。 |
+| S04 候选 · 4.5.9 至 4.6.8 | Rust 日志中的警告、节点名或多行原因干扰分类。没有新日志与有日志但未识别曾共用反馈码。 | 区分 PROFILE_NO_DETAIL、PROFILE_REJECTED、RESOURCE_HTTP、RULE_DOMAIN 等。识别提供者、规则集、CIDR、TUN、循环引用及无效/空域名规则（关联 S13）。[ProfileDiagnosticsCheck.java](tests/ProfileDiagnosticsCheck.java) 复测日志轮转、空日志、CRLF、敏感值及旧模块。 |
 | S05 已修 · 0.0.6、0.3.0 | 网络、证书、授权、格式错误混为一谈。明文订阅和 HTTPS 降级可能暴露凭据。 | 分开提示 DNS、连接、TLS、401/403、404/410 与 YAML 错误。保留旧配置，公网更新使用 HTTPS，拒绝降级及重定向循环。[DownloadRequestCheck.java](tests/DownloadRequestCheck.java)。 |
 | S06 已修 · 0.1.4、0.2.6 | 慢速正文、阻塞读取占住工作队列，取消后迟到结果仍可能提交。 | 下载与控制分离，60 秒总时限，提交前核对取消和代次。复测慢滴、断开、旋转、切换订阅后旧下载完成。[BackgroundWorkCheck.java](tests/BackgroundWorkCheck.java)。 |
 | S07 已修 · 0.3.1、4.5.6 | 自动更新碰上切网，手动、用量、提醒并发请求又触发 429。 | 共享在途请求，取消只影响该等待者。重试前核对开关、地址和配置代次。429 按 Retry-After 在进程内限流，测试秒数、日期、非法值。 |
@@ -50,6 +50,7 @@
 | S10 已修 · 0.1.2、0.3.7–0.3.8 | 换订阅覆盖个人规则、已删除代理组仍被引用、离线无法切回旧配置。 | 每个订阅和本地文件独立保存，优先用已存副本，主动更新另行下载。预览删除项、失效出口和不可恢复节点，阻止冲突提交。[SubscriptionPreviewCheck.java](tests/SubscriptionPreviewCheck.java)。 |
 | S11 缓解 · 4.6.0 | 混用订阅时同名节点、嵌套组、缓存和测速碰撞，辅助来源删除后规则悬空。 | 按来源隔离，重命名保留引用，缺出口先解决冲突。[SubscriptionMixCheck.java](tests/SubscriptionMixCheck.java) 与[多订阅验收](docs/multi-subscription.zh-CN.md)覆盖切主、关闭混用、失败回退，动态大订阅仍需实测。 |
 | S12 已修 · 0.3.0、0.3.8–0.3.9 | Android 9–13 导入纯节点失败，主组为空、无默认规则。手改订阅 YAML 更新后消失。 | 本地导入预览自动补组、提供者和默认规则。订阅更新以源文件为准，需长期保留的改动使用个人规则。检查空组、仅提供者、超限与非法文件。 |
+| S13 候选 · App 4.6.8 / 运行组件 1.3.11 r53 | 含中文等非 ASCII 或非法字符的死域名规则（如 `DOMAIN-SUFFIX` 含中文域名）在 Rust 运行组件 1.3.10 r52 及以前被拒载，日志报 `has a dead domain payload — it can never match a normalized host (strict mode)`，App 仅归入 `PROFILE_REJECTED`（关联 S04）。根因：`meow_patches.py` 对 `MINCLASH_MODULE_TRIAL=1` 强制启用规则 `strict`，将不会匹配任何规范化主机名的死域名也提升为硬错误。 | 运行组件在 [meow_patches.py](meow_patches.py) 中区分默认 `Trial` 与配置显式 `strict: true`：仅对 `rules` 与 `sub-rules` 中非 `NOT` 位置的正向死域名规则降级为 `WARN` 并保留；解析失败、空域名全匹配、`NOT` 下的死域名与显式 `strict: true` 仍拒绝。App 在 [ProfileDiagnostics.java](app/src/io/minclash/app/ProfileDiagnostics.java) 增加 `RULE_DOMAIN` 诊断，老运行组件仍需更新组件后方可加载。主机单测、`ProfileDiagnosticsCheck` 与脚本入口见 [S13 回归记录](tests/COMPATIBILITY.md#rule-dead-domain-s13)；真机隔离 [rust-profile-compat.sh](tests/rust-profile-compat.sh) 与真实订阅待验。 |
 
 ## 配置事务、备份与兼容
 

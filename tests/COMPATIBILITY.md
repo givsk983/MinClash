@@ -1,5 +1,20 @@
 # 兼容性回归矩阵
 
+<a id="rule-dead-domain-s13"></a>
+
+## S13 · 死域名规则在默认运行模式下拒载
+
+**候选验证，2026-12-29**　沿用未发布的 App 4.6.8（107）与运行组件 1.3.11（63，r53）。
+
+| 层次 | 入口和结果 |
+|---|---|
+| 补丁与脚本 | `python3 -m unittest tests/test_meow_patches.py`（4/4 通过）；`meow_patches.apply` 应用到固定源码 `8e4e948464656380f46f3a98cb168fc35d7708db` 通过；`sh -n tests/rust-profile-compat.sh` 语法通过。 |
+| 主机 Rust 单测 | `cargo test --offline -p meow-config --lib -- rule_parser sub_rules_parser` 24/24 通过。新增 `minclash_trial_rule_strictness` 与 `minclash_trial_sub_rules_strictness` 覆盖：`rules` 与 `sub-rules` 中正向死域名（含中文非 ASCII、尾随点、空通配符、非法字符、`AND`/`OR`/条件 `SUB-RULE` 正向腿）在 `Trial` 下记录警告并保留、在显式 `strict: true` 下拒绝；`NOT` 下死域名（含双重 `NOT` 和 `AND`/`OR`/条件 `SUB-RULE` 嵌套 `NOT`）、空域名全匹配（`DOMAIN`/`DOMAIN-SUFFIX`/`DOMAIN-KEYWORD`/`DOMAIN-REGEX`）及解析失败规则在 `Trial` 下仍拒绝。 |
+| Android 交叉检查 | `cargo check --offline --target aarch64-linux-android -p meow-config` 通过（0 警告），覆盖 `#[cfg(target_os = "android")]` 下的 `module_trial::enabled()` 路径。 |
+| App 诊断回归 | [ProfileDiagnosticsCheck.java](ProfileDiagnosticsCheck.java) 在 JDK 21 + Android 36 平台包下编译并运行通过，覆盖 `RULE_DOMAIN` 对死域名与空域名匹配条件的分类及隐私脱敏。 |
+
+**待测边界**　尚未重新构建 ARM64 二进制、APK 或分离包，也未在 Android 真机隔离命名空间运行 [rust-profile-compat.sh](rust-profile-compat.sh)（已补充正向死域名加载与警告、显式 `strict: true`、`NOT` 死域名与空关键字拒绝用例）及真实含脏规则订阅的导入、启动和热重载。
+
 <a id="hotspot-h06"></a>
 
 ## H06 · 个人热点启动后自动关闭

@@ -142,6 +142,11 @@ final class ProfileDiagnostics {
         if (text.contains("rule-set yaml") || text.contains("rule-set 'payload'") || text.contains("mrs parse error")
                 || text.contains("rule-set entry error"))
             return new Reason("RULE_PAYLOAD", "规则集内容无效，请核对 rule-providers 的格式、行为和文件内容。");
+        if (text.contains("dead domain payload"))
+            return new Reason("RULE_DOMAIN", "分流规则包含无效或非 ASCII 域名（如含中文、多余点号或非法字符）。请检查 rules 和 sub-rules，或更新运行组件。");
+        if (text.contains("an empty payload —") || text.contains("an empty domain-keyword payload")
+                || text.contains("an empty domain-regex payload"))
+            return new Reason("RULE_DOMAIN", "分流规则包含空的域名匹配条件，可能意外匹配全部流量。请检查 rules 和 sub-rules。");
         if (text.contains("subscription missing 'proxies'") || text.contains("subscription root is not a mapping")
                 || text.contains("'proxies' is not a sequence") || text.contains("provider content is not a proxy list")
                 || text.contains("subscription body is not utf-8"))
