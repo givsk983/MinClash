@@ -28,6 +28,24 @@ final class SplitActions {
 
     static final int QUERY_LIMIT = 3;
     record Controls(Action primary, List<Action> more, boolean hasTask) {}
+    enum AutoApply { WAIT, APPLY, STOP }
+
+    static boolean canApplyLive(Module.Status status) {
+        return status != null && status.split != null && status.split.core()
+            && status.state.equals("running") && !status.hotspotEnabled;
+    }
+
+    static AutoApply nextAutoApply(String expectedTransaction, RuntimeTaskStatus receipt,
+                                   Module.Status status, BundledModule.Info bundle) {
+        if (expectedTransaction == null || expectedTransaction.isEmpty()) return AutoApply.STOP;
+        if (receipt != null && !expectedTransaction.equals(receipt.transaction())) return AutoApply.STOP;
+        if (receipt == null || receipt.status().equals("running")) return AutoApply.WAIT;
+        if (!receipt.status().equals("done") || !receipt.phase().equals("prepared")) return AutoApply.STOP;
+        if (status == null || status.split == null
+                || !expectedTransaction.equals(status.split.transaction())
+                || !status.split.phase().equals("prepared")) return AutoApply.STOP;
+        return options(status, bundle, false).contains(Action.APPLY) ? AutoApply.APPLY : AutoApply.STOP;
+    }
 
     static Controls controls(Module.Status status, BundledModule.Info bundle, boolean receipt,
                              boolean pending, int failures) {
@@ -69,7 +87,7 @@ final class SplitActions {
         }
         if (!status.enabled || s.repair() || s.firstUse() || s.selectedId().isEmpty()) return list;
         if (s.phase().equals("prepared")) {
-            if (s.core() && status.state.equals("running") && !status.hotspotEnabled) list.add(Action.APPLY);
+            if (canApplyLive(status)) list.add(Action.APPLY);
             list.add(Action.CANCEL);
             return list;
         }

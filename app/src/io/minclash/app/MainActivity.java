@@ -84,17 +84,46 @@ public final class MainActivity extends ThemedActivity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable poll = this::pollStatus;
     private final Runnable pollLatency = () -> checkNetwork(false);
+    private static final long AUTO_APPLY_WINDOW_MS = 60_000L;
     private volatile Module.Status status;
     private RuntimeTaskStatus splitReceipt;
     private int splitQueryFailures;
+    private String autoApplyTransaction = "";
+    private long autoApplyDeadline;
 
-    private void acceptSplitReceipt(RuntimeTaskStatus receipt) {
+    private void clearAutoApply() {
+        autoApplyTransaction = "";
+        autoApplyDeadline = 0;
+    }
+
+    private static MessageTone receiptTone(RuntimeTaskStatus receipt) {
+        if (receipt.status().equals("done") && receipt.phase().equals("confirmed")) return MessageTone.SUCCESS;
+        if (receipt.status().equals("failed") || receipt.status().equals("interrupted")
+                || receipt.phase().equals("repair")) return MessageTone.ERROR;
+        if (receipt.phase().equals("rollback")) return MessageTone.WARNING;
+        return MessageTone.NEUTRAL;
+    }
+
+    private void acceptSplitReceipt(RuntimeTaskStatus receipt, boolean fromPoll) {
         if (!receipt.transaction().equals(appPreferences().getString(SplitActions.LAST, ""))) return;
+        boolean wasPending = appPreferences().getBoolean("split.pending", false);
         splitReceipt = receipt;
         splitQueryFailures = 0;
         boolean running = receipt.status().equals("running");
         if (!running) appPreferences().edit().putBoolean("split.pending", false).apply();
         fastStatusUntil = SystemClock.elapsedRealtime() + 3000;
+        if (!running && !autoApplyTransaction.isEmpty()
+                && autoApplyTransaction.equals(receipt.transaction())
+                && (!receipt.status().equals("done") || !receipt.phase().equals("prepared"))) {
+            clearAutoApply();
+        }
+        if (fromPoll && !running && wasPending) {
+            boolean chaining = !autoApplyTransaction.isEmpty()
+                && autoApplyTransaction.equals(receipt.transaction())
+                && receipt.status().equals("done") && receipt.phase().equals("prepared");
+            if (chaining) showMessage("组件已准备，正在自动切换生效…");
+            else showMessage(receipt.summary(), receiptTone(receipt));
+        }
     }
     private BundledModule.Info bundledModule = new BundledModule.Info("", 0, 0);
     private ModuleReleaseNotes moduleReleaseNotes = ModuleReleaseNotes.EMPTY;
@@ -232,6 +261,7 @@ public final class MainActivity extends ThemedActivity {
     private AlertDialog moduleTaskDialog;
     private boolean modulePromptShown;
     private SplitActions.Action submittingAction;
+    private boolean submittingAutoApply;
     private TextView moduleSummary;
     private TextView profileSummary;
     private TextView setupHint;
@@ -337,6 +367,7 @@ public final class MainActivity extends ThemedActivity {
         setupHint.setOnClickListener(view -> {
             AppHaptics.tick(view);
             if (moduleUpdateReady()) { showModulePrompt(); return; }
+            if (splitApplyReady()) { runSplitAction(SplitActions.Action.APPLY); return; }
             selectPage(2);
             settingsNavigation.show("module");
         });
@@ -750,6 +781,8 @@ public final class MainActivity extends ThemedActivity {
             pendingUpdate = (AppUpdate.Release) savedInstanceState.getSerializable("pendingUpdate");
             pendingLocalReplacement = savedInstanceState.getString("pendingLocalReplacement");
             pendingAppRoutingTarget = (ProfileRulesTarget) savedInstanceState.getSerializable("pendingAppRoutingTarget");
+            autoApplyTransaction = savedInstanceState.getString("autoApplyTransaction", "");
+            autoApplyDeadline = savedInstanceState.getLong("autoApplyDeadline", 0);
         }
         if (autoUpdateSwitch.isChecked() && !SubscriptionUpdateJob.schedule(this, true)) {
             appPreferences().edit().putBoolean(SubscriptionUpdateJob.ENABLED, false).apply();
@@ -825,6 +858,8 @@ public final class MainActivity extends ThemedActivity {
         state.putSerializable("pendingUpdate", pendingUpdate);
         state.putString("pendingLocalReplacement", pendingLocalReplacement);
         state.putSerializable("pendingAppRoutingTarget", pendingAppRoutingTarget);
+        state.putString("autoApplyTransaction", autoApplyTransaction);
+        state.putLong("autoApplyDeadline", autoApplyDeadline);
         settingsNavigation.save(state);
         super.onSaveInstanceState(state);
     }
@@ -1416,7 +1451,8 @@ public final class MainActivity extends ThemedActivity {
         String task = SplitActions.compatible(status, bundledModule)
             && splitQueryFailures < SplitActions.QUERY_LIMIT && (splitReceipt == null || splitReceipt.status().equals("running"))
             ? appPreferences().getString(SplitActions.LAST, "") : "";
-        boolean fastRefresh = !task.isEmpty() || SystemClock.elapsedRealtime() < fastStatusUntil;
+        boolean fastRefresh = !task.isEmpty() || !autoApplyTransaction.isEmpty()
+            || SystemClock.elapsedRealtime() < fastStatusUntil;
         boolean overview = selectedPage == 0;
         Context appContext = getApplicationContext();
         worker.execute(() -> {
@@ -1424,11 +1460,12 @@ public final class MainActivity extends ThemedActivity {
                 if (!task.isEmpty()) {
                     try {
                         RuntimeTaskStatus result = SplitActions.query(task);
-                        main.post(() -> { if (!isDestroyed()) acceptSplitReceipt(result); });
+                        main.post(() -> { if (!isDestroyed()) acceptSplitReceipt(result, true); });
                     } catch (Exception missing) {
                         main.post(() -> {
                             if (!isDestroyed() && task.equals(appPreferences().getString(SplitActions.LAST, ""))) {
                                 splitQueryFailures++;
+                                if (splitQueryFailures >= SplitActions.QUERY_LIMIT) clearAutoApply();
                                 if (visible && splitQueryFailures >= SplitActions.QUERY_LIMIT) render();
                             }
                         });
@@ -1445,6 +1482,7 @@ public final class MainActivity extends ThemedActivity {
                     if (overview || !hasProxyControl(updated)) proxySummary = summary;
                     schedulePoll();
                     deliverBackgroundResults();
+                    maybeAutoApplySplit();
                 });
             } catch (Exception error) {
                 main.post(() -> {
@@ -1476,12 +1514,43 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private long statusPollDelay() {
-        if (SystemClock.elapsedRealtime() < fastStatusUntil || SplitActions.compatible(status, bundledModule) && splitQueryFailures < SplitActions.QUERY_LIMIT
+        if (SystemClock.elapsedRealtime() < fastStatusUntil || !autoApplyTransaction.isEmpty()
+                || SplitActions.compatible(status, bundledModule) && splitQueryFailures < SplitActions.QUERY_LIMIT
                 && appPreferences().getBoolean("split.pending", false)) return 1000;
         return switch (status.phase()) {
             case STARTING, RETRYING, DEGRADED -> 4000;
             default -> selectedPage == 0 ? 8000 : 20_000;
         };
+    }
+
+    private void maybeAutoApplySplit() {
+        if (autoApplyTransaction.isEmpty()) return;
+        if (SystemClock.elapsedRealtime() > autoApplyDeadline) {
+            boolean prepared = status != null && status.split != null && status.split.phase().equals("prepared");
+            clearAutoApply();
+            if (prepared) showMessage("新运行组件已就绪，请点击立即生效。");
+            render();
+            return;
+        }
+        var decision = SplitActions.nextAutoApply(autoApplyTransaction, splitReceipt, status, bundledModule);
+        if (decision == SplitActions.AutoApply.WAIT) return;
+        if (decision == SplitActions.AutoApply.STOP) {
+            boolean prepared = status != null && status.split != null
+                && autoApplyTransaction.equals(status.split.transaction())
+                && status.split.phase().equals("prepared")
+                && splitReceipt != null && splitReceipt.status().equals("done");
+            clearAutoApply();
+            if (prepared) {
+                showMessage(status.hotspotEnabled
+                    ? "组件已准备，关闭热点共享代理后可立即生效。"
+                    : "组件已准备，下次启动代理时自动生效。");
+            }
+            render();
+            return;
+        }
+        if (busy || !visible || isFinishing() || isDestroyed()) return;
+        clearAutoApply();
+        runSplitAction(SplitActions.Action.APPLY, true, false);
     }
 
     private static boolean hasProxyControl(Module.Status status) {
@@ -4960,11 +5029,12 @@ public final class MainActivity extends ThemedActivity {
     private void showModuleUpdateGuide() {
         String guide = "只更新 App？覆盖安装新版 APK 即可，原模块会保留，无需重启手机。"
             + "\n\n已装轻量模块，想更新内核？"
-            + "\n1. 安装新版 APK，回到本页。若有更新，点「" + SplitActions.Action.UPDATE.title + "」，再点「确认」。"
-            + "\n2. 准备完成后，当前连接不受影响。下次启动 TUN 时会验证新组件，无需重启手机。"
-            + "\n3. 本页自动显示进度，可在「更多操作」查看任务详情。若有「" + SplitActions.Action.APPLY.title
-            + "」，点它并确认，网络会短暂中断。"
-            + "\n4. TUN 启动后，回到本页查看「运行组件」一行，核对运行中的修订号。"
+            + "\n1. 安装新版 APK，打开 App 后在更新弹窗或本页点「更新并立即生效」。"
+            + "\n2. 代理运行中且未开启热点共享时，App 会自动完成准备并切换生效，网络会短暂中断，无需重启手机。"
+            + "\n3. 若暂不想中断连接，可选「仅准备」，稍后在首页提示条或本页点「" + SplitActions.Action.APPLY.title
+            + "」，或等下次启动 TUN 时自动验证。"
+            + "\n4. 代理未运行或已开启热点共享时，仅先准备组件；下次启动 TUN（或关闭热点后点生效）即可使用新版。"
+            + "\n5. 生效后可在本页「运行组件」一行核对运行中的修订号。"
             + "\n\n首次安装或从旧模块迁移？"
             + "\n使用 Root 管理器时，点「准备安装」或「准备迁移」，看到「等待重启」后重启手机一次。请勿把 -rust-runtime.zip 刷入管理器。"
             + "\n\nSKRoot 独立模式请点「更新独立运行组件」，无需重启手机。";
@@ -4974,15 +5044,24 @@ public final class MainActivity extends ThemedActivity {
 
     private SplitActions.Controls moduleControls() {
         return SplitActions.controls(status, bundledModule, appPreferences().contains(SplitActions.LAST),
-            appPreferences().getBoolean("split.pending", false) || splitReceipt != null && splitReceipt.status().equals("running"),
+            appPreferences().getBoolean("split.pending", false) || !autoApplyTransaction.isEmpty()
+                || splitReceipt != null && splitReceipt.status().equals("running"),
             splitQueryFailures);
     }
 
     private String taskSummary() {
-        if (submittingAction != null) return submittingAction == SplitActions.Action.QUERY
-            ? "正在查询任务进度…" : "正在提交任务 · " + submittingAction.title;
+        if (submittingAction != null) {
+            if (submittingAction == SplitActions.Action.QUERY) return "正在查询任务进度…";
+            return submittingAutoApply ? "正在提交任务 · 更新并立即生效" : "正在提交任务 · " + submittingAction.title;
+        }
         if (splitQueryFailures >= SplitActions.QUERY_LIMIT) return "无法确认任务进度，请重试查询。";
-        return splitReceipt == null ? "正在查询上次任务…" : splitReceipt.summary();
+        if (splitReceipt == null) return "正在查询上次任务…";
+        if (!autoApplyTransaction.isEmpty() && autoApplyTransaction.equals(splitReceipt.transaction())) {
+            return splitReceipt.status().equals("done")
+                ? "组件已准备，正在自动切换生效…"
+                : splitReceipt.summary() + " · 完成后自动生效";
+        }
+        return splitReceipt.summary();
     }
 
     private String taskDetails() {
@@ -5005,6 +5084,9 @@ public final class MainActivity extends ThemedActivity {
         Map<String, Runnable> menu = new java.util.LinkedHashMap<>();
         var controls = moduleControls();
         if (controls.hasTask()) menu.put("任务详情", this::showTaskDetails);
+        if (controls.primary() == SplitActions.Action.UPDATE && SplitActions.canApplyLive(status)) {
+            menu.put("仅准备内置运行组件（下次生效）", () -> runSplitAction(SplitActions.Action.UPDATE, false, false));
+        }
         for (var action : controls.more()) menu.put(action.title, () -> runSplitAction(action));
         if (bundledModule.valid()) menu.put("查看模块更新内容", this::showModuleReleaseNotes);
         menu.put("重新检测模块状态", () -> execute("", Module::status));
@@ -5030,32 +5112,65 @@ public final class MainActivity extends ThemedActivity {
             .setNegativeButton("关闭", null).show()));
     }
 
-    private void runSplitAction(SplitActions.Action action) {
-        runSplitAction(action, false);
+    private void confirmSplitUpdate() {
+        var controls = moduleControls();
+        if (busy || controls.primary() != SplitActions.Action.UPDATE || status == null || status.split == null) {
+            showMessage("运行状态已变化，请重新选择。");
+            return;
+        }
+        if (!SplitActions.canApplyLive(status)) {
+            runSplitAction(SplitActions.Action.UPDATE, false, false);
+            return;
+        }
+        SplitStatus snapshot = status.split;
+        BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this)
+            .setTitle("更新并立即生效")
+            .setMessage("校验并准备内置运行组件，完成后自动切换生效。切换时 TUN 将短暂中断；若验证失败，将尝试恢复上一版本。"
+                + "\n\n若暂不想中断当前连接，可选择「仅准备」，下次启动代理时自动生效。\n\n" + snapshot.summary())
+            .setNegativeButton("取消", null)
+            .setNeutralButton("仅准备", (d, w) -> runSplitAction(SplitActions.Action.UPDATE, true, false))
+            .setPositiveButton("更新并生效", (d, w) -> runSplitAction(SplitActions.Action.UPDATE, true,
+                SplitActions.canApplyLive(status))).show()));
     }
 
-    private void runSplitAction(SplitActions.Action action, boolean confirmed) {
+    private void runSplitAction(SplitActions.Action action) {
+        runSplitAction(action, false, false);
+    }
+
+    private void runSplitAction(SplitActions.Action action, boolean confirmed, boolean autoApply) {
         var controls = moduleControls();
         if (busy || action != controls.primary() && !controls.more().contains(action)) {
             showMessage("运行状态已变化，请重新选择。");
             return;
         }
         SplitStatus snapshot = status.split;
+        boolean chainApply = autoApply && action == SplitActions.Action.UPDATE && SplitActions.canApplyLive(status);
         Runnable submit = () -> {
             if (busy) return;
+            clearAutoApply();
             splitQueryFailures = 0;
             splitReceipt = null;
             submittingAction = action;
+            submittingAutoApply = chainApply;
             execute("", true, () -> SplitActions.run(getApplicationContext(),
                 appPreferences(), action, snapshot, bundledModule), error -> {
                     submittingAction = null;
-                    if (error != null) showMessage(error.getMessage() == null ? "任务提交失败，请检查模块状态。" : error.getMessage(), MessageTone.ERROR);
+                    submittingAutoApply = false;
+                    if (error != null) {
+                        clearAutoApply();
+                        showMessage(error.getMessage() == null ? "任务提交失败，请检查模块状态。" : error.getMessage(), MessageTone.ERROR);
+                    }
                 });
         };
         if (confirmed || action == SplitActions.Action.QUERY) submit.run();
-        else BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle(action.title)
-            .setMessage(action.detail + "\n\n" + snapshot.summary())
-            .setNegativeButton("取消", null).setPositiveButton("确认", (d, w) -> submit.run()).show()));
+        else {
+            String detail = action == SplitActions.Action.UPDATE && status != null && status.hotspotEnabled
+                ? "当前已开启热点共享代理，暂不支持在线切换。校验完成后将保留当前连接，关闭热点共享后可立即生效，或下次启动代理时自动验证。"
+                : action.detail;
+            BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle(action.title)
+                .setMessage(detail + "\n\n" + snapshot.summary())
+                .setNegativeButton("取消", null).setPositiveButton("确认", (d, w) -> submit.run()).show()));
+        }
     }
 
     private interface Operation { Object run() throws Exception; }
@@ -5103,6 +5218,7 @@ public final class MainActivity extends ThemedActivity {
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     busy = false;
+                    boolean armAutoApply = submittingAutoApply;
                     if (completion != null) completion.accept(null);
                     if (!success.isEmpty()) showMessage(success);
                     if (result instanceof Module.Status || result instanceof ProxyDnsSaved || result instanceof TunSettingsSaved) {
@@ -5126,8 +5242,19 @@ public final class MainActivity extends ThemedActivity {
                             requestStatusRefresh();
                         }
                         if (result instanceof RuntimeTaskStatus receipt) {
-                            acceptSplitReceipt(receipt);
-                            showMessage(receipt.summary());
+                            if (armAutoApply && (receipt.status().equals("running")
+                                    || receipt.status().equals("done") && receipt.phase().equals("prepared"))) {
+                                autoApplyTransaction = receipt.transaction();
+                                autoApplyDeadline = SystemClock.elapsedRealtime() + AUTO_APPLY_WINDOW_MS;
+                            }
+                            acceptSplitReceipt(receipt, false);
+                            if (!autoApplyTransaction.isEmpty() && autoApplyTransaction.equals(receipt.transaction())) {
+                                showMessage(receipt.status().equals("done")
+                                    ? "组件已准备，正在自动切换生效…"
+                                    : "正在准备新运行组件，完成后将自动生效…");
+                            } else {
+                                showMessage(receipt.summary(), receiptTone(receipt));
+                            }
                         }
                         if (result instanceof String logs) showLogs(logs);
                         if (result instanceof MixOptions mix) showMix(mix);
@@ -5222,7 +5349,7 @@ public final class MainActivity extends ThemedActivity {
             boolean pendingModuleUpdate = pendingModule && !bundledModule.split() && bundledModule.valid()
                 && status.pendingUpdateAvailable(bundledModule.revision());
             boolean settingsAlert = (status != null && (pendingModule ? pendingModuleUpdate
-                : (moduleUpdateReady() || bundledModule.offersUpdate(status))))
+                : (moduleUpdateReady() || splitApplyReady() || bundledModule.offersUpdate(status))))
                 || (installed && !status.pendingConnectionSettings().isEmpty());
             boolean appUpdateAlert = pendingUpdate != null
                 || (background.updateCheck.outcome() != null && background.updateCheck.outcome().value() != null);
@@ -5249,30 +5376,62 @@ public final class MainActivity extends ThemedActivity {
         return moduleControls().primary() == SplitActions.Action.UPDATE;
     }
 
+    private boolean splitApplyReady() {
+        return status != null && status.split != null && !status.hasPendingModule()
+            && submittingAction == null && autoApplyTransaction.isEmpty()
+            && bundledModule.valid() && !bundledModule.splitTest()
+            && moduleControls().primary() == SplitActions.Action.APPLY;
+    }
+
+    private boolean splitPreparedWaiting() {
+        return status != null && status.split != null && !status.hasPendingModule()
+            && submittingAction == null && autoApplyTransaction.isEmpty()
+            && status.split.phase().equals("prepared") && !status.split.firstUse() && !status.split.repair();
+    }
+
     private void showModulePrompt() {
         if (busy || !moduleUpdateReady()) return;
         modulePromptShown = true;
         boolean migrate = bundledModule.canUpgradeTest(status);
         boolean runtime = status.split != null && !migrate;
         boolean standalone = status.appManaged;
+        boolean applyLive = runtime && SplitActions.canApplyLive(status);
         String current = runtime ? moduleReleaseNotes.runtimeLabel(status.split, 0) : "当前模块 " + status.version;
         String target = runtime || standalone ? bundledModule.runtimeVersion() : bundledModule.version();
-        String detail = runtime ? "无需重启手机。保留当前连接，下次启动代理时验证新组件。"
+        String detail = applyLive
+            ? "无需重启手机。更新并立即生效会短暂中断网络；若暂不想断网，可先「仅准备」，下次启动代理时自动生效。"
+            : runtime ? (status.hotspotEnabled
+                ? "当前已开启热点共享代理，暂不支持在线切换。先准备新组件，关闭热点共享后可立即生效，或下次启动代理时自动生效。"
+                : "无需重启手机。准备完成后，下次启动代理时自动使用并验证新组件。")
             : standalone ? "保留配置，无需重启手机。请先停止 TUN 并关闭热点共享代理。"
             : "通过 Root 管理器安装，保留配置。安装完成后请手动重启手机一次。";
-        var dialog = new AlertDialog.Builder(this).setTitle("发现模块更新")
+        String positive = applyLive ? "更新并生效"
+            : runtime && status.hotspotEnabled ? "仅准备更新" : "立即更新";
+        var builder = new AlertDialog.Builder(this).setTitle("发现模块更新")
             .setMessage(current + "\n可更新至 " + target + "\n\n" + detail)
             .setNegativeButton("稍后", null)
-            .setPositiveButton("立即更新", (d, w) -> {
+            .setPositiveButton(positive, (d, w) -> {
                 if (busy || !moduleUpdateReady() || standalone != status.appManaged
                         || migrate != bundledModule.canUpgradeTest(status)
                         || runtime != (status.split != null && !migrate)) {
                     showMessage("模块状态已变化，请重新检测。");
                     return;
                 }
-                if (runtime) runSplitAction(SplitActions.Action.UPDATE, true);
+                if (runtime) runSplitAction(SplitActions.Action.UPDATE, true, applyLive && SplitActions.canApplyLive(status));
                 else installBundled(standalone, migrate);
-            }).show();
+            });
+        if (applyLive) {
+            builder.setNeutralButton("仅准备", (d, w) -> {
+                if (busy || !moduleUpdateReady() || standalone != status.appManaged
+                        || migrate != bundledModule.canUpgradeTest(status)
+                        || runtime != (status.split != null && !migrate)) {
+                    showMessage("模块状态已变化，请重新检测。");
+                    return;
+                }
+                runSplitAction(SplitActions.Action.UPDATE, true, false);
+            });
+        }
+        var dialog = builder.show();
         BottomSheetHelper.styleAlert(dialog);
         trackManagement(dialog);
     }
@@ -5292,6 +5451,11 @@ public final class MainActivity extends ThemedActivity {
             : bundledModule.offersUpdate(status);
         renderConnection(installed, pending, enabled);
         String setup = moduleUpdateReady() ? "发现模块更新 · " + bundledModule.version() + " · 查看更新"
+            : splitApplyReady() ? "新运行组件已就绪 · 点击立即生效"
+            : !autoApplyTransaction.isEmpty() ? "正在准备新运行组件，完成后将自动生效…"
+            : splitPreparedWaiting() ? (status.hotspotEnabled
+                ? "新运行组件已准备 · 关闭热点共享后可立即生效"
+                : "新运行组件已准备 · 下次启动代理时生效")
             : !pending && installed && status.split != null && status.split.repair() ? status.split.summary()
             : pendingUpdate ? "可在重启前更新待生效模块至 " + bundledModule.version()
             : pending ? "模块 " + status.pendingVersion + " 已暂存，重启手机后生效"
@@ -5441,22 +5605,31 @@ public final class MainActivity extends ThemedActivity {
             } else if (selected == SplitActions.Action.UPDATE) {
                 moduleHint = "运行组件有更新 · " + bundledModule.runtimeVersion();
                 moduleSummary.append("\n" + moduleHint + " · 无需重启手机");
+            } else if (selected == SplitActions.Action.APPLY) {
+                moduleHint = "候选组件已就绪 · 点击立即生效";
+                moduleSummary.append("\n候选组件已准备完成，点击下方按钮即可立即切换生效。");
             } else if (selected == SplitActions.Action.RETRY) {
                 moduleHint = "上次验证失败 · 可重试";
             } else if (!migration && !status.enabled && !status.split.repair()) {
                 moduleHint = "请在 Root 管理器中启用模块";
                 moduleSummary.append("\n" + moduleHint);
             }
-            if (submittingAction != null || controls.hasTask() && (splitQueryFailures >= SplitActions.QUERY_LIMIT
-                    || splitReceipt == null || !splitReceipt.status().equals("done"))) {
+            if (submittingAction != null || !autoApplyTransaction.isEmpty()
+                    || controls.hasTask() && (splitQueryFailures >= SplitActions.QUERY_LIMIT
+                        || splitReceipt == null || !splitReceipt.status().equals("done"))) {
                 moduleSummary.append("\n" + taskSummary());
-                if (submittingAction != null || appPreferences().getBoolean("split.pending", false))
+                if (submittingAction != null || !autoApplyTransaction.isEmpty()
+                        || appPreferences().getBoolean("split.pending", false))
                     moduleHint = taskSummary();
             }
             if (moduleTaskDialog != null) moduleTaskDialog.setMessage(taskDetails());
             if (bundledModule.canUpgradeTest(status)) {
                 primary = "立即更新至 " + bundledModule.version();
                 action = this::showModulePrompt;
+            } else if (selected == SplitActions.Action.UPDATE && SplitActions.canApplyLive(status)
+                    && submittingAction == null) {
+                primary = "更新并立即生效";
+                action = this::confirmSplitUpdate;
             } else if (selected != null && submittingAction == null) {
                 primary = selected.title;
                 action = () -> runSplitAction(selected);

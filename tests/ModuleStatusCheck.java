@@ -177,6 +177,7 @@ public final class ModuleStatusCheck {
         require(standalone.appManaged && standalone.boot && !standalone.protection
             && !standalone.updateAvailable(36) && standalone.updateAvailable(37), "SKRoot standalone capabilities");
         checkStandaloneUpdates();
+        checkAutoApply();
         require(!active.appManaged && !fresh.appManaged, "legacy and missing modules stay manager-owned");
         require(!active.protection && Module.parseStatus("state=stopped\nrevision=9\nprotection=1\n").protection,
             "protection requires explicit capability, not app or module version text");
@@ -325,6 +326,58 @@ public final class ModuleStatusCheck {
             && test.canStageSplit(Module.parseStatus(sk + "revision=44\nmigration_lab=1\n"), true)
             && !test.canStageSplit(Module.parseStatus(sk + "revision=48\nmigration_lab=1\n"), true),
             "legacy manager migration and test package restrictions are preserved");
+    }
+
+    private static void checkAutoApply() throws IOException {
+        String tx = "a".repeat(64);
+        String otherTx = "f".repeat(64);
+        String attempt = "9".repeat(64);
+        var bundle = new BundledModule.Info("1.3.11", 63, 53, true, true, "1.3.11", 53, "c".repeat(64));
+        String base = "layout=split-v1\nbootstrapApi=1\nrevision=52\nsplit_live=1\nenabled=1\n"
+            + "bootstrap_id=" + "e".repeat(64) + "\nruntime_revision=52\nselected_id=" + "b".repeat(64) + "\n"
+            + "candidate_revision=53\ncandidate_id=" + "c".repeat(64) + "\n"
+            + "update_phase=prepared\ntransaction_id=" + tx + "\n";
+        Module.Status runningPrepared = Module.parseStatus(base + "state=running\ncore_running=1\nrunning_revision=52\n");
+        Module.Status hotspotPrepared = Module.parseStatus(base + "state=running\ncore_running=1\nrunning_revision=52\nhotspot_enabled=1\n");
+        Module.Status stoppedPrepared = Module.parseStatus(base + "state=stopped\n");
+        Module.Status pendingPrepared = Module.parseStatus(base + "state=running\ncore_running=1\nrunning_revision=52\npending=1.3.11\n");
+        Module.Status replacedTx = Module.parseStatus(base.replace(tx, otherTx) + "state=running\ncore_running=1\nrunning_revision=52\n");
+
+        require(SplitActions.canApplyLive(runningPrepared)
+            && !SplitActions.canApplyLive(hotspotPrepared)
+            && !SplitActions.canApplyLive(stoppedPrepared)
+            && !SplitActions.canApplyLive(null), "live apply requires running split core without hotspot");
+
+        var liveControls = SplitActions.controls(runningPrepared, bundle, true, false, 0);
+        require(liveControls.primary() == SplitActions.Action.APPLY
+            && liveControls.more().equals(java.util.List.of(SplitActions.Action.CANCEL)),
+            "prepared running runtime exposes APPLY as primary");
+        var hotspotControls = SplitActions.controls(hotspotPrepared, bundle, true, false, 0);
+        require(hotspotControls.primary() == null
+            && hotspotControls.more().equals(java.util.List.of(SplitActions.Action.CANCEL)),
+            "hotspot sharing keeps prepared runtime deferred");
+
+        var runningReceipt = new RuntimeTaskStatus(tx, attempt, "running", "unpacking", "none", "", "");
+        var preparedReceipt = new RuntimeTaskStatus(tx, attempt, "done", "done", "none", "prepared", "none");
+        var failedReceipt = new RuntimeTaskStatus(tx, attempt, "failed", "failed", "validation", "", "");
+        var interruptedReceipt = new RuntimeTaskStatus(tx, attempt, "interrupted", "unpacking", "none", "", "");
+        var otherReceipt = new RuntimeTaskStatus(otherTx, attempt, "done", "done", "none", "prepared", "none");
+
+        require(SplitActions.nextAutoApply(tx, null, runningPrepared, bundle) == SplitActions.AutoApply.WAIT
+            && SplitActions.nextAutoApply(tx, runningReceipt, runningPrepared, bundle) == SplitActions.AutoApply.WAIT,
+            "in-flight prepare keeps waiting");
+        require(SplitActions.nextAutoApply(tx, preparedReceipt, runningPrepared, bundle) == SplitActions.AutoApply.APPLY,
+            "completed prepare chains immediately into APPLY when TUN is running without hotspot");
+        require(SplitActions.nextAutoApply(tx, preparedReceipt, hotspotPrepared, bundle) == SplitActions.AutoApply.STOP
+            && SplitActions.nextAutoApply(tx, preparedReceipt, stoppedPrepared, bundle) == SplitActions.AutoApply.STOP
+            && SplitActions.nextAutoApply(tx, preparedReceipt, pendingPrepared, bundle) == SplitActions.AutoApply.STOP
+            && SplitActions.nextAutoApply(tx, preparedReceipt, replacedTx, bundle) == SplitActions.AutoApply.STOP,
+            "hotspot, stopped TUN, pending manager update or state change stops auto-apply safely");
+        require(SplitActions.nextAutoApply(tx, failedReceipt, runningPrepared, bundle) == SplitActions.AutoApply.STOP
+            && SplitActions.nextAutoApply(tx, interruptedReceipt, runningPrepared, bundle) == SplitActions.AutoApply.STOP
+            && SplitActions.nextAutoApply(tx, otherReceipt, runningPrepared, bundle) == SplitActions.AutoApply.STOP
+            && SplitActions.nextAutoApply("", preparedReceipt, runningPrepared, bundle) == SplitActions.AutoApply.STOP,
+            "failed, interrupted, mismatched or unarmed receipts never trigger auto-apply");
     }
 
     private static void require(boolean condition, String name) {
