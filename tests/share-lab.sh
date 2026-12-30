@@ -51,6 +51,25 @@ link() { # name peer-name PID IPv4-prefix IPv6-prefix
     nsenter -t "$3" -n -- ip link set lo up
 }
 
+# Namespaces do not isolate Android's settings. Replace the three commands in
+# this mount namespace and prove it before anything may write.
+fake_settings() {
+    mkdir settings
+    D=$PWD/settings
+    printf '%s\n' '#!/system/bin/sh' "D=$D" 'echo "${0##*/} $*" >> "$D/calls"' 'case "$1" in' \
+        '    get) cat "$D/$2.$3" 2>/dev/null || echo null ;;' '    put) echo "$4" > "$D/$2.$3" ;;' \
+        '    delete) rm -f "$D/$2.$3" ;;' '    tethering) cat "$D/dump" ;;' '    *) exit 1 ;;' esac > settings/command
+    chmod 755 settings/command
+    echo "$D" > settings/global.minclash_witness
+    echo '  mIsBpfEnabled: false' > settings/dump
+    for name in settings device_config dumpsys; do mount -o bind settings/command "/system/bin/$name" || exit 2; done
+    for name in settings device_config; do
+        [ "$("/system/bin/$name" get global minclash_witness)" = "$D" ] || { echo 'the real settings are still visible' >&2; exit 2; }
+    done
+    [ "$(/system/bin/dumpsys tethering)" = "$(cat settings/dump)" ] || exit 2
+}
+offload() { echo "$(/system/bin/settings get global tether_offload_disabled) $(/system/bin/device_config get connectivity override_tether_enable_bpf_offload)"; }
+
 # An Android hotspot: its interface, LAN route in table 97 and forwarding rule.
 hotspot() {
     ip link add ap0 type veth peer name wlan0 2>/dev/null && ip link set wlan0 netns "$client" || :

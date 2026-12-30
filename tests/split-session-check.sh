@@ -65,6 +65,17 @@ prepare
 trial apply "$tx"
 grep -qx phase=confirmed "$state"
 grep -qx "previous=$a" "$state"
+# Any kind of sharing must be closed first. Nothing is stopped or committed.
+mkdir "$data/share"
+for name in hotspot-on share/on; do
+    prepare
+    touch "$data/$name"
+    if trial apply "$tx"; then exit 1; fi
+    grep -qx phase=prepared "$state"
+    grep -qx "$a" "$data/live"
+    rm "$data/$name"
+done
+echo 'PASS: refused while sharing'
 prepare
 touch "$data/reject"
 trial apply "$tx"

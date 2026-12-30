@@ -1005,6 +1005,8 @@ case "${1:-}" in
             printf 'hotspot_sent=%s\nhotspot_received=%s\n' "$sent" "$received"
         fi
         hotspot_guard_report
+        # The periodic notification poll has no use for it.
+        if [ "$1" = status ]; then share_report; fi
         echo notification_recovery=1
         echo notification_heartbeat=1
         if [ -f "$DATA/notification-on" ]; then echo notification_enabled=1; fi
@@ -1069,7 +1071,7 @@ exec 9>"$DATA/action.lock"
 case "${1:-}" in
     protection-watch)
         wait_lock_fd 9 20 || exit 1 ;;
-    boot|stop|protection-early|protection-restore|protection-off|hotspot-off|hotspot-guard-off)
+    boot|stop|protection-early|protection-restore|protection-off|hotspot-off|hotspot-guard-off|share-off|share-guard-off)
         wait_lock_fd 9 30 || fail 'Another MinClash operation is in progress or flock is unavailable.' ;;
     *)
         lock_fd 9 || fail 'Another MinClash operation is in progress or flock is unavailable.' ;;
@@ -1093,13 +1095,13 @@ case "${1:-}" in
         [ ! -f "$MODDIR/.app-managed" ] || fail '独立模式没有开机早期防护服务，无法启用防泄漏。'
         set_protection set ;;
     protection-off) set_protection off ;;
-    boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; with_hotspot_lock 20 guard_hotspot || :; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
-    start) start ;;
+    boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; with_hotspot_lock 20 guard_hotspot || :; share_resume; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
+    start) share_resume; start ;;
     start-go) start manual '' go ;;
     start-rust)
         [ -f "$MODDIR/rust-trial.sh" ] || fail 'Install the experimental Rust trial module first.'
         start manual '' rust ;;
-    stop) stop ;;
+    stop) share_pause_for_update; stop ;;
     clear-profile)
         enabled || fail 'Enable the MinClash module before restoring a profile.'
         if read_pid daemon >/dev/null || read_pid core >/dev/null; then
@@ -1116,7 +1118,15 @@ case "${1:-}" in
             { with_hotspot_lock 20 set_hotspot on || fail 'Hotspot proxy is busy. Try again.'; } ;;
     hotspot-guard-on|hotspot-guard-off)
         with_hotspot_lock 20 set_hotspot_guard "${1#hotspot-guard-}" || fail 'Hotspot proxy is busy. Try again.' ;;
-    hotspot-off) with_hotspot_lock 20 set_hotspot off || fail 'Hotspot proxy is busy. Try again.' ;;
+    hotspot-off)
+        # Uninstalling only knows this command, so it ends both modes.
+        share_result=0
+        share_off || share_result=1
+        with_hotspot_lock 20 set_hotspot off || fail 'Hotspot proxy is busy. Try again.'
+        [ "$share_result" = 0 ] || fail '无法完整关闭独立网络共享，请重试。' ;;
+    share-on) share_on ;;
+    share-off) share_off || fail '无法完整关闭独立网络共享，请重试。' ;;
+    share-guard-on|share-guard-off) set_share_guard "${1#share-guard-}" ;;
     keepalive-off|keepalive-conservative|keepalive-balanced|keepalive-aggressive)
         set_keepalive "${1#keepalive-}" || fail 'Cannot save TCP keepalive setting.' ;;
     game-set)
@@ -1132,5 +1142,5 @@ case "${1:-}" in
         set_webrtc_apps || fail '无法保存 WebRTC 应用规则，请检查应用包名和规则数量。' ;;
     notification-on) : > "$DATA/notification-on"; rm -f "$DATA/notification-attempt" ;;
     notification-off) rm -f "$DATA/notification-on" "$DATA/notification-heartbeat" "$DATA/notification-attempt" ;;
-    *) fail 'Usage: control.sh status|start|stop|logs|boot-on|boot-off|hotspot-on|hotspot-off|hotspot-guard-on|hotspot-guard-off|import|validate|api|mode-rule|mode-global|mode-direct' ;;
+    *) fail 'Usage: control.sh status|start|stop|logs|boot-on|boot-off|hotspot-on|hotspot-off|hotspot-guard-on|hotspot-guard-off|share-on|share-off|share-guard-on|share-guard-off|import|validate|api|mode-rule|mode-global|mode-direct' ;;
 esac

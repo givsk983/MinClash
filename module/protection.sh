@@ -30,6 +30,7 @@ set_protection() {
     fi
     if [ "$1" = set ]; then
         [ ! -f "$DATA/hotspot-on" ] || fail '请先关闭热点共享代理，再启用应用防泄漏保护。'
+        [ ! -e "$DATA/share/on" ] || fail '请先关闭独立网络共享，再启用应用防泄漏保护。'
         # stdin is bounded and decoded by the native helper; no shell eval.
         protection_command stage || fail '保护策略未完整应用；已有阻断会保留，请检查设置或明确关闭保护。'
     else

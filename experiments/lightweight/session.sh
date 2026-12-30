@@ -212,7 +212,7 @@ case "$op" in
     apply) digest "$good" && verify_key "$good" && health "$good" || exit 1 ;;
 esac
 enabled && regular "$data/config.yaml" || exit 1
-if ! absent "$data/hotspot-on" && [ "$op" = apply ]; then
+if [ "$op" = apply ] && { ! absent "$data/hotspot-on" || ! absent "$data/share/on"; }; then
     exit 1
 fi
 generation=$(generation_now)

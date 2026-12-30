@@ -2,6 +2,9 @@
 //! none of its locks and keeps every record in its own directory, so stopping
 //! either side cannot touch the other. Clients are taken over only while the
 //! core works. The blocking rules come first and go last.
+//!
+//! `run` is a guardian that only waits. It forks the supervisor itself and
+//! replaces it after a crash, since nothing outside looks after this side.
 use super::target::SHARE;
 use std::collections::BTreeSet;
 
@@ -80,10 +83,27 @@ fn link_up(row: &str) -> bool {
         .is_some_and(|(flags, _)| flags.split(',').any(|flag| flag == "UP"))
 }
 
+/// A crash is answered at once, and at most every 30 seconds while it repeats.
+fn next_delay(last: u64, alive_ms: u64) -> u64 {
+    if alive_ms > 60000 { 0 } else { (last * 2).clamp(1000, 30000) }
+}
+
+/// Accelerated traffic never reaches iptables, so it can be neither taken over
+/// nor blocked.
+fn acceleration(poll: Option<&str>) -> Option<&'static str> {
+    match poll {
+        Some("false") => None,
+        Some("true") => Some("bpf"),
+        Some(_) => Some("bpf_unknown"),
+        None => Some("offload"),
+    }
+}
+
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod native {
     use super::*;
-    use super::super::{controller, core_manager, core_process, firewall, maintenance, matches_core, netlink, process_stamp};
+    use super::super::{controller, core_manager, core_process, firewall, maintenance, matches_core, netlink, process_stamp,
+                       resident, settings};
     use std::fs::{self, File, OpenOptions};
     use std::io;
     use std::os::fd::AsRawFd;
@@ -98,6 +118,8 @@ mod native {
         fn setsid() -> i32;
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         fn kill(pid: i32, signal: i32) -> i32;
+        fn fork() -> i32;
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     }
 
     const BOTH: [&str; 2] = ["-4", "-6"];
@@ -144,10 +166,35 @@ mod native {
         rules && core && clear_table()
     }
 
-    fn teardown(dir: &Path, boot: &str) -> bool {
+    /// Hardware and BPF acceleration, journalled in the share directory.
+    fn offload(dir: &Path, boot: &str, action: &str) -> Option<String> {
+        settings::run("hotspot-settings", action, dir.to_str()?, boot, &resident::uptime()?.to_string())
+    }
+
+    /// `pause` means that the same switch will be served again soon, so the
+    /// acceleration settings stay. Some devices only read them on reboot.
+    fn teardown(dir: &Path, boot: &str, pause: bool) -> bool {
         // Unblocking restores native sharing, so do it only after the rest.
-        release(dir, boot) && firewall::share("unguard", dir, boot, "-").is_some()
-            && remove(&dir.join("daemon.pid")) && remove(&dir.join("status"))
+        if !release(dir, boot) || firewall::share("unguard", dir, boot, "-").is_none() { return false; }
+        if !pause {
+            if offload(dir, boot, "restore").is_none() { return false; }
+            for name in ["hotspot-offload-applied", "hotspot-offload-checked", "hotspot-bpf-check"] {
+                if !remove(&dir.join(name)) { return false; }
+            }
+        }
+        remove(&dir.join("daemon.pid")) && remove(&dir.join("status"))
+    }
+
+    fn wanted(dir: &Path, module: &str) -> bool {
+        dir.join("on").is_file() && core_manager::enabled(Path::new(module)).is_some()
+    }
+
+    fn settle(dir: &Path, module: &str, boot: &str) -> bool {
+        for _ in 0..5 {
+            if teardown(dir, boot, wanted(dir, module)) { return true; }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        false
     }
 
     struct Supervisor<'a> {
@@ -163,6 +210,7 @@ mod native {
         ready: Option<u64>,
         checked: u64,
         bad: u32,
+        prepared: bool,
         watch: netlink::Watch,
     }
 
@@ -217,6 +265,11 @@ mod native {
             })
         }
 
+        /// Cached for 15 seconds. Both values are global Android settings.
+        fn acceleration(&self) -> Option<&'static str> {
+            acceleration(offload(&self.dir, self.boot, "poll").as_deref())
+        }
+
         /// One pass. Returns how long to sleep unless the network changes.
         fn step(&mut self) -> u64 {
             let now = self.now();
@@ -233,6 +286,8 @@ mod native {
                 self.retry.healthy();
                 if !done { self.publish("error", "cleanup", &guard); return 1000; }
                 self.publish("waiting", "none", &guard);
+                // Android reads these when tethering starts, so set them early.
+                if !self.prepared { self.prepared = self.acceleration().is_none(); }
                 return CHECK_MS;
             }
             let input = self.tracker.list();
@@ -278,6 +333,11 @@ mod native {
                     self.publish("error", reason, &guard);
                     return 5000;
                 }
+            }
+            if let Some(reason) = self.acceleration() {
+                let _ = firewall::share("clean", &self.dir, self.boot, "-");
+                self.publish("error", reason, &guard);
+                return 3000;
             }
             if !self.routes() {
                 self.publish("error", "routes", &guard);
@@ -326,46 +386,75 @@ mod native {
             self.watch.follow(child.id());
             self.child = Some(child);
             self.started = Some(now);
+            // Takes a few hundred milliseconds. The core starts meanwhile.
+            let _ = self.acceleration();
             100
         }
     }
 
-    fn run(module: &str, data: &str, boot: &str) -> Option<String> {
-        let dir = Path::new(data).join("share");
-        let _lock = lock(&dir, Duration::from_secs(1))?;
+    fn serve(module: &str, dir: &Path, boot: &str) -> Option<()> {
         let stat = fs::read("/proc/self/stat").ok()?;
         let stamp = std::str::from_utf8(process_stamp(&stat)?).ok()?;
         let mut watch = netlink::Watch::network_only()?;
         // Before the PID is visible, so that a stop request is never fatal.
         watch.stop_on_signals()?;
-        maintenance::publish(&dir, "daemon.pid", format!("{} {stamp} {boot} rust\n", std::process::id()).as_bytes()).ok()?;
+        maintenance::publish(dir, "daemon.pid", format!("{} {stamp} {boot} rust\n", std::process::id()).as_bytes()).ok()?;
         let mut it = Supervisor {
-            module, dir, boot, watch, clock: Instant::now(), tracker: Tracker::default(), presence: Presence::Idle,
-            retry: Retry::default(), child: None, started: None, ready: None, checked: 0, bad: 0,
+            module, dir: dir.into(), boot, watch, clock: Instant::now(), tracker: Tracker::default(),
+            presence: Presence::Idle, retry: Retry::default(), child: None, started: None, ready: None,
+            checked: 0, bad: 0, prepared: false,
         };
         // A restarted supervisor continues with the interfaces it still owns
         // instead of dropping them until the upstream returns.
-        if fs::read_to_string(it.dir.join("hotspot-owned")).is_ok_and(|owner| owner.trim_end() == boot) {
-            if let Some(list) = fs::read_to_string(it.dir.join("hotspot-interfaces")).ok()
+        if fs::read_to_string(dir.join("hotspot-owned")).is_ok_and(|owner| owner.trim_end() == boot) {
+            if let Some(list) = fs::read_to_string(dir.join("hotspot-interfaces")).ok()
                 .filter(|text| firewall::devices(text.trim_end()).is_ok()) {
                 it.tracker.active = list.lines().map(str::to_owned).collect();
             }
         }
-        while it.dir.join("on").is_file() && core_manager::enabled(Path::new(module)).is_some() {
+        while wanted(dir, module) {
             // Subscribe before sampling, so no change is lost in between.
             it.watch.arm(0);
             let wait = it.step();
             it.watch.arm(wait);
             if it.watch.finish(false) == 4 { break; }
         }
-        for _ in 0..5 {
-            let done = teardown(&it.dir, boot);
-            it.reap();
-            if done { return Some("off".into()); }
-            std::thread::sleep(Duration::from_millis(500));
+        let done = settle(dir, module, boot);
+        it.reap();
+        if !done { it.publish("error", "cleanup", "unknown"); }
+        done.then_some(())
+    }
+
+    fn run(module: &str, data: &str, boot: &str) -> Option<String> {
+        let dir = Path::new(data).join("share");
+        // Shared with the forked supervisor, closed in the core. It is free
+        // only after both processes are gone.
+        let _lock = lock(&dir, Duration::from_secs(1))?;
+        let mut delay = 0;
+        loop {
+            let began = Instant::now();
+            // Nothing here has started a thread.
+            let pid = unsafe { fork() };
+            if pid < 0 { return None; }
+            if pid == 0 { std::process::exit(if serve(module, &dir, boot).is_some() { 0 } else { 1 }); }
+            let mut status = 1;
+            while unsafe { waitpid(pid, &mut status, 0) } < 0 {
+                if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { return None; }
+            }
+            if status == 0 { return Some("off".into()); }
+            eprintln!("The share supervisor ended unexpectedly.");
+            if began.elapsed() > Duration::from_secs(60) { delay = 0; }
+            let end = Instant::now() + Duration::from_millis(delay);
+            // The blocking rules stay in the meantime.
+            while wanted(&dir, module) && Instant::now() < end { std::thread::sleep(Duration::from_millis(200)); }
+            if !wanted(&dir, module) { return settle(&dir, module, boot).then(|| "off".into()); }
+            delay = next_delay(delay, began.elapsed().as_millis() as u64);
         }
-        it.publish("error", "cleanup", "unknown");
-        None
+    }
+
+    /// Whether the running supervisor belongs to this component version.
+    fn same_program(pid: u32) -> bool {
+        matches!((fs::read_link(format!("/proc/{pid}/exe")), std::env::current_exe()), (Ok(a), Ok(b)) if a == b)
     }
 
     fn start(module: &str, data: &str, boot: &str) -> Option<String> {
@@ -373,15 +462,25 @@ mod native {
         // One owner for the shared chains and priorities, and strict DNS on the
         // phone rejects the share core's own lookups.
         for (name, reason) in [("hotspot-on", "hotspot"), ("hotspot-owned", "hotspot"), ("hotspot-guard-state", "hotspot"),
-                               ("protection.json", "protection"), ("protection-owned", "protection")] {
+                               ("hotspot-offload", "hotspot"), ("protection.json", "protection"), ("protection-owned", "protection")] {
             if fs::symlink_metadata(root.join(name)).is_ok() { return Some(format!("refused {reason}")); }
         }
         core_manager::enabled(Path::new(module))?;
         let dir = root.join("share");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(dir.join("rust-trial")).ok()?;
+        // Only turning it on may fail for the settings. A resumed switch blocks
+        // clients first and retries them later.
+        if !dir.join("on").is_file() && offload(&dir, boot, "apply").is_none() {
+            let _ = offload(&dir, boot, "restore");
+            return Some("refused offload".into());
+        }
         OpenOptions::new().write(true).create(true).truncate(false).mode(0o600)
             .custom_flags(maintenance::O_NOFOLLOW).open(dir.join("on")).ok()?;
-        if daemon(&dir, boot).is_some() { return Some("running".into()); }
+        if let Some(pid) = daemon(&dir, boot) {
+            if same_program(pid) { return Some("running".into()); }
+            // The component was switched underneath a running share.
+            halt(&dir, boot)?;
+        }
         let log = OpenOptions::new().create(true).append(true).mode(0o600)
             .custom_flags(maintenance::O_NOFOLLOW).open(dir.join("core.log")).ok()?;
         let mut cmd = Command::new(std::env::current_exe().ok()?);
@@ -395,32 +494,62 @@ mod native {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn().ok()?;
+        cmd.spawn().ok()?;
+        // A guardian that is waiting to restart also answers here.
         let end = Instant::now() + Duration::from_secs(3);
         while Instant::now() < end {
-            if daemon(&dir, boot) == Some(child.id()) { return Some("started".into()); }
-            if child.try_wait().ok()?.is_some() { break; }
+            if daemon(&dir, boot).is_some() { return Some("started".into()); }
             std::thread::sleep(Duration::from_millis(20));
         }
         None
     }
 
-    fn stop(data: &str, boot: &str) -> Option<String> {
-        let dir = Path::new(data).join("share");
-        if !dir.is_dir() { return Some("off".into()); }
-        if !remove(&dir.join("on")) { return None; }
-        if let Some(pid) = daemon(&dir, boot) {
+    /// End both processes and clean up. The switch decides what is restored.
+    fn halt(dir: &Path, boot: &str) -> Option<()> {
+        if let Some(pid) = daemon(dir, boot) {
             let reply = core_process::native::run("stop-daemon", &pid.to_string(), dir.to_str()?, boot);
             if reply.as_deref() == Some("unsupported") {
                 // Older kernels lack pidfd. Check the identity before signalling.
-                if daemon(&dir, boot) == Some(pid) { unsafe { kill(pid as i32, 15); } }
+                if daemon(dir, boot) == Some(pid) { unsafe { kill(pid as i32, 15); } }
                 let end = Instant::now() + Duration::from_secs(15);
-                while daemon(&dir, boot) == Some(pid) && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)); }
+                while daemon(dir, boot) == Some(pid) && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)); }
             }
         }
         // Repeat the cleanup, which is a no-op after an orderly exit.
-        let _lock = lock(&dir, Duration::from_secs(3))?;
-        teardown(&dir, boot).then(|| "off".into())
+        let _lock = lock(dir, Duration::from_secs(10))?;
+        teardown(dir, boot, dir.join("on").is_file()).then_some(())
+    }
+
+    fn stop(data: &str, boot: &str, pause: bool) -> Option<String> {
+        let dir = Path::new(data).join("share");
+        if !dir.is_dir() { return Some("off".into()); }
+        if !pause && !remove(&dir.join("on")) { return None; }
+        halt(&dir, boot)?;
+        Some(if pause { "paused" } else { "off" }.into())
+    }
+
+    /// Blocking is stored as an opt-out, so a lost file never weakens it.
+    fn choose_guard(value: &str, data: &str, boot: &str) -> Option<String> {
+        let dir = Path::new(data).join("share");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+        let file = dir.join("guard-off");
+        if value == "on" {
+            if !remove(&file) { return None; }
+        } else {
+            OpenOptions::new().write(true).create(true).truncate(false).mode(0o600)
+                .custom_flags(maintenance::O_NOFOLLOW).open(file).ok()?;
+        }
+        let Some(pid) = daemon(&dir, boot) else { return Some("saved".into()) };
+        if unsafe { kill(pid as i32, 1) } != 0 { return Some("saved".into()); }
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end {
+            let record = fs::read_to_string(dir.join("status")).unwrap_or_default();
+            if let Some(guard) = record.split_ascii_whitespace().nth(3) {
+                if (guard == "off") == (value == "off") { return Some(guard.into()); }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
     }
 
     fn status(data: &str, boot: &str) -> Option<String> {
@@ -445,7 +574,9 @@ mod native {
         match args {
             ["run", module, data, boot] => run(module, data, boot),
             ["start", module, data, boot] => start(module, data, boot),
-            ["stop", data, boot] => stop(data, boot),
+            ["stop", data, boot] => stop(data, boot, false),
+            ["pause", data, boot] => stop(data, boot, true),
+            ["guard", value @ ("on" | "off"), data, boot] => choose_guard(value, data, boot),
             ["status", data, boot] => status(data, boot),
             _ => None,
         }
@@ -492,6 +623,21 @@ mod tests {
         r.healthy();
         r.failed(5);
         assert_eq!(r.until, 5);
+    }
+
+    #[test]
+    fn a_crashing_supervisor_is_replaced_at_once_and_then_less_often() {
+        let mut delay = 0;
+        let waits: Vec<_> = (0..7).map(|_| { let now = delay; delay = next_delay(delay, 5); now }).collect();
+        assert_eq!(waits, [0, 1000, 2000, 4000, 8000, 16000, 30000]);
+        assert_eq!(next_delay(30000, 60001), 0);
+    }
+
+    #[test]
+    fn only_confirmed_software_forwarding_may_be_taken_over() {
+        assert_eq!(acceleration(Some("false")), None);
+        assert_eq!([Some("true"), Some("unknown"), None].map(acceleration),
+                   [Some("bpf"), Some("bpf_unknown"), Some("offload")]);
     }
 
     #[test]

@@ -5,6 +5,8 @@
 # Run alone under unshare -n -m in a fresh directory with meow,
 # libc++_shared.so, live-profile, dual_core_flow and share-lab.sh.
 . ./share-lab.sh
+fake_settings
+echo 0 > settings/global.tether_offload_disabled
 
 mkdir -p module/bin data/share/rust-trial
 for name in meow libc++_shared.so live-profile; do ln -s "$PWD/$name" "module/bin/$name"; done
@@ -20,6 +22,7 @@ bail() {
     fail "$*"
 }
 cleanup_share() {
+    rm -f "$S/on"
     for file in "$S/daemon.pid" "$S/core.pid"; do
         if [ -f "$file" ]; then kill -KILL "$(cut -d' ' -f1 "$file")" 2>/dev/null || :; fi
     done
@@ -40,8 +43,11 @@ snapshot() {
     done
     ip -o link show dev minclash1 2>/dev/null || :
 }
-no_takeover() {
+no_rules() {
     if ip rule | grep -Eq '^879[678]:' || ip -6 rule | grep -Eq '^879[678]:'; then bail "$1: takeover rules remain"; fi
+}
+no_takeover() {
+    no_rules "$1"
     if ip link show minclash1 >/dev/null 2>&1; then bail "$1: minclash1 remains"; fi
     [ -z "$(ip route show table 20883)$(ip -6 route show table 20883)" ] || bail "$1: table 20883 is not empty"
     if iptables -w 2 -t nat -S | grep -q MINCLASH; then bail "$1: DNS redirection remains"; fi
@@ -54,7 +60,7 @@ steady() { # seconds, then the action to run meanwhile
 }
 
 echo '== refusals'
-for name in hotspot-on protection.json; do
+for name in hotspot-on hotspot-offload protection.json; do
     touch "data/$name"
     case "$(./live-profile --supervisor share start "$PWD/module" "$PWD/data" "$BOOT")" in
         'refused '*) ;; *) bail "started next to $name" ;;
@@ -69,6 +75,7 @@ start() { ./live-profile --supervisor share start "$PWD/module" "$PWD/data" "$BO
 [ "$(start)" = started ] || bail 'did not start'
 [ "$(start)" = running ] || bail 'a second start did not find the first'
 until_is state waiting 40
+[ "$(offload)" = '1 false' ] || bail 'acceleration is still on'
 [ "$(get core)" = - ] || bail 'a core runs without a hotspot'
 no_takeover 'no hotspot'
 
@@ -98,10 +105,11 @@ events() {
     sleep 3
     [ "$(get state)" = $UP ] || bail 'losing the upstream stopped sharing'
     for family in -4 -6; do ip "$family" rule add pref 21000 iif ap0 lookup main; done
-    kill -KILL "$(supervisor)"; sleep 0.5
-    [ "$(get state)" = stopped ] || bail 'a dead supervisor still reports a state'
-    [ "$(start)" = started ] || bail 'the supervisor did not restart'
-    until_is state $UP 60
+    old=$(supervisor); kill -KILL "$old"; n=0
+    until [ "$(supervisor)" != "$old" ] && [ "$(get state)" = $UP ]; do
+        n=$((n+1)); [ "$n" -lt 60 ] || bail 'the supervisor was not replaced'; sleep 0.05
+    done
+    [ "$(start)" = running ] || bail 'a second supervisor was started'
 }
 steady 9 events
 [ "$(get core)" = "$core" ] || bail 'the share core was replaced'
@@ -148,6 +156,12 @@ if iptables -w 2 -S | grep -q MINCLASH; then bail 'filter rules remain without b
 rm "$S/guard-off"; mv "$S/kept.yaml" "$S/rust-trial/profile.yaml"
 until_is state $UP 200; until_is guard ready 40
 
+echo '== accelerated traffic is not taken over'
+rm -f "$S/hotspot-bpf-check"; echo '  mIsBpfEnabled: true' > settings/dump
+ip link add poke type dummy; until_is reason bpf 100; no_rules 'accelerated'
+rm -f "$S/hotspot-bpf-check"; echo '  mIsBpfEnabled: false' > settings/dump
+until_is state $UP 200; ip link del poke
+
 echo '== address collision'
 close; until_is state waiting 200
 ip addr add 198.19.77.1/24 dev lo
@@ -161,6 +175,7 @@ t=$(now); [ "$(share_cmd stop)" = off ] || bail 'stop failed'
 echo "off after $(since "$t")"
 [ "$(get state)" = off ] && [ "$(get enabled)" = 0 ] && [ "$(get core)" = - ] || bail 'not off'
 no_takeover off
+[ "$(offload)" = '0 null' ] || bail "acceleration was not restored: $(offload)"
 [ "$phone_before" = "$(ip rule | grep -E '^88'; ip route show table 20882)" ] || bail 'the phone rules changed'
 local_flow 1 steady > local.log 2>&1 || { cat local.log; bail 'phone traffic stopped with the share'; }
 mkdir data/phone

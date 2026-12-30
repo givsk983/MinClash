@@ -49,6 +49,7 @@ mod native {
         fn sigaddset(set: *mut u64, signal: i32) -> i32;
         fn sigprocmask(how: i32, set: *const u64, old: *mut u64) -> i32;
         fn signalfd(fd: i32, set: *const u64, flags: i32) -> i32;
+        fn read(fd: i32, data: *mut std::ffi::c_void, len: usize) -> isize;
         fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
     }
 
@@ -74,7 +75,7 @@ mod native {
         let mut set = [0u64; 16]; // sigset_t is 8 bytes on bionic and 128 on glibc
         let raw = set.as_mut_ptr();
         (unsafe {
-            sigemptyset(raw) == 0 && sigaddset(raw, 15) == 0 && sigaddset(raw, 2) == 0
+            sigemptyset(raw) == 0 && sigaddset(raw, 15) == 0 && sigaddset(raw, 2) == 0 && sigaddset(raw, 1) == 0
                 && sigprocmask(how, raw, std::ptr::null_mut()) == 0
         }).then_some(set)
     }
@@ -87,7 +88,8 @@ mod native {
             Some(Self { network: Some(subscribe()?), core: None, stop: None, deadline: Instant::now(), dirty: false, exited: false, stopped: false })
         }
 
-        /// Turn SIGTERM and SIGINT into a wake-up. Children inherit the blocked
+        /// Turn SIGTERM and SIGINT into a stop request, and SIGHUP into an
+        /// ordinary change (new settings). Children inherit the blocked
         /// signals and must call accept_stop_signals before running a core.
         pub(crate) fn stop_on_signals(&mut self) -> Option<()> {
             let set = stop_signals(0)?; // SIG_BLOCK
@@ -141,6 +143,13 @@ mod native {
             self.dirty = true;
         }
 
+        fn take_signals(&mut self, fd: i32) {
+            let mut info = [0u32; 32]; // signalfd_siginfo starts with the number
+            while unsafe { read(fd, info.as_mut_ptr().cast(), size_of_val(&info)) } == 128 {
+                if info[0] == 1 { self.dirty = true; } else { self.stopped = true; }
+            }
+        }
+
         fn poll_once(&mut self, timeout: i32) {
             let mut fds = [&self.network, &self.core, &self.stop].map(|fd| Poll {
                 fd: fd.as_ref().map_or(-1, AsRawFd::as_raw_fd), events: 1, revents: 0,
@@ -152,7 +161,7 @@ mod native {
                 std::thread::sleep(Duration::from_millis(timeout as u64));
                 return;
             }
-            if fds[2].revents & 1 != 0 { self.stopped = true; }
+            if fds[2].revents & 1 != 0 { self.take_signals(fds[2].fd); }
             if fds[1].revents & (1 | 16) != 0 { self.dirty = true; self.exited = true; }
             if fds[1].revents != 0 { self.core = None; }
             if fds[0].revents & (1 | 8) != 0 { self.drain(fds[0].fd); }

@@ -421,9 +421,126 @@ restore_hotspot_offload() {
     rm -f "$DATA/hotspot-offload"
 }
 
+# Independent sharing: a second core with its own supervisor and records in
+# $DATA/share. Both modes use the same chains and priorities, so only one may
+# be on. Everything below is a no-op until share-on has been used.
+share_native() {
+    MINCLASH_TIMEOUT_APPLET="${BB:-/system/bin/toybox}" "$SUPERVISOR" --supervisor share "$@" </dev/null 5>&- 6>&- 8>&- 9>&-
+}
+
+share_in_use() {
+    [ -e "$DATA/share/on" ] || [ -e "$DATA/share/daemon.pid" ] ||
+        [ -e "$DATA/share/hotspot-owned" ] || [ -e "$DATA/share/hotspot-guard-state" ]
+}
+
+share_prepare_profile() (
+    home="$DATA/share/rust-trial"
+    mkdir -p "$home" && chmod 700 "$DATA/share" "$home" &&
+        cp "$DATA/share/config.yaml" "$home/profile.new" || exit 1
+    # Copied, not linked: each core updates its own files.
+    for file in "$DATA"/rust-trial/*.mmdb "$DATA"/rust-trial/*.metadb "$DATA"/rust-trial/*.dat; do
+        [ ! -f "$file" ] || [ -e "$home/${file##*/}" ] || cp "$file" "$home/" || :
+    done
+    # Phone-only settings. The share core refuses to run with them.
+    unset MINCLASH_PROTECTION_FILE MINCLASH_GAME_COMPAT MINCLASH_WEBRTC_APPS
+    unset MINCLASH_DNS_DIR MINCLASH_DNS_HELPER MINCLASH_TCP_KEEPALIVE
+    export MINCLASH_INSTANCE=share MINCLASH_MODULE_TRIAL=1 LD_LIBRARY_PATH="$MODDIR/bin"
+    has_timeout && run_with_timeout 30 "$MODDIR/bin/meow" -t -d "$home" -f "$home/profile.new" \
+        >> "$DATA/share/core.log" 2>&1 9>&- && mv -f "$home/profile.new" "$home/profile.yaml"
+)
+
+share_start() {
+    local reply
+    reply=$(share_native start "$MODDIR" "$DATA" "$BOOT_ID") || reply=failed
+    case "$reply" in
+        started|running) return 0 ;;
+        'refused hotspot') share_error='请先关闭热点共享代理，再开启独立网络共享。' ;;
+        'refused protection') share_error='请先关闭应用防泄漏保护，再开启独立网络共享。' ;;
+        'refused offload') share_error='无法关闭系统的热点硬件加速，独立网络共享未开启。' ;;
+        *) share_error='无法启动独立网络共享，请查看日志。' ;;
+    esac
+    return 1
+}
+
+share_on() {
+    local share_error=
+    [ -x "$MODDIR/bin/meow" ] && [ -x "${SUPERVISOR:-}" ] || fail '当前模块不支持独立网络共享。'
+    [ ! -f "$DATA/hotspot-on" ] || fail '请先关闭热点共享代理，再开启独立网络共享。'
+    ! protection_has_state || fail '请先关闭应用防泄漏保护，再开启独立网络共享。'
+    hotspot_preflight || fail 'This device is missing the firewall or system commands required for hotspot sharing.'
+    if [ ! -f "$DATA/share/on" ]; then
+        [ -s "$DATA/share/config.yaml" ] || fail '请先为独立网络共享准备配置。'
+        share_prepare_profile || fail '独立网络共享的配置未通过校验，请查看日志。'
+        # A failed earlier restore would leave two records of the same settings.
+        with_hotspot_lock 20 restore_hotspot_offload || fail '热点硬件加速设置尚未恢复，请先关闭一次热点共享代理。'
+    fi
+    share_start || fail "$share_error"
+}
+
+# After a boot, a crash of both share processes or a component switch. The
+# phone must start whatever happens here.
+share_resume() {
+    local share_error=
+    [ -f "$DATA/share/on" ] || return 0
+    share_start || log "Independent sharing was not resumed: $share_error"
+}
+
+# An online switch stops the old component before it starts the new one. A
+# component without this feature could never control a share that kept running.
+# The user's own stop leaves a stop request and must not touch the share.
+share_pause_for_update() {
+    [ -f "$DATA/share/on" ] && [ ! -e "$DATA/runtime/stop-request" ] &&
+        grep -Eq '^phase=(switching|verifying)$' "$DATA/runtime/state" 2>/dev/null || return 0
+    share_native pause "$DATA" "$BOOT_ID" >/dev/null || log 'Independent sharing was not paused for the update.'
+}
+
+share_off() {
+    [ -d "$DATA/share" ] || return 0
+    if [ -x "${SUPERVISOR:-}" ]; then
+        [ "$(share_native stop "$DATA" "$BOOT_ID")" = off ]
+        return
+    fi
+    share_emergency_off
+}
+
+# Recovery after the native component has been removed. A running supervisor
+# still cleans up by itself, the rest covers a supervisor that is gone.
+share_emergency_off() (
+    rm -f "$DATA/share/on" || exit 1
+    DATA=$DATA/share IFACE=minclash1 TABLE=20883 SUPERVISOR=
+    SOCKET=$DATA/control.sock PROFILE= CORE=
+    if pid=$(read_pid daemon); then
+        kill -TERM "$pid" 2>/dev/null || :
+        count=0
+        while [ "$(read_pid daemon)" = "$pid" ] && [ "$count" -lt 150 ]; do sleep 0.1; count=$((count + 1)); done
+    fi
+    clean_hotspot && stop_core || exit 1
+    for family in -4 -6; do
+        "$IP" "$family" route del unreachable default metric 9999 table "$TABLE" 2>/dev/null || :
+    done
+    unguard_hotspot && restore_hotspot_offload && rm -f "$DATA/daemon.pid" "$DATA/status"
+)
+
+set_share_guard() {
+    local reply
+    reply=$(share_native guard "$1" "$DATA" "$BOOT_ID") || reply=error
+    case "$1:$reply" in *:error|on:unknown) fail '阻断开关已保存，但规则未能完整生效，请查看日志。' ;; esac
+}
+
+share_report() {
+    [ -x "$MODDIR/bin/meow" ] && [ -x "${SUPERVISOR:-}" ] || return 0
+    echo share=1
+    if share_in_use; then
+        share_native status "$DATA" "$BOOT_ID" || printf 'share_enabled=1\nshare_state=error\nshare_reason=session\n'
+    else
+        printf 'share_enabled=0\nshare_state=off\n'
+    fi
+}
+
 set_hotspot() {
     local capability=commands existing=0 bpf_state=unknown guard_state result=0
     if [ "$1" = on ]; then
+        ! share_in_use || fail '请先关闭独立网络共享，再开启热点共享代理。'
         hotspot_preflight || fail 'This device is missing the firewall or system commands required for hotspot sharing.'
         [ ! -f "$DATA/hotspot-on" ] || existing=1
         if ! hotspot_offload; then
