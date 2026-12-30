@@ -879,6 +879,12 @@ final class RoutingStore {
         return Profile.renderState(state, tun, installed.dnsBackend());
     }
 
+    /** An independent copy. Rules by app only match the phone's own traffic. */
+    static byte[] renderShare(State state, Module.Status installed) throws IOException {
+        State clients = state.withApplications(Map.of()).withBypassedApps(Set.of()).withPrivateDns(false);
+        return Profile.forShare(render(clients, TunSettings.DEFAULT, installed));
+    }
+
     // Repair only an exact App-generated profile. Never overwrite edits made outside the App.
     static boolean needsDnsMigration(State saved, TunSettings tun, Module.Status status, byte[] installed) throws IOException {
         if (saved == null || saved.proxyDnsTarget().isEmpty()) return false;

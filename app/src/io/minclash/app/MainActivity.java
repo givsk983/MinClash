@@ -531,6 +531,8 @@ public final class MainActivity extends ThemedActivity {
             R.drawable.ic_shield, AMBER, AMBER_SOFT, () -> startActivity(new Intent(this, ProtectionActivity.class)));
         LinearLayout servicePage = settingsNavigation.page(connectionSettings, "connection", "连接与启动", "开机自启与热点共享",
             R.drawable.ic_tune, MINT, ACCENT_SOFT);
+        settingsNavigation.action(connectionSettings, "share", "独立网络共享", "热点设备使用自己的配置和节点",
+            R.drawable.ic_swap, INFO, INFO_SOFT, () -> startActivity(new Intent(this, ShareActivity.class)));
         settingsNavigation.action(connectionSettings, "tun-settings", "TUN 高级设置", "查看协议栈，调整 MTU",
             R.drawable.ic_speed, INFO, INFO_SOFT, this::openTunSettings);
         LinearLayout webRtcPage = settingsNavigation.page(connectionSettings, "webrtc", "WebRTC 管理", "按应用限制点对点连接",
@@ -1551,8 +1553,8 @@ public final class MainActivity extends ThemedActivity {
                 && status.split.phase().equals("prepared")
                 && splitReceipt != null && splitReceipt.status().equals("done");
             if (prepared) {
-                showMessage(status.hotspotEnabled
-                    ? "组件已准备，关闭热点共享代理后可立即生效。"
+                showMessage(status.sharing()
+                    ? "组件已准备，关闭热点共享后可立即生效。"
                     : "组件已准备，下次启动代理时自动生效。");
             }
             render();
@@ -1861,8 +1863,8 @@ public final class MainActivity extends ThemedActivity {
                 throw new IOException("待生效模块状态已变化，请刷新模块状态。");
             }
             if ((splitPackage || bundledModule.rustOnly()) && before.profile) Profile.checkRustOnlyTun(Module.readProfile());
-            if (standalone && (before.active() || before.hotspotEnabled)) {
-                throw new IOException("请先停止 TUN 并关闭热点共享代理。");
+            if (standalone && (before.active() || before.sharing())) {
+                throw new IOException("请先停止 TUN 并关闭热点共享。");
             }
             BundledModule.install(this, standalone);
             Module.Status after = Module.status();
@@ -5170,8 +5172,8 @@ public final class MainActivity extends ThemedActivity {
         };
         if (confirmed || action == SplitActions.Action.QUERY) submit.run();
         else {
-            String detail = action == SplitActions.Action.UPDATE && status != null && status.hotspotEnabled
-                ? "当前已开启热点共享代理，暂不支持在线切换。校验完成后将保留当前连接，关闭热点共享后可立即生效，或下次启动代理时自动验证。"
+            String detail = action == SplitActions.Action.UPDATE && status != null && status.sharing()
+                ? "当前已开启热点共享，暂不支持在线切换。校验完成后将保留当前连接，关闭热点共享后可立即生效，或下次启动代理时自动验证。"
                 : action.detail;
             String title = action == SplitActions.Action.APPLY ? "立即" + snapshot.candidateLabel() : action.title;
             BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle(title)
@@ -5404,13 +5406,13 @@ public final class MainActivity extends ThemedActivity {
         String target = runtime || standalone ? bundledModule.runtimeVersion() : bundledModule.version();
         String detail = applyLive
             ? "无需重启手机。更新并立即生效会短暂中断网络；若暂不想断网，可先「仅准备」，下次启动代理时自动生效。"
-            : runtime ? (status.hotspotEnabled
-                ? "当前已开启热点共享代理，暂不支持在线切换。先准备新组件，关闭热点共享后可立即生效，或下次启动代理时自动生效。"
+            : runtime ? (status.sharing()
+                ? "当前已开启热点共享，暂不支持在线切换。先准备新组件，关闭热点共享后可立即生效，或下次启动代理时自动生效。"
                 : "无需重启手机。准备完成后，下次启动代理时自动使用并验证新组件。")
             : standalone ? "保留配置，无需重启手机。请先停止 TUN 并关闭热点共享代理。"
             : "通过 Root 管理器安装，保留配置。安装完成后请手动重启手机一次。";
         String positive = applyLive ? "更新并生效"
-            : runtime && status.hotspotEnabled ? "仅准备更新" : "立即更新";
+            : runtime && status.sharing() ? "仅准备更新" : "立即更新";
         var builder = new AlertDialog.Builder(this).setTitle("发现模块更新")
             .setMessage(current + "\n可更新至 " + target + "\n\n" + detail)
             .setNegativeButton("稍后", null)
@@ -5457,7 +5459,7 @@ public final class MainActivity extends ThemedActivity {
         String setup = moduleUpdateReady() ? "发现模块更新 · " + bundledModule.version() + " · 查看更新"
             : splitApplyReady() ? status.split.candidateLabel() + " · 点击立即生效"
             : !autoApplyTransaction().isEmpty() ? "正在准备新运行组件，完成后将自动生效…"
-            : splitPreparedWaiting() ? (status.hotspotEnabled
+            : splitPreparedWaiting() ? (status.sharing()
                 ? status.split.candidateLabel() + " · 关闭热点共享后可立即生效"
                 : status.split.candidateLabel() + " · 下次启动代理时生效")
             : !pending && installed && status.split != null && status.split.repair() ? status.split.summary()
@@ -5744,6 +5746,8 @@ public final class MainActivity extends ThemedActivity {
             ? "已开启 · 连接、网速与快捷切换" : "已开启 · 系统通知权限未允许" : "未开启 · 连接、网速与快捷切换");
         settingsNavigation.summary("subscription", (SubscriptionPreferences.DUAL.equals(SubscriptionPreferences.style(appPreferences())) ? "流量与有效期并列" : "额度优先")
             + " · " + (SubscriptionPreferences.enabled(appPreferences()) ? cachedReminderCanShow ? "到期提醒已开启" : "到期提醒待授权" : "到期提醒已关闭"));
+        settingsNavigation.summary("share", !installed || !status.share.available() ? "热点设备使用自己的配置和节点"
+            : status.share.enabled() ? "已开启 · " + status.share.title() : "未开启 · 热点设备可用自己的配置和节点");
         settingsNavigation.summary("connection", installed ? "开机自启" + (status.boot ? "开" : "关") + " · 热点共享" + (status.hotspotEnabled ? "开" : "关") : "开机自启与热点共享 · 模块未就绪");
         settingsNavigation.summary("tun-settings", !installed ? "查看协议栈，调整 MTU"
             : status.runtime.rustStandalone() ? "协议栈固定为 mips，可调整 MTU"

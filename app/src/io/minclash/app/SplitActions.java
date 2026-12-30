@@ -69,7 +69,7 @@ final class SplitActions {
 
     static boolean canApplyLive(Module.Status status) {
         return status != null && status.split != null && status.split.core()
-            && status.state.equals("running") && !status.hotspotEnabled;
+            && status.state.equals("running") && !status.sharing();
     }
 
     static boolean shouldChain(Action action, boolean requested, Module.Status current) {

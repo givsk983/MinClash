@@ -258,6 +258,26 @@ final class Profile {
         }
     }
 
+    /** Values that the core of independent sharing accepts and that no phone session uses. */
+    static byte[] forShare(byte[] rendered) throws IOException {
+        MappingNode root = routingRoot(rendered);
+        Yaml yaml = new Yaml();
+        applyTunSettings(root, yaml, TunSettings.DEFAULT);
+        MappingNode tun = (MappingNode) field(root, "tun");
+        setField(tun, yaml, "device", yaml.represent("minclash1"));
+        setField(tun, yaml, "inet6-address", yaml.represent(List.of("fdfe:dcba:9877::1/126")));
+        setField(tun, yaml, "iproute2-table-index", yaml.represent(20883));
+        setField(tun, yaml, "iproute2-rule-index", yaml.represent(8796));
+        // Its core restarts with every hotspot and is the only place that keeps the choices.
+        if (!(field(root, "profile") instanceof MappingNode)) setField(root, yaml, "profile", yaml.represent(Map.of()));
+        setField((MappingNode) field(root, "profile"), yaml, "store-selected", yaml.represent(true));
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        byte[] result = output.toString().getBytes(StandardCharsets.UTF_8);
+        if (result.length > MAX_BYTES) throw new TooLarge();
+        return result;
+    }
+
     static byte[] withTunSettings(byte[] content, TunSettings settings) throws IOException {
         MappingNode root = routingRoot(content);
         Yaml yaml = new Yaml();

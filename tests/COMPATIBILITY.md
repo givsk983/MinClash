@@ -176,6 +176,27 @@ App 4.6.9（108）、运行组件 1.3.12（64，r54）候选，未发布。正�
 
 本机回归用同一运行包重跑，real-core、namespace、integration、baseline 四套通过，主机 `test_build`、`test_split`、`test_share_guard` 共 52 项通过（6 项跳过）。
 
+### 共享配置与 App 页面
+
+2026-12-30，同一候选。`control.sh` 新增 `share-import`，`status` 新增 `share_profile` 和 `share_blocking`。App 新增「独立网络共享」页面。
+
+[share-import-check.sh](share-import-check.sh) 在 NX769J 的独立网络和挂载命名空间中运行，1 轮通过，约 40 秒。配置中含两个节点，按各节点代理的流量判断实际出口。
+
+| 场景 | 结果 |
+|---|---|
+| 从未使用时导入损坏配置、本机配置、长度不符的数据 | 均拒绝，不留文件 |
+| 导入有效配置，含 App 实际生成的配置 | 通过真实内核校验并保存，不会自行开启共享 |
+| 共享中导入损坏配置 | 拒绝，原配置和内核进程不变 |
+| 共享中选择另一个节点 | 流量只走新节点。内核崩溃或重新导入后仍是所选节点 |
+| 共享中更换配置 | 约 1 秒完成，管理进程不变，阻断规则一直在 |
+| 正在反复启动失败时换入有效配置 | 3 秒内恢复，不等上一份配置的重试间隔 |
+
+重跑 [share-module-check.sh](share-module-check.sh) 和 [share-supervisor-check.sh](share-supervisor-check.sh) 均通过。
+
+[ShareCheck.java](ShareCheck.java) 覆盖状态解析、各故障原因的提示、旧组件不显示支持、与应用防泄漏互斥、共享期间不提供在线切换，以及复制的配置使用共享专用网卡和路由值、不带手机的应用分流、不改动原配置。主机 Java 检查、`test_build`、`test_split`、`test_share_guard` 和调试签名 APK 构建通过。
+
+未测：页面在真机上的显示与操作，页面更换配置和节点后真实热点客户端的变化，大型订阅，配置依赖的规则数据需要联网下载时的导入。
+
 ### 真实热点
 
 2026-12-30，主机 NX769J 经在线更新装入运行包 `b9dde4d4b2d2c7a4`（1.3.12，r54），App 未更换，上游为 5 GHz Wi-Fi。客户端 PLC110 停掉自己的代理和移动数据后连接主机热点。热点由 `cmd wifi start-softap` 打开。共享配置由本机配置改出，两边节点和规则相同。直连包数取自系统转发计数，连续访问用 [client_probe.rs](client_probe.rs)，单次超时为 2 秒。

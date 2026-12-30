@@ -373,11 +373,15 @@ final class Controller {
         return ControlResponse.body(exchange(method, path, body, probe), missingOkay);
     }
 
-    private static String exchange(String method, String path, String body, boolean probe) throws Exception {
+    static byte[] packet(String method, String path, String body) {
         String request = method + " " + path + " HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n"
             + "Content-Type: application/json\r\nContent-Length: " + body.getBytes(StandardCharsets.UTF_8).length
             + "\r\n\r\n" + body;
-        byte[] payload = request.getBytes(StandardCharsets.UTF_8);
+        return request.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String exchange(String method, String path, String body, boolean probe) throws Exception {
+        byte[] payload = packet(method, path, body);
         // Read-only probes can outlive a core restart and must not hold the module's action lock.
         return probe ? Module.runRoot(Module.RUNTIME_DIR + "exec $RUNDIR/bin/socket-request /data/adb/minclash/control.sock",
             Module.Command.API, payload, 10) : Module.run(Module.Command.API, payload);

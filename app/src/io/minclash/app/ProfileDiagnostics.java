@@ -11,9 +11,8 @@ final class ProfileDiagnostics {
 
     // Keep the original command, including its stdin and transaction locks, in its own shell.
     // Read only bytes appended in this invocation. An uncertain offset must never expose old errors.
-    static String capture(String action) {
-        return """
-            mc_log=/data/adb/minclash/core.log
+    static String capture(String action, String log) {
+        return "mc_log=" + log + "\n" + """
             mc_stamp() { /system/bin/stat -c '%i:%s' "$mc_log" 2>/dev/null; }
             if [ ! -e "$mc_log" ]; then mc_before=new:0; else mc_before=$(mc_stamp); fi
             (

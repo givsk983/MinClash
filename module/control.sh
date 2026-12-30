@@ -965,6 +965,7 @@ case "${1:-}" in
     run-resident) run_supervisor "${2:-manual}" "${3:-go}" 1; exit ;;
     run) run_supervisor "${2:-manual}" "${3:-go}"; exit ;;
     import|validate|replace-profile) check_profile "$1"; exit ;;
+    share-import) share_import; exit ;;
     api) api; exit ;;
     notification-heartbeat) notification_heartbeat; exit ;;
     status|status-notification)
@@ -1005,8 +1006,9 @@ case "${1:-}" in
             printf 'hotspot_sent=%s\nhotspot_received=%s\n' "$sent" "$received"
         fi
         hotspot_guard_report
-        # The periodic notification poll has no use for it.
-        if [ "$1" = status ]; then share_report; fi
+        # The periodic notification poll only needs to know that it is on.
+        if [ "$1" = status ]; then share_report
+        elif [ -f "$DATA/share/on" ]; then printf 'share=1\nshare_enabled=1\n'; fi
         echo notification_recovery=1
         echo notification_heartbeat=1
         if [ -f "$DATA/notification-on" ]; then echo notification_enabled=1; fi
@@ -1142,5 +1144,5 @@ case "${1:-}" in
         set_webrtc_apps || fail '无法保存 WebRTC 应用规则，请检查应用包名和规则数量。' ;;
     notification-on) : > "$DATA/notification-on"; rm -f "$DATA/notification-attempt" ;;
     notification-off) rm -f "$DATA/notification-on" "$DATA/notification-heartbeat" "$DATA/notification-attempt" ;;
-    *) fail 'Usage: control.sh status|start|stop|logs|boot-on|boot-off|hotspot-on|hotspot-off|hotspot-guard-on|hotspot-guard-off|share-on|share-off|share-guard-on|share-guard-off|import|validate|api|mode-rule|mode-global|mode-direct' ;;
+    *) fail 'Usage: control.sh status|start|stop|logs|boot-on|boot-off|hotspot-on|hotspot-off|hotspot-guard-on|hotspot-guard-off|share-on|share-off|share-guard-on|share-guard-off|share-import|import|validate|api|mode-rule|mode-global|mode-direct' ;;
 esac

@@ -433,10 +433,10 @@ share_in_use() {
         [ -e "$DATA/share/hotspot-owned" ] || [ -e "$DATA/share/hotspot-guard-state" ]
 }
 
-share_prepare_profile() (
+# File and seconds. Checks with the core and the constants of the share.
+share_check_profile() (
     home="$DATA/share/rust-trial"
-    mkdir -p "$home" && chmod 700 "$DATA/share" "$home" &&
-        cp "$DATA/share/config.yaml" "$home/profile.new" || exit 1
+    mkdir -p "$home" && chmod 700 "$DATA/share" "$home" || exit 1
     # Copied, not linked: each core updates its own files.
     for file in "$DATA"/rust-trial/*.mmdb "$DATA"/rust-trial/*.metadb "$DATA"/rust-trial/*.dat; do
         [ ! -f "$file" ] || [ -e "$home/${file##*/}" ] || cp "$file" "$home/" || :
@@ -445,9 +445,47 @@ share_prepare_profile() (
     unset MINCLASH_PROTECTION_FILE MINCLASH_GAME_COMPAT MINCLASH_WEBRTC_APPS
     unset MINCLASH_DNS_DIR MINCLASH_DNS_HELPER MINCLASH_TCP_KEEPALIVE
     export MINCLASH_INSTANCE=share MINCLASH_MODULE_TRIAL=1 LD_LIBRARY_PATH="$MODDIR/bin"
-    has_timeout && run_with_timeout 30 "$MODDIR/bin/meow" -t -d "$home" -f "$home/profile.new" \
-        >> "$DATA/share/core.log" 2>&1 9>&- && mv -f "$home/profile.new" "$home/profile.yaml"
+    has_timeout && run_with_timeout "$2" "$MODDIR/bin/meow" -t -d "$home" -f "$1" 2>&1 7>&- 9>&-
 )
+
+share_install_profile() {
+    local home="$DATA/share/rust-trial"
+    cp "$DATA/share/config.yaml" "$home/profile.new" && chmod 600 "$home/profile.new" &&
+        mv -f "$home/profile.new" "$home/profile.yaml"
+}
+
+# Length and profile on stdin. Until the new profile has passed, the saved one
+# stays and a running share is not touched.
+share_import() {
+    local expected candidate result=0
+    enabled || fail '请先在 Root 管理器中启用 MinClash 并取消卸载。'
+    [ -x "$MODDIR/bin/meow" ] && [ -x "${SUPERVISOR:-}" ] || fail '当前模块不支持独立网络共享。'
+    read -r expected || fail 'No profile length was received.'
+    case "$expected" in ''|*[!0-9]*) fail 'Invalid profile length.' ;; esac
+    [ "$expected" -gt 0 ] && [ "$expected" -le "$LIMIT" ] || fail 'Profile must be 1 byte to 2 MiB.'
+    mkdir -p "$DATA/share" && chmod 700 "$DATA/share" && exec 7>"$DATA/share/import.lock" ||
+        fail 'Cannot create temporary profile.'
+    lock_fd 7 || fail '另一份共享配置正在校验，请稍后重试。'
+    rm -f "$DATA"/share/import.?????? "$DATA"/share/import.??????.log
+    candidate=$(mktemp "$DATA/share/import.XXXXXX") || fail 'Cannot create temporary profile.'
+    trap 'rm -f "$candidate" "$candidate.log"' EXIT TERM INT
+    head -c "$((LIMIT + 1))" > "$candidate" || fail 'Could not read profile.'
+    [ "$(wc -c < "$candidate")" -eq "$expected" ] || fail 'Profile transfer was incomplete or oversized.'
+    has_timeout || fail 'MINCLASH_PROFILE_NO_TIMEOUT'
+    # Appended at once, so that the App can quote this check and not the core.
+    share_check_profile "$candidate" 120 > "$candidate.log" || result=$?
+    tail -c 12000 "$candidate.log" >> "$DATA/share/core.log"
+    case "$result" in
+        0) ;;
+        124|137) fail 'MINCLASH_PROFILE_TIMEOUT' ;;
+        *) fail 'MINCLASH_PROFILE_REJECTED' ;;
+    esac
+    exec 9>"$DATA/action.lock" && wait_lock_fd 9 20 || fail '另一项模块操作仍在进行，配置未更改，请稍后重试。'
+    mv -f "$candidate" "$DATA/share/config.yaml" || fail 'Could not save profile.'
+    [ ! -f "$DATA/share/on" ] ||
+        { share_install_profile && share_native reload "$DATA" "$BOOT_ID" >/dev/null; } ||
+        fail '新配置已保存，但共享内核未能换用。请关闭独立网络共享后重新开启。'
+}
 
 share_start() {
     local reply='refused protection'
@@ -470,7 +508,8 @@ share_on() {
     hotspot_preflight || fail 'This device is missing the firewall or system commands required for hotspot sharing.'
     if [ ! -f "$DATA/share/on" ]; then
         [ -s "$DATA/share/config.yaml" ] || fail '请先为独立网络共享准备配置。'
-        share_prepare_profile || fail '独立网络共享的配置未通过校验，请查看日志。'
+        share_check_profile "$DATA/share/config.yaml" 30 >> "$DATA/share/core.log" && share_install_profile ||
+            fail '独立网络共享的配置未通过校验，请查看日志。'
         # A failed earlier restore would leave two records of the same settings.
         with_hotspot_lock 20 restore_hotspot_offload || fail '热点硬件加速设置尚未恢复，请先关闭一次热点共享代理。'
     fi
@@ -530,6 +569,8 @@ set_share_guard() {
 share_report() {
     [ -x "$MODDIR/bin/meow" ] && [ -x "${SUPERVISOR:-}" ] || return 0
     echo share=1
+    if [ -s "$DATA/share/config.yaml" ]; then echo share_profile=1; else echo share_profile=0; fi
+    if [ -e "$DATA/share/guard-off" ]; then echo share_blocking=0; else echo share_blocking=1; fi
     if share_in_use; then
         share_native status "$DATA" "$BOOT_ID" || printf 'share_enabled=1\nshare_state=error\nshare_reason=session\n'
     else

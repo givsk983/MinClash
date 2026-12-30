@@ -104,7 +104,7 @@ public final class ProfileDiagnosticsCheck {
     }
 
     private static String run(String shell, Path dir, String action, int expected) throws Exception {
-        String script = ProfileDiagnostics.capture(action).replace("/system/bin/", "").replace("/data/adb/minclash/core.log", "core.log");
+        String script = ProfileDiagnostics.capture(action, "core.log").replace("/system/bin/", "");
         Files.writeString(dir.resolve("check.sh"), "PATH=/usr/bin:/bin:$PATH\n" + script);
         Process process = new ProcessBuilder(shell, "check.sh")
             .directory(dir.toFile()).redirectErrorStream(true).start();

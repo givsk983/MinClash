@@ -60,6 +60,8 @@ final class Module {
         BOOT_ON("boot-on"), BOOT_OFF("boot-off"), LOGS("logs"), API("api"),
         HOTSPOT_ON("hotspot-on"), HOTSPOT_OFF("hotspot-off"),
         HOTSPOT_GUARD_ON("hotspot-guard-on"), HOTSPOT_GUARD_OFF("hotspot-guard-off"),
+        SHARE_ON("share-on"), SHARE_OFF("share-off"), SHARE_GUARD_ON("share-guard-on"), SHARE_GUARD_OFF("share-guard-off"),
+        SHARE_IMPORT("share-import"),
         GAME_OFF("game-off"), GAME_GET("game-get"), GAME_SET("game-set"),
         PROTECTION_POLICY("protection-policy"), PROTECTION_GET("protection-get"), PROTECTION_SET("protection-set"), PROTECTION_OFF("protection-off"),
         KEEPALIVE_OFF("keepalive-off"), KEEPALIVE_CONSERVATIVE("keepalive-conservative"),
@@ -119,6 +121,7 @@ final class Module {
         final boolean hotspotEnabled;
         final String hotspotState;
         final HotspotGuard hotspotGuard;
+        final ShareStatus share;
         final RuntimeStatus runtime;
         final TcpKeepAlive.Status keepAlive;
         final WebRtcStatus webRtc;
@@ -128,7 +131,7 @@ final class Module {
 
         Status(String state, boolean appManaged, boolean profile, boolean boot, boolean enabled, boolean control, boolean validate, boolean replaceProfile,
                String version, String pendingVersion, int revision, int pendingRevision,
-               boolean hotspot, boolean hotspotEnabled, String hotspotState, HotspotGuard hotspotGuard,
+               boolean hotspot, boolean hotspotEnabled, String hotspotState, HotspotGuard hotspotGuard, ShareStatus share,
                RuntimeStatus runtime, TcpKeepAlive.Status keepAlive, WebRtcStatus webRtc, boolean protection, boolean protectionArmed, SplitStatus split, boolean migrationLab, boolean mixed,
                boolean gameSupported, boolean gameConfigured, boolean gameActive) {
             this.state = state;
@@ -151,6 +154,7 @@ final class Module {
             this.hotspotEnabled = hotspotEnabled;
             this.hotspotState = hotspotState;
             this.hotspotGuard = hotspotGuard;
+            this.share = share;
             this.runtime = runtime;
             this.keepAlive = keepAlive;
             this.webRtc = webRtc;
@@ -208,6 +212,9 @@ final class Module {
             return protectionArmed || runtime.protectionDegraded();
         }
 
+        /** Either way of sharing keeps the running component in use. */
+        boolean sharing() { return hotspotEnabled || share.enabled(); }
+
         void checkHotspot(boolean configured) throws IOException {
             if (configured || protectionBlockingHotspot()) {
                 throw new IOException("应用防泄漏或严格 DNS 与热点共享代理互斥。请先在保护设置中手动关闭保护，当前设置未更改。");
@@ -217,11 +224,13 @@ final class Module {
         void checkProtection() throws IOException {
             if (!supportsProtection()) throw new IOException("当前安装方式或模块不支持应用防泄漏和严格 DNS。");
             if (hotspotEnabled) throw new IOException("请先在「连接与启动」关闭热点共享代理，再启用应用防泄漏或严格 DNS。");
+            if (share.enabled()) throw new IOException("请先关闭「独立网络共享」，再启用应用防泄漏或严格 DNS。");
         }
 
         String hotspotSummary() {
             if (!hotspot && split != null) return split.writable() ? "当前运行组件未提供热点共享。" : split.summary();
             if (!hotspot) return "安装新版内置模块并重启后可用。";
+            if (!hotspotEnabled && share.enabled()) return "「独立网络共享」已开启，两者不能同时使用。";
             if (!hotspotEnabled && protectionBlockingHotspot()) return "保护生效或待恢复，开启热点共享代理前需先手动关闭保护。";
             if (!hotspotEnabled) return "热点设备沿用当前模式、规则和节点。首次启用部分系统需重启手机。";
             if (hotspotState.equals("reboot")) return "系统网络共享加速仍在运行，请重启手机后使用共享。";
@@ -494,6 +503,7 @@ final class Module {
         }
         return new Status(state, appManaged, profile, boot, enabled, control, validate, replaceProfile, version, pendingVersion, revision, pendingRevision,
             hotspot, hotspotEnabled, hotspotState, new HotspotGuard(hotspot && guardAvailable, hotspot && guardConfigured, guardState),
+            ShareStatus.parse(output),
             new RuntimeStatus(health, core, tun4, tun6, tun6Required, controller,
                 notificationRecovery, notificationEnabled, hotspotReason, hotspotSent, hotspotReceived, trafficSummary, protectionDegraded,
                 core ? coreSession : "", notificationRecovery && notificationHeartbeat, trafficSummary && appTraffic,
@@ -601,6 +611,7 @@ final class Module {
             case NOTIFICATION_HEARTBEAT -> 8;
             case REPLACE_PROFILE -> 150;
             case IMPORT, VALIDATE -> 135;
+            case SHARE_IMPORT -> 160;
             default -> 65;
         };
         return runRoot(action, command, payload, timeout);
@@ -657,7 +668,8 @@ final class Module {
 
     private static byte[] runRootBytes(String action, Command command, byte[] payload, int timeoutSeconds) throws Exception {
         if (command == Command.START || (payload != null && profileCheck(command))) {
-            action = ProfileDiagnostics.capture(action);
+            action = ProfileDiagnostics.capture(action, command == Command.SHARE_IMPORT
+                ? "/data/adb/minclash/share/core.log" : "/data/adb/minclash/core.log");
         }
         action = "if [ \"$(id -u)\" != 0 ]; then echo MINCLASH_NO_ROOT; exit 71; fi; echo MINCLASH_ROOT_OK; " + action;
         Process process;
@@ -707,7 +719,8 @@ final class Module {
     }
 
     private static boolean profileCheck(Command command) {
-        return command == Command.IMPORT || command == Command.VALIDATE || command == Command.REPLACE_PROFILE;
+        return command == Command.IMPORT || command == Command.VALIDATE || command == Command.REPLACE_PROFILE
+            || command == Command.SHARE_IMPORT;
     }
 
     static IOException commandFailure(Command command, String output) {
@@ -768,7 +781,7 @@ final class Module {
         if (payload != null) {
             writer = ROOT_IO.submit(() -> {
                 try (OutputStream stdin = process.getOutputStream()) {
-                    if (command == Command.IMPORT || command == Command.VALIDATE) {
+                    if (command == Command.IMPORT || command == Command.VALIDATE || command == Command.SHARE_IMPORT) {
                         stdin.write((payload.length + "\n").getBytes(StandardCharsets.US_ASCII));
                     }
                     stdin.write(payload);

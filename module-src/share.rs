@@ -107,7 +107,7 @@ mod native {
     use std::fs::{self, File, OpenOptions};
     use std::io;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -148,6 +148,12 @@ mod native {
         let record = record.trim_end().strip_suffix(" rust")?;
         let pid = record.split(' ').next()?.parse().ok()?;
         matches_core(record, boot, pid, &fs::read(format!("/proc/{pid}/stat")).ok()?).then_some(pid)
+    }
+
+    /// Every import replaces the file, so a new one has another identity.
+    fn profile(dir: &Path) -> Option<(u64, i64, i64)> {
+        let file = fs::metadata(dir.join("rust-trial/profile.yaml")).ok()?;
+        Some((file.ino(), file.mtime(), file.mtime_nsec()))
     }
 
     fn clear_table() -> bool {
@@ -206,6 +212,7 @@ mod native {
         presence: Presence,
         retry: Retry,
         child: Option<Child>,
+        loaded: Option<(u64, i64, i64)>,
         started: Option<u64>,
         ready: Option<u64>,
         checked: u64,
@@ -306,7 +313,12 @@ mod native {
             if self.started.is_none() {
                 // Left by a supervisor that died. Keep it if it still answers.
                 self.started = Some(now);
+                self.loaded = profile(&self.dir);
                 self.watch.follow(pid);
+            } else if self.loaded != profile(&self.dir) {
+                self.drop_core(now, "its profile was replaced");
+                self.retry.healthy();
+                return 0;
             }
             let answers = || controller::check(&self.dir, self.boot, pid, true) == "ok";
             if self.ready.is_none() {
@@ -365,6 +377,9 @@ mod native {
                 self.publish("error", "cleanup", guard);
                 return 1000;
             }
+            let wanted = profile(&self.dir);
+            // A new profile must not wait for the failures of the last one.
+            if self.loaded != wanted { self.retry.healthy(); }
             if now < self.retry.until {
                 self.publish("retrying", "core", guard);
                 return self.retry.until - now;
@@ -374,6 +389,7 @@ mod native {
                 return 3000;
             }
             self.publish("starting", "none", guard);
+            self.loaded = wanted;
             let child = self.dir.to_str().and_then(|data| {
                 core_manager::retire(data, self.boot)?;
                 core_manager::start_share(self.module, data, self.boot)
@@ -401,7 +417,7 @@ mod native {
         maintenance::publish(dir, "daemon.pid", format!("{} {stamp} {boot} rust\n", std::process::id()).as_bytes()).ok()?;
         let mut it = Supervisor {
             module, dir: dir.into(), boot, watch, clock: Instant::now(), tracker: Tracker::default(),
-            presence: Presence::Idle, retry: Retry::default(), child: None, started: None, ready: None,
+            presence: Presence::Idle, retry: Retry::default(), child: None, loaded: None, started: None, ready: None,
             checked: 0, bad: 0, prepared: false,
         };
         // A restarted supervisor continues with the interfaces it still owns
@@ -553,6 +569,20 @@ mod native {
         None
     }
 
+    /// After an import. Without clients the next core reads the new profile.
+    fn reload(data: &str, boot: &str) -> Option<String> {
+        let dir = Path::new(data).join("share");
+        let Some(pid) = daemon(&dir, boot) else { return Some("saved".into()) };
+        let before = core_manager::live(&dir, boot)?;
+        if unsafe { kill(pid as i32, 1) } != 0 || before.is_none() { return Some("saved".into()); }
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end {
+            if core_manager::live(&dir, boot).is_some_and(|core| core != before) { return Some("reloaded".into()); }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
     fn status(data: &str, boot: &str) -> Option<String> {
         let dir = Path::new(data).join("share");
         let on = dir.join("on").is_file();
@@ -578,6 +608,7 @@ mod native {
             ["stop", data, boot] => stop(data, boot, false),
             ["pause", data, boot] => stop(data, boot, true),
             ["guard", value @ ("on" | "off"), data, boot] => choose_guard(value, data, boot),
+            ["reload", data, boot] => reload(data, boot),
             ["status", data, boot] => status(data, boot),
             _ => None,
         }

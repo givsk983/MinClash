@@ -261,6 +261,7 @@ public final class ProtectionActivity extends ThemedActivity {
         heroRow.addView(heroText, heroTextParams);
         hero.addView(heroRow);
         if (model.status.hotspotEnabled) note(hero, "热点共享代理已开启。请先在「连接与启动」关闭共享，再启用应用防泄漏或严格 DNS。", 8);
+        if (model.status.share.enabled()) note(hero, "独立网络共享已开启。请先关闭它，再启用应用防泄漏或严格 DNS。", 8);
         if (privateDnsConflict) action(hero, "打开系统私人 DNS 设置", false, false, this::openPrivateDnsSettings, 12);
         ui.add(content, hero, 14);
 

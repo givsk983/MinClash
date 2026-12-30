@@ -19,6 +19,7 @@
         <provider android:name=".SelectionProvider" android:authorities="io.minclash.app.selections"
             android:exported="false" />
         <activity android:name=".ProtectionActivity" android:exported="false" />
+        <activity android:name=".ShareActivity" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="false" android:enableOnBackInvokedCallback="true" />
         <activity android:name=".ConnectionsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".TrafficActivity" android:exported="false" />
