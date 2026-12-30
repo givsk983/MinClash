@@ -3,11 +3,12 @@
 # About 40 seconds. Run alone like share-module-check.sh. An optional
 # app.yaml (written by ShareCheck.java) is checked with the real core.
 . ./share-module-lab.sh
-import() { { wc -c < "$1" | tr -d ' '; cat "$1"; } | ctl "$A" share-import; }
+no_files() { [ -z "$(ls "$S" | grep '^import\.[^l]')" ] || bail 'a temporary file was left'; }
+import() { { wc -c < "$1" | tr -d ' '; cat "$1"; } | ctl "$A" share-import && no_files; }
 rejected() { # text, then the packet on stdin
     if out=$(ctl "$A" share-import 2>&1); then bail "accepted: $1"; fi
     case "$out" in *"$1"*) ;; *) bail "wrong refusal: $out" ;; esac
-    [ -z "$(ls "$S" | grep '^import\.[^l]')" ] || bail 'a temporary file was left'
+    no_files
 }
 packet() { wc -c < "$1" | tr -d ' '; cat "$1"; }
 flow() { client_flow 1 steady > client.log 2>&1 || { cat client.log; bail "$1: no client traffic"; }; }

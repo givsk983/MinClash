@@ -482,6 +482,9 @@ share_import() {
     esac
     exec 9>"$DATA/action.lock" && wait_lock_fd 9 20 || fail '另一项模块操作仍在进行，配置未更改，请稍后重试。'
     mv -f "$candidate" "$DATA/share/config.yaml" || fail 'Could not save profile.'
+    # The trap runs after this function, where the local name is gone.
+    rm -f "$candidate.log"
+    trap - EXIT TERM INT
     [ ! -f "$DATA/share/on" ] ||
         { share_install_profile && share_native reload "$DATA" "$BOOT_ID" >/dev/null; } ||
         fail '新配置已保存，但共享内核未能换用。请关闭独立网络共享后重新开启。'

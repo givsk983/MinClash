@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -33,7 +34,7 @@ public final class ShareActivity extends ThemedActivity {
 
     private static final class Model {
         volatile Page page;
-        String busy = "", error = "", notice = "";
+        String busy = "", error = "";
         boolean reading, visible;
         volatile long groupsRead;
         ShareActivity activity;
@@ -142,7 +143,7 @@ public final class ShareActivity extends ThemedActivity {
         final Model m = model;
         if (!m.busy.isEmpty()) return;
         m.busy = busy;
-        m.error = m.notice = "";
+        m.error = "";
         render();
         final Context context = getApplicationContext();
         WORKER.execute(() -> {
@@ -159,8 +160,9 @@ public final class ShareActivity extends ThemedActivity {
             m.main.post(() -> {
                 m.busy = "";
                 m.error = problem;
-                m.notice = problem.isEmpty() ? done : "";
                 if (page != null) m.page = page;
+                // A lasting line would move the page under the finger.
+                if (problem.isEmpty()) Toast.makeText(context, done, Toast.LENGTH_SHORT).show();
                 m.render();
                 schedule(m);
             });
@@ -175,11 +177,11 @@ public final class ShareActivity extends ThemedActivity {
         ui.add(parent, ui.label(text, 12, AppUi.MUTED, false), top);
     }
 
-    private void banner(String text, int color, int background) {
+    private void warning(String text) {
         LinearLayout box = ui.column();
         box.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
-        box.setBackground(ui.surface(background, 14));
-        ui.add(box, ui.label(text, 13, color, false), 0);
+        box.setBackground(ui.surface(AppUi.AMBER_SOFT, 14));
+        ui.add(box, ui.label(text, 13, AppUi.AMBER, false), 0);
         ui.add(content, box, 12);
     }
 
@@ -197,9 +199,7 @@ public final class ShareActivity extends ThemedActivity {
         int y = scroll.getScrollY();
         content.removeAllViews();
         ui.add(content, ui.topBar("独立网络共享", "热点设备用自己的配置和节点", this::onBackPressed), 0);
-        if (!model.error.isEmpty()) banner(model.error, AppUi.AMBER, AppUi.AMBER_SOFT);
-        if (!model.busy.isEmpty()) banner(model.busy, AppUi.INFO, AppUi.INFO_SOFT);
-        else if (!model.notice.isEmpty()) banner(model.notice, AppUi.MINT, AppUi.ACCENT_SOFT);
+        if (!model.error.isEmpty()) warning(model.error);
         Page page = model.page;
         if (page == null) {
             if (model.error.isEmpty()) ui.add(content, ui.label("正在读取…", 13, AppUi.MUTED, false), 16);
@@ -222,8 +222,9 @@ public final class ShareActivity extends ThemedActivity {
         ShareStatus share = page.share();
         renderSwitch(share);
         renderProfile(page);
-        if (share.enabled()) renderNodes(page);
         renderGuard(share);
+        // Last of the cards. A profile can have dozens of groups.
+        if (share.enabled()) renderNodes(page);
         ui.add(content, ui.label("开启期间，系统的热点硬件加速会关闭，热点设备的最高网速可能降低，手机耗电略增。关闭后恢复原设置。\n\n"
             + "不能与「个人热点共享代理」、应用防泄漏或严格 DNS 同时使用。手机的应用分流不影响热点设备。", 12, AppUi.MUTED, false), 16);
         scroll.post(() -> scroll.scrollTo(0, y));
@@ -240,7 +241,8 @@ public final class ShareActivity extends ThemedActivity {
             case PROBLEM -> AppUi.AMBER;
             case NEUTRAL -> AppUi.MUTED;
         };
-        ui.add(card, ui.label(share.title(), 15, color, true), 10);
+        boolean busy = !model.busy.isEmpty();
+        ui.add(card, ui.label(busy ? model.busy : share.title(), 15, busy ? AppUi.INFO : color, true), 10);
         note(card, share.detail(), 5);
         ui.add(content, card, 16);
     }

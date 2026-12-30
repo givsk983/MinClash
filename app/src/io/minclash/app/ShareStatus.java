@@ -67,7 +67,7 @@ record ShareStatus(boolean available, boolean profile, boolean enabled, boolean 
         return switch (state) {
             case "active" -> "手机停止代理或切换配置时，热点设备不受影响。";
             case "active_ipv4" -> "当前仅支持 IPv4，热点设备的 IPv6 流量已阻止，避免绕过代理。";
-            case "waiting" -> "打开系统热点或 USB 网络共享后自动开始，无需手动启动。";
+            case "waiting" -> "打开系统热点后自动开始，无需手动启动。";
             case "starting", "off" -> "通常需要几秒。" + offline();
             case "stopped" -> "请关闭后重新开启。如果反复出现，请查看模块日志。";
             default -> cause() + offline();
