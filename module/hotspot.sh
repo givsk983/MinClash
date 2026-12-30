@@ -450,8 +450,8 @@ share_prepare_profile() (
 )
 
 share_start() {
-    local reply
-    reply=$(share_native start "$MODDIR" "$DATA" "$BOOT_ID") || reply=failed
+    local reply='refused protection'
+    protection_command check-hotspot >/dev/null 2>&1 && reply=$(share_native start "$MODDIR" "$DATA" "$BOOT_ID" || echo failed)
     case "$reply" in
         started|running) return 0 ;;
         'refused hotspot') share_error='请先关闭热点共享代理，再开启独立网络共享。' ;;
@@ -466,7 +466,7 @@ share_on() {
     local share_error=
     [ -x "$MODDIR/bin/meow" ] && [ -x "${SUPERVISOR:-}" ] || fail '当前模块不支持独立网络共享。'
     [ ! -f "$DATA/hotspot-on" ] || fail '请先关闭热点共享代理，再开启独立网络共享。'
-    ! protection_has_state || fail '请先关闭应用防泄漏保护，再开启独立网络共享。'
+    protection_command check-hotspot >/dev/null 2>&1 || fail '请先关闭应用防泄漏保护，再开启独立网络共享。'
     hotspot_preflight || fail 'This device is missing the firewall or system commands required for hotspot sharing.'
     if [ ! -f "$DATA/share/on" ]; then
         [ -s "$DATA/share/config.yaml" ] || fail '请先为独立网络共享准备配置。'

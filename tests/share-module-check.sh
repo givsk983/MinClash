@@ -63,7 +63,11 @@ mkdir -p "$S"; echo 'not: [a profile' > "$S/config.yaml"
 refused 未通过校验 ctl "$A" share-on
 [ ! -e "$S/on" ] && [ "$(offload)" = '0 null' ] || bail 'a refused start changed something'
 cp share/profile.yaml "$S/config.yaml"
-touch $D/protection.json; refused 防泄漏 ctl "$A" share-on; rm $D/protection.json
+for policy in '{"version":1,"apps":["a.b"],"strictDns":false,"dnsProxy":"","bootstrap":false}' '{'; do
+    echo "$policy" > $D/protection.json; refused 防泄漏 ctl "$A" share-on
+done
+# A saved policy that protects nothing. It stays for the rest of the test.
+echo '{"version":1,"apps":null,"strictDns":false,"dnsProxy":"","bootstrap":false}' > $D/protection.json
 
 echo '== exclusion in both directions'
 ctl "$A" hotspot-on || bail 'the existing mode does not start'
@@ -73,7 +77,7 @@ ctl "$A" share-on || bail 'does not start'
 [ "$(offload)" = '1 false' ] || bail 'acceleration is still on'
 refused 独立网络共享 ctl "$A" hotspot-on
 refused 独立网络共享 ctl "$A" protection-set
-[ ! -e $D/hotspot-on ] && [ ! -e $D/protection.json ] || bail 'a refusal left a switch on'
+[ ! -e $D/hotspot-on ] && grep -q '"apps":null' $D/protection.json || bail 'a refusal left a switch on'
 until_is state waiting; hotspot; until_is state $UP; flow start
 core=$(get core)
 

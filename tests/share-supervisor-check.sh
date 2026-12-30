@@ -60,7 +60,7 @@ steady() { # seconds, then the action to run meanwhile
 }
 
 echo '== refusals'
-for name in hotspot-on hotspot-offload protection.json; do
+for name in hotspot-on hotspot-offload protection-owned; do
     touch "data/$name"
     case "$(./live-profile --supervisor share start "$PWD/module" "$PWD/data" "$BOOT")" in
         'refused '*) ;; *) bail "started next to $name" ;;

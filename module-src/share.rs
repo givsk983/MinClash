@@ -460,9 +460,10 @@ mod native {
     fn start(module: &str, data: &str, boot: &str) -> Option<String> {
         let root = Path::new(data);
         // One owner for the shared chains and priorities, and strict DNS on the
-        // phone rejects the share core's own lookups.
+        // phone rejects the share core's own lookups. The caller has asked the
+        // protection helper, since a saved policy can also be a disabled one.
         for (name, reason) in [("hotspot-on", "hotspot"), ("hotspot-owned", "hotspot"), ("hotspot-guard-state", "hotspot"),
-                               ("hotspot-offload", "hotspot"), ("protection.json", "protection"), ("protection-owned", "protection")] {
+                               ("hotspot-offload", "hotspot"), ("protection-owned", "protection")] {
             if fs::symlink_metadata(root.join(name)).is_ok() { return Some(format!("refused {reason}")); }
         }
         core_manager::enabled(Path::new(module))?;
