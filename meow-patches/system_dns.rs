@@ -134,6 +134,8 @@ async fn session(tunnel:&Tunnel, dir:&Path, helper:&Path)->io::Result<()> {
 }
 
 pub fn start(tunnel:Tunnel) {
+    // The private resolver serves apps on the phone. Only the local core owns it.
+    if meow_common::minclash_instance::current().share {return;}
     let Some(dir)=std::env::var_os("MINCLASH_DNS_DIR").map(PathBuf::from) else {return};
     let Some(helper)=std::env::var_os("MINCLASH_DNS_HELPER").map(PathBuf::from) else {return};
     tokio::spawn(async move {

@@ -34,10 +34,12 @@ pub(super) async fn overview(
         result["outlets"] = serde_json::json!(state.tunnel.statistics().minclash_outlets(uid));
     }
     if query.counters == Some(1) {
-        for (field, path) in [
-            ("rx", "/sys/class/net/minclash0/statistics/rx_bytes"),
-            ("tx", "/sys/class/net/minclash0/statistics/tx_bytes"),
-        ] {
+        #[cfg(target_os = "android")]
+        let device = meow_common::minclash_instance::current().device;
+        #[cfg(not(target_os = "android"))]
+        let device = "minclash0";
+        for field in ["rx", "tx"] {
+            let path = format!("/sys/class/net/{device}/statistics/{field}_bytes");
             if let Ok(value) = tokio::fs::read_to_string(path).await {
                 if let Ok(bytes) = value.trim().parse::<u64>() {
                     result[field] = bytes.into();

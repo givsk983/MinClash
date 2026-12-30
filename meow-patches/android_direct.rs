@@ -155,7 +155,7 @@ fn public(ip: IpAddr) -> bool {
 static STATE: LazyLock<Mutex<Health>> = LazyLock::new(Default::default);
 
 fn network() -> String {
-    std::fs::read_to_string("/data/adb/minclash/rust-trial/direct-network").unwrap_or_default()
+    std::fs::read_to_string(crate::minclash_instance::current().direct_network).unwrap_or_default()
 }
 
 // Capture before asynchronous ownership lookup. Recheck the same generation

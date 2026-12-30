@@ -47,7 +47,7 @@ with TemporaryDirectory(dir=BUILD) as tmp:
     updated = updated.replace("fn connect_candidates_before", "fn updated")
     overlay = (common / "android_direct.rs").read_text(encoding="utf8")
     # Substitute a fixed supervisor generation and a deterministic socket above.
-    overlay = overlay.replace('std::fs::read_to_string("/data/adb/minclash/rust-trial/direct-network").unwrap_or_default()', 'wifi()')
+    overlay = overlay.replace('std::fs::read_to_string(crate::minclash_instance::current().direct_network).unwrap_or_default()', 'wifi()')
     overlay = overlay.replace("tracing::info!", "println!")
     tunnel = (root / "crates/meow-tunnel/src/tunnel.rs").read_text(encoding="utf8")
     method = tunnel.split("pub fn android_early_direct", 1)[1].split("#[cfg", 1)[0]

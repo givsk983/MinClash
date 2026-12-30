@@ -76,7 +76,7 @@ pub(super) fn open(cfg: &TunListenerConfig) -> io::Result<(tun_rs::AsyncDevice, 
     if cfg.auto_route || meow_common::socket_protector().is_none() {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "Android Root TUN requires a socket protector and supervisor-managed routes"));
     }
-    let name = cfg.device.as_deref().unwrap_or("minclash0");
+    let name = cfg.device.as_deref().unwrap_or(meow_common::minclash_instance::current().device);
     if name.is_empty() || name.len() >= libc::IFNAMSIZ || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid Android TUN device name"));
     }

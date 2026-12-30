@@ -369,6 +369,7 @@ def apply(source):
     let _ = args;''')
     replace(cli, "    if args.test {\n        // Validate config only", '''    #[cfg(target_os = "android")]
     {
+        meow_common::minclash_instance::init()?;
         meow_common::minclash_protection::init()?;
     }
 
@@ -1244,8 +1245,11 @@ def apply_app_traffic(replace):
 
 def apply_protection(plan, overlay, replace, tunnel):
     common = "crates/meow-common/src/"
+    plan.add(common + "minclash_instance.rs", overlay / "minclash_instance.rs")
     plan.add(common + "minclash_protection.rs", overlay / "minclash_protection.rs")
     replace(common + "lib.rs", "pub mod process_lookup;", '''#[cfg(target_os = "android")]
+pub mod minclash_instance;
+#[cfg(target_os = "android")]
 pub mod minclash_protection;
 pub mod process_lookup;''')
     replace(common + "metadata.rs", "    pub internal: bool,", '''    pub internal: bool,

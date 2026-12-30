@@ -1,5 +1,5 @@
 use crate::raw::{RawAutoRoute, RawConfig, RawDns, RawTun};
-use meow_common::OutboundTcpKeepalive;
+use meow_common::{OutboundTcpKeepalive, minclash_instance};
 use std::time::Duration;
 
 const DOH: [&str; 3] = [
@@ -80,6 +80,14 @@ pub(super) fn prepare(config: &mut RawConfig) -> anyhow::Result<()> {
         dns.nameserver.get_or_insert_with(|| vec!["https://doh.pub/dns-query".into(), "tls://223.5.5.5:853".into()]);
         dns.default_nameserver.get_or_insert_with(|| ["114.114.114.114", "223.5.5.5", "8.8.8.8", "1.0.0.1"]
             .into_iter().map(str::to_owned).collect());
+        if let Some(fixed) = &minclash_instance::current().fixed {
+            if dns.minclash_private_apps.is_some() {
+                anyhow::bail!("private app DNS belongs to the phone, not to the share instance");
+            }
+            dns.fake_ip_range = Some(fixed.fake_ip.into());
+            // The App never sets an IPv6 pool. One copied from the phone would overlap.
+            dns.fake_ip_range6 = None;
+        }
     }
     if config.dns.as_ref().is_some_and(|dns| dns.minclash_private_apps.is_some()) {
         if meow_common::minclash_protection::policy().strict_dns.is_some() {
@@ -109,8 +117,18 @@ pub(super) fn prepare(config: &mut RawConfig) -> anyhow::Result<()> {
 }
 
 fn validate_tun(tun: &RawTun) -> anyhow::Result<()> {
-    if !tun.enable || tun.device.as_deref() != Some("minclash0") || tun.inet6_address.is_none() {
-        anyhow::bail!("MinClash Rust trial needs an enabled dual-stack minclash0 TUN");
+    let instance = minclash_instance::current();
+    if !tun.enable || tun.device.as_deref() != Some(instance.device) || tun.inet6_address.is_none() {
+        anyhow::bail!("MinClash Rust trial needs an enabled dual-stack {} TUN", instance.device);
+    }
+    if let Some(fixed) = &instance.fixed {
+        let only = |value: &serde_json::Value, want: &str| value.as_str() == Some(want)
+            || value.as_array().is_some_and(|list| list.len() == 1 && list[0].as_str() == Some(want));
+        if tun.inet4_address.as_ref().is_some_and(|v| !only(v, fixed.inet4))
+            || !tun.inet6_address.as_ref().is_some_and(|v| only(v, fixed.inet6))
+        {
+            anyhow::bail!("MinClash share TUN needs the addresses {} and {}", fixed.inet4, fixed.inet6);
+        }
     }
     if !matches!(tun.auto_route, Some(RawAutoRoute::Enabled(true)))
         || tun.auto_detect_interface.as_ref().and_then(serde_json::Value::as_bool) != Some(true)
@@ -120,8 +138,8 @@ fn validate_tun(tun: &RawTun) -> anyhow::Result<()> {
         || tun.route_address.is_some() || tun.route_exclude_address.is_some()
         || tun.include_uid.is_some() || tun.exclude_uid.is_some()
         || tun.extra.len() != 2
-        || tun.extra.get("iproute2-table-index").and_then(|value| value.0.as_u64()) != Some(20882)
-        || tun.extra.get("iproute2-rule-index").and_then(|value| value.0.as_u64()) != Some(8800)
+        || tun.extra.get("iproute2-table-index").and_then(|value| value.0.as_u64()) != Some(instance.table)
+        || tun.extra.get("iproute2-rule-index").and_then(|value| value.0.as_u64()) != Some(instance.rule)
     {
         anyhow::bail!("MinClash Rust trial requires the default App TUN routing policy and stack");
     }
@@ -136,6 +154,10 @@ pub(super) fn tun_for_supervisor(tun: &RawTun) -> anyhow::Result<RawTun> {
     managed.auto_detect_interface = None;
     managed.strict_route = None;
     managed.stack = None;
+    if let Some(fixed) = &minclash_instance::current().fixed {
+        // Never derive the subnet from a range the profile could change.
+        managed.inet4_address = Some(fixed.inet4.into());
+    }
     if meow_common::minclash_protection::policy().strict_dns.is_some() {
         managed.dns_hijack = Some(vec!["any:53".into()]);
     }
