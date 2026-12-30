@@ -363,6 +363,43 @@ public final class ModuleStatusCheck {
         var interruptedReceipt = new RuntimeTaskStatus(tx, attempt, "interrupted", "unpacking", "none", "", "");
         var otherReceipt = new RuntimeTaskStatus(otherTx, attempt, "done", "done", "none", "prepared", "none");
 
+        // M18: the worker can return while no Activity is observing the receipt.
+        var request = new SplitActions.AutoApplyRequest();
+        request.submitted(tx, true, runningReceipt, 100);
+        require(request.current(tx, 500).equals(tx)
+            && SplitActions.nextAutoApply(request.current(tx, 600), preparedReceipt, runningPrepared, bundle)
+                == SplitActions.AutoApply.APPLY, "foreground observer resumes the worker's request");
+        require(!request.consume(otherTx) && request.consume(tx) && !request.consume(tx)
+            && request.current(tx, 700).isEmpty(), "only matching task can consume once");
+        require(SplitActions.shouldChain(SplitActions.Action.UPDATE, true, runningPrepared)
+            && !SplitActions.shouldChain(SplitActions.Action.UPDATE, true, hotspotPrepared)
+            && !SplitActions.shouldChain(SplitActions.Action.UPDATE, true, stoppedPrepared)
+            && !SplitActions.shouldChain(SplitActions.Action.UPDATE, false, runningPrepared)
+            && !SplitActions.shouldChain(SplitActions.Action.RETRY, true, runningPrepared), "fresh submit state gates chaining");
+        request.submitted(tx, true, preparedReceipt, 100);
+        require(request.current(tx, 60_100).equals(tx) && request.current(tx, 60_101).isEmpty(),
+            "already prepared receipt keeps original deadline across recreation");
+        require(request.takeTimeout(tx) && !request.takeTimeout(tx), "timeout reported only once");
+        request.submitted(tx, true, runningReceipt, 100);
+        require(request.current(otherTx, 101).isEmpty() && request.current(tx, 102).isEmpty(),
+            "replacement invalidates previous permission");
+        request.submitted(tx, false, preparedReceipt, 100);
+        require(request.current(tx, 101).isEmpty(), "prepare-only never arms");
+        for (var invalid : java.util.List.of(failedReceipt, interruptedReceipt, otherReceipt)) {
+            request.submitted(tx, true, invalid, 100);
+            require(request.current(tx, 101).isEmpty(), "unexpected receipt never arms");
+        }
+
+        // M19: rollback can select a previous build with the same revision.
+        String same = (base + "state=stopped\n").replace("candidate_revision=53", "candidate_revision=52");
+        require(Module.parseStatus(base + "state=stopped\nprevious_id=" + "c".repeat(64) + "\n")
+            .split.candidateLabel().equals("升级至修订 53"), "reinstall after rollback is an upgrade");
+        require(runningPrepared.split.candidateLabel().equals("升级至修订 53")
+            && Module.parseStatus(same).split.candidateLabel().equals("切换至修订 52")
+            && Module.parseStatus(same + "previous_id=" + "c".repeat(64) + "\n").split.candidateLabel().equals("回退至修订 52")
+            && Module.parseStatus(base.replace("candidate_revision=53", "candidate_revision=51") + "state=stopped\n")
+                .split.candidateLabel().equals("回退至修订 51"), "candidate direction and target revision");
+
         require(SplitActions.nextAutoApply(tx, null, runningPrepared, bundle) == SplitActions.AutoApply.WAIT
             && SplitActions.nextAutoApply(tx, runningReceipt, runningPrepared, bundle) == SplitActions.AutoApply.WAIT,
             "in-flight prepare keeps waiting");

@@ -30,9 +30,50 @@ final class SplitActions {
     record Controls(Action primary, List<Action> more, boolean hasTask) {}
     enum AutoApply { WAIT, APPLY, STOP }
 
+    // Shared by recreated activities. Never replay permission to interrupt TUN after process death.
+    static final AutoApplyRequest AUTO_APPLY = new AutoApplyRequest();
+
+    static final class AutoApplyRequest {
+        private String transaction = "";
+        private long deadline;
+        private String expired = "";
+
+        synchronized void submitted(String id, boolean requested, RuntimeTaskStatus receipt, long now) {
+            expired = "";
+            transaction = requested && id.equals(receipt.transaction()) && (receipt.status().equals("running")
+                || receipt.status().equals("done") && receipt.phase().equals("prepared")) ? id : "";
+            deadline = now + 60_000L;
+        }
+
+        synchronized String current(String last, long now) {
+            if (!transaction.equals(last)) transaction = "";
+            if (!transaction.isEmpty() && now > deadline) {
+                expired = transaction;
+                transaction = "";
+            }
+            return transaction;
+        }
+
+        synchronized boolean takeTimeout(String last) {
+            boolean notify = !expired.isEmpty() && expired.equals(last);
+            expired = "";
+            return notify;
+        }
+
+        synchronized boolean consume(String id) {
+            if (transaction.isEmpty() || !transaction.equals(id)) return false;
+            transaction = "";
+            return true;
+        }
+    }
+
     static boolean canApplyLive(Module.Status status) {
         return status != null && status.split != null && status.split.core()
             && status.state.equals("running") && !status.hotspotEnabled;
+    }
+
+    static boolean shouldChain(Action action, boolean requested, Module.Status current) {
+        return requested && action == Action.UPDATE && canApplyLive(current);
     }
 
     static AutoApply nextAutoApply(String expectedTransaction, RuntimeTaskStatus receipt,
@@ -160,7 +201,7 @@ final class SplitActions {
     }
 
     static synchronized RuntimeTaskStatus run(Context context, SharedPreferences prefs, Action action,
-                                 SplitStatus expected, BundledModule.Info bundle) throws Exception {
+                                 SplitStatus expected, BundledModule.Info bundle, boolean chainApply) throws Exception {
         String last = prefs.getString(LAST, "");
         if (action == Action.QUERY) {
             if (!last.matches("[0-9a-f]{64}")) throw new IOException("没有可查询的任务。");
@@ -179,11 +220,14 @@ final class SplitActions {
         String args = action.name().toLowerCase(java.util.Locale.ROOT) + " " + expected.transaction();
         if (action == Action.UPDATE || action == Action.RETRY) args += upload(context, id, bundle);
         if (!prefs.edit().putString(LAST, id).putBoolean("split.pending", true).commit()) throw new IOException("无法保存任务编号。");
+        RuntimeTaskStatus receipt;
         try {
-            return RuntimeTaskStatus.parse(id, Module.runRoot(TASK + "submit " + id + " " + args, null, null, 20));
+            receipt = RuntimeTaskStatus.parse(id, Module.runRoot(TASK + "submit " + id + " " + args, null, null, 20));
         } catch (IOException lost) {
-            return query(id);
+            receipt = query(id);
         }
+        AUTO_APPLY.submitted(id, shouldChain(action, chainApply, current), receipt, android.os.SystemClock.elapsedRealtime());
+        return receipt;
     }
 
     static RuntimeTaskStatus query(String id) throws Exception {

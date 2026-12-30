@@ -88,6 +88,14 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
         return !repair() && !firstUse() && !phase.equals("switching") && !phase.equals("verifying");
     }
 
+    String candidateLabel() {
+        if (candidate <= 0) return "候选运行组件";
+        if (candidate > selected) return "升级至修订 " + candidate;
+        if (candidate < selected || (!candidateId.isEmpty() && candidateId.equals(previousId)))
+            return "回退至修订 " + candidate;
+        return "切换至修订 " + candidate;
+    }
+
     String summary() {
         if (repair()) return "运行组件需要修复";
         if (firstUse()) return "已安装，等待首次启动验证";
