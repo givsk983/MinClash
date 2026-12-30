@@ -148,6 +148,7 @@ public final class SubscriptionUpdateJob extends JobService {
             retryable = result.retryable();
         } catch (RoutingStore.SelectionRestoreFailure warning) {
             SubscriptionUpdateStatus.complete(preferences, attempt.address(), attempt.id(), "");
+            ShareUpdateJob.follow(this);
             outcome = "已更新，请检查节点选择";
         } catch (DownloadRequest.Cancelled error) {
             outcome = null;
@@ -181,6 +182,7 @@ public final class SubscriptionUpdateJob extends JobService {
         if (!canRefresh(status)) return new ApplyResult("跳过，模块或配置未就绪", recovering(status));
         routing.importProfile(downloaded.source(), attempt.address());
         SubscriptionUpdateStatus.complete(preferences, attempt.address(), attempt.id(), "");
+        ShareUpdateJob.follow(this);
         return new ApplyResult("更新成功", false);
     }
 

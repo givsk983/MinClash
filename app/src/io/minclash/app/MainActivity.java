@@ -2031,10 +2031,12 @@ public final class MainActivity extends ThemedActivity {
                     return null;
                 });
                 SubscriptionUpdateStatus.complete(prefs, address, result.attempt(), "");
+                ShareUpdateJob.follow(this);
                 return Module.status();
             } catch (RoutingStore.SelectionRestoreFailure warning) {
                 // The subscription was updated and applied; only group selections need a look.
                 SubscriptionUpdateStatus.complete(prefs, address, result.attempt(), "");
+                ShareUpdateJob.follow(this);
                 throw new IOException("订阅已更新，主订阅保持不变。部分节点选择未能恢复，请检查节点选择。", warning);
             } catch (Exception error) {
                 SubscriptionUpdateStatus.complete(prefs, address, result.attempt(), SubscriptionUpdateStatus.applyFailure(error));
@@ -2783,9 +2785,15 @@ public final class MainActivity extends ThemedActivity {
                 listed = true;
             }
             new RoutingStore(this).apply(preview.rules());
-            if (!cachedSubscription) SubscriptionUpdateStatus.complete(appPreferences(), address, attempt, "");
+            if (!cachedSubscription) {
+                SubscriptionUpdateStatus.complete(appPreferences(), address, attempt, "");
+                ShareUpdateJob.follow(this);
+            }
         } catch (RoutingStore.SelectionRestoreFailure warning) {
-            if (!cachedSubscription) SubscriptionUpdateStatus.complete(appPreferences(), address, attempt, "");
+            if (!cachedSubscription) {
+                SubscriptionUpdateStatus.complete(appPreferences(), address, attempt, "");
+                ShareUpdateJob.follow(this);
+            }
             throw warning;
         } catch (Exception error) {
             if (listed && !cachedSubscription) {

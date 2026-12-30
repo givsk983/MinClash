@@ -39,6 +39,8 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".SubscriptionReminderJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".ShareUpdateJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".SelectionRestoreJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".TunTileService" android:exported="true"

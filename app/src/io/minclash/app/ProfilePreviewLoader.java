@@ -82,15 +82,15 @@ final class ProfilePreviewLoader {
         }
     }
 
-    static BackgroundWork.ProfilePreview local(Context context, Uri uri, String profileId) throws Exception {
-        byte[] incoming = null;
-        if (uri != null) {
-            try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-                if (input == null) throw new IOException("无法打开所选文件。");
-                incoming = Profile.readLimited(input);
-            }
+    static byte[] readLocal(Context context, Uri uri) throws IOException {
+        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new IOException("无法打开所选文件。");
+            return Profile.readLimited(input);
         }
-        byte[] source = incoming;
+    }
+
+    static BackgroundWork.ProfilePreview local(Context context, Uri uri, String profileId) throws Exception {
+        byte[] source = uri == null ? null : readLocal(context, uri);
         String fileName = profileId == null ? localFileName(context, uri) : "";
         return RoutingStore.WORKER.submit(() -> RoutingMutations.run(context, () -> {
             RoutingMutations.recoverPending(context);
@@ -143,7 +143,7 @@ final class ProfilePreviewLoader {
             profileNotice, cachedSubscription);
     }
 
-    private static String localFileName(Context context, Uri file) {
+    static String localFileName(Context context, Uri file) {
         try (Cursor cursor = context.getContentResolver().query(file, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 String name = cursor.getString(0);

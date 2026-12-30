@@ -2,6 +2,7 @@ package io.minclash.app;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
@@ -20,16 +21,18 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /** Independent sharing. The module serves the clients whether or not this page exists. */
 public final class ShareActivity extends ThemedActivity {
     private static final long POLL_MS = 2500, GROUPS_MS = 15000;
-    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final int PICK_FILE = 1;
+    private static final ExecutorService WORKER = ShareProfile.WORKER;
 
     private interface Work { void run(Context context) throws Exception; }
+    /** Returns what to tell the user. */
+    private interface Task { String run(Context context) throws Exception; }
     /** Everything on the page. An equal one is not drawn again. */
-    private record Page(boolean installed, boolean enabled, ShareStatus share, ShareProfile.Copy copy,
+    private record Page(boolean installed, boolean enabled, ShareStatus share, ShareProfile.Copy copy, boolean automatic,
                         List<Controller.Group> groups, boolean groupsFailed) {}
 
     private static final class Model {
@@ -136,10 +139,14 @@ public final class ShareActivity extends ThemedActivity {
                 failed = !known;
             }
         }
-        return new Page(status.installed(), status.enabled, share, ShareProfile.current(context), groups, failed);
+        return new Page(status.installed(), status.enabled, share, ShareProfile.current(context), ShareProfile.automatic(context), groups, failed);
     }
 
     private void change(String busy, String done, Work work) {
+        change(busy, context -> { work.run(context); return done; });
+    }
+
+    private void change(String busy, Task task) {
         final Model m = model;
         if (!m.busy.isEmpty()) return;
         m.busy = busy;
@@ -147,16 +154,16 @@ public final class ShareActivity extends ThemedActivity {
         render();
         final Context context = getApplicationContext();
         WORKER.execute(() -> {
-            String failure = "";
+            String failure = "", success = "";
             Page next = null;
-            try { work.run(context); }
+            try { success = task.run(context); }
             catch (Exception error) { failure = message(error); }
             RuntimeStatusCache.invalidate(context);
             m.groupsRead = 0;
             try { next = read(context, m); }
             catch (Exception error) { if (failure.isEmpty()) failure = "读取失败：" + message(error); }
             final Page page = next;
-            final String problem = failure;
+            final String problem = failure, done = success;
             m.main.post(() -> {
                 m.busy = "";
                 m.error = problem;
@@ -234,7 +241,10 @@ public final class ShareActivity extends ThemedActivity {
         LinearLayout card = ui.card(20);
         toggle(card, "独立网络共享", share.enabled(), share.enabled() || share.profile(), on -> change(
             on ? "正在开启…" : "正在关闭…", on ? "已开启。" : "已关闭，热点设备恢复直接联网。",
-            context -> Module.run(on ? Module.Command.SHARE_ON : Module.Command.SHARE_OFF, null)), 0);
+            context -> {
+                Module.run(on ? Module.Command.SHARE_ON : Module.Command.SHARE_OFF, null);
+                if (on) ShareUpdateJob.check(context);
+            }), 0);
         int color = switch (share.tone()) {
             case GOOD -> AppUi.MINT;
             case WAITING -> AppUi.INFO;
@@ -253,24 +263,53 @@ public final class ShareActivity extends ThemedActivity {
         boolean present = page.share().profile();
         ui.add(card, ui.label("热点设备使用的配置", 12, AppUi.MUTED, false), 0);
         ui.add(card, ui.label(!present ? "尚未选择" : copy == null ? "已有配置（不是从此处选择的）" : copy.name(), 16, AppUi.TEXT, true), 5);
-        note(card, !present ? "从已保存的订阅或本地配置中选一份，可以和手机用的不同。"
-            : (copy == null ? "" : "复制于 " + DateFormat.format("MM-dd HH:mm", copy.time()) + "。")
-                + "这是独立的副本，原配置更新后不会自动跟着变。", 6);
+        note(card, !present ? "从已保存的订阅或本地配置中选一份，或导入一个 YAML 文件。都不会改变手机当前的配置。"
+            : copy == null ? "可以更换为已保存的配置，或导入 YAML 文件。" : origin(copy), 6);
+        if (present && copy != null && !copy.failure().isEmpty())
+            ui.add(card, ui.label("自动更新失败 · " + when(copy.failedAt()) + "\n" + copy.failure() + "。热点设备仍使用原内容。",
+                12, AppUi.AMBER, false), 8);
         LinearLayout actions = new LinearLayout(this);
         Button choose = present ? ui.button("更换配置") : ui.primaryButton("选择配置");
         choose.setEnabled(model.busy.isEmpty());
         choose.setOnClickListener(v -> chooseProfile());
         actions.addView(choose, new LinearLayout.LayoutParams(0, -2, 1));
-        if (present && copy != null) {
-            Button again = ui.button("重新复制");
+        boolean file = copy != null && copy.kind() == ShareProfile.Kind.FILE;
+        if (present && copy != null && !file) {
+            Button again = ui.button(copy.subscription() ? "立即更新" : "重新复制");
             again.setEnabled(model.busy.isEmpty());
-            again.setOnClickListener(v -> use(new ShareProfile.Choice(copy.subscription(), copy.identity(), copy.name(), false)));
+            again.setOnClickListener(v -> {
+                if (copy.subscription()) updateNow();
+                else use(new ShareProfile.Choice(copy.kind(), copy.identity(), copy.name(), false));
+            });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
             params.setMarginStart(ui.dp(10));
             actions.addView(again, params);
         }
         ui.add(card, actions, 12);
+        Button pick = ui.button(present && file ? "重新导入 YAML 文件" : "导入 YAML 文件");
+        pick.setEnabled(model.busy.isEmpty());
+        pick.setOnClickListener(v -> pickFile());
+        ui.add(card, pick, 10);
+        if (present && copy != null && copy.subscription()) {
+            toggle(card, "自动更新订阅", page.automatic(), true, on -> change("正在保存…",
+                on ? "已开启自动更新。" : "已关闭自动更新。", context -> {
+                    ShareProfile.setAutomatic(context, on);
+                    if (on) ShareUpdateJob.check(context);
+                }), 12);
+            note(card, "共享开启时约每天检查一次，手机更新同一份订阅后也会同步。有新内容时，热点设备会断网几秒。", 6);
+        }
         ui.add(content, card, 14);
+    }
+
+    private static String when(long time) { return DateFormat.format("MM-dd HH:mm", time).toString(); }
+
+    private static String origin(ShareProfile.Copy copy) {
+        return switch (copy.kind()) {
+            case SUBSCRIPTION -> "更新于 " + when(copy.time())
+                + (copy.checked() - copy.time() > 60_000 ? "，" + when(copy.checked()) + " 检查时没有新内容" : "") + "。";
+            case LOCAL -> "复制于 " + when(copy.time()) + "。原配置修改后，点「重新复制」。";
+            case FILE -> "导入于 " + when(copy.time()) + "，只给热点设备使用。文件修改后需要重新导入。";
+        };
     }
 
     private void renderNodes(Page page) {
@@ -326,9 +365,29 @@ public final class ShareActivity extends ThemedActivity {
             context -> Module.run(on ? Module.Command.SHARE_GUARD_ON : Module.Command.SHARE_GUARD_OFF, null));
     }
 
+    private String interruption() {
+        return model.page != null && model.page.share().enabled() && !model.page.share().core().isEmpty()
+            ? "校验通过后，热点设备会断网几秒。" : "";
+    }
+
+    private void updateNow() {
+        change("正在下载并校验订阅…" + interruption(), context -> ShareProfile.updateNow(context)
+            ? "热点设备的订阅已更新。" : "订阅没有新内容。");
+    }
+
+    private void pickFile() {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), PICK_FILE);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_FILE || result != RESULT_OK || data == null || data.getData() == null) return;
+        change("正在校验并导入文件…" + interruption(),
+            context -> "热点设备将使用「" + ShareProfile.importFile(context, data.getData()) + "」。");
+    }
+
     private void use(ShareProfile.Choice choice) {
-        boolean serving = model.page != null && model.page.share().enabled() && !model.page.share().core().isEmpty();
-        change("正在校验并复制「" + choice.name() + "」…" + (serving ? "校验通过后，热点设备会断网几秒。" : ""),
+        change("正在校验并复制「" + choice.name() + "」…" + interruption(),
             "热点设备将使用「" + choice.name() + "」。", context -> ShareProfile.copy(context, choice));
     }
 
@@ -348,7 +407,7 @@ public final class ShareActivity extends ThemedActivity {
     private void showProfiles(List<ShareProfile.Choice> choices) {
         if (choices.isEmpty()) {
             AlertDialog empty = trackDialog(new AlertDialog.Builder(this)
-                .setMessage("还没有已保存的配置，请先在配置页添加订阅或导入文件。").setPositiveButton("知道了", null).show());
+                .setMessage("还没有已保存的配置。可以先在配置页添加订阅，或在本页导入 YAML 文件。").setPositiveButton("知道了", null).show());
             BottomSheetHelper.styleAlert(empty);
             return;
         }
