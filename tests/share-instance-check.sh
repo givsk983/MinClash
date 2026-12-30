@@ -1,10 +1,17 @@
 #!/system/bin/sh
 # Two cores side by side: the phone instance and MINCLASH_INSTANCE=share.
-# Run under unshare -n in a fresh directory with meow and libc++_shared.so.
+# Run under unshare -n -m in a fresh directory with meow and libc++_shared.so.
 set -eu
 umask 077
 [ "$(readlink /proc/self/ns/net)" != "$(readlink /proc/1/ns/net)" ] || exit 2
 [ -z "$(ip -o link show up)" ] || exit 2
+# sysfs shows the network namespace that mounted it. Replace it only where the
+# mount cannot propagate back to the phone.
+[ "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] || exit 2
+mount --make-rprivate / 2>/dev/null || mount -o rprivate none / || exit 2
+if grep -q ' shared:' /proc/self/mountinfo; then echo 'mounts are still shared' >&2; exit 2; fi
+mount -t sysfs sysfs /sys
+[ ! -e /sys/class/net/minclash0 ] || exit 2
 ip link set lo up
 export MINCLASH_MODULE_TRIAL=1 LD_LIBRARY_PATH="$PWD"
 unset MINCLASH_INSTANCE MINCLASH_PROTECTION_FILE MINCLASH_GAME_COMPAT MINCLASH_WEBRTC_APPS \
