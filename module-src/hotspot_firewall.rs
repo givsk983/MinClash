@@ -4,13 +4,13 @@
 use std::{fs, path::Path};
 use std::io::{self, BufRead, Write};
 use std::process::{Command, Stdio};
+use super::target::{LOCAL, Target};
 
 #[path = "hotspot_guard.rs"]
 mod guard;
 
 const DNS: &str = "MINCLASH_DNS";
 const FWD: &str = "MINCLASH_HOTSPOT";
-const TUN: &str = "minclash0";
 const BOTH: [&str; 2] = ["-4", "-6"];
 const CHAINS: [(&str, &str, &str); 2] =
     [("filter", "FORWARD", FWD), ("nat", "PREROUTING", DNS)];
@@ -18,15 +18,17 @@ const CHAINS: [(&str, &str, &str); 2] =
 type Result<T> = std::result::Result<T, ()>;
 
 trait Backend {
+    fn target(&self) -> &'static Target { &LOCAL }
     fn call(&mut self, tool: &str, family: &str, args: &[&str]) -> Result<String>;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn native(&self) -> bool { false }
     fn rules_match(&mut self, family: &str, devices: Option<&str>) -> Result<bool> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if self.native() { return super::netlink::hotspot_rules(family, devices).ok_or(()); }
+        if self.native() { return super::netlink::hotspot_rules(self.target(), family, devices).ok_or(()); }
         let rows = self.call("ip", family, &["rule", "show"])?;
         let Some(input) = devices else { return Ok(!occupied(&rows)); };
-        Ok(super::hotspot::query(&["hotspot-rules", TUN, "20882", "8796", "8797", "8798"],
+        let target = self.target();
+        Ok(super::hotspot::query(&["hotspot-rules", target.tun, target.table, "8796", "8797", "8798"],
             &format!("{input}\0{rows}")).is_some())
     }
     fn available(&mut self, family: &str, addr: &str) -> Result<bool> {
@@ -48,13 +50,14 @@ trait Backend {
     }
 }
 
-struct Android;
+struct Android(&'static Target);
 impl Backend for Android {
+    fn target(&self) -> &'static Target { self.0 }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn native(&self) -> bool { super::netlink::available() }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn batch(&mut self, family: &str, op: &str, list: &[&str]) -> Result<bool> {
-        match super::netlink::write_batch(&["hotspot", op, family, &list.join("\n")]).as_deref() {
+        match super::netlink::write_batch(&[self.0.batch, op, family, &list.join("\n")]).as_deref() {
             Some("applied") => Ok(true),
             Some("unsupported") => Ok(false),
             _ => Err(()),
@@ -120,7 +123,7 @@ pub(super) fn devices(input: &str) -> Result<Vec<&str>> {
     let list: Vec<_> = input.lines().collect();
     let mut seen = std::collections::BTreeSet::new();
     if list.is_empty() || list.iter().any(|dev| dev.len() > 15 ||
-        !super::hotspot::valid_device(dev, TUN) || !seen.insert(*dev)) { return Err(()); }
+        !super::hotspot::valid_device(dev, LOCAL.tun) || !seen.insert(*dev)) { return Err(()); }
     Ok(list)
 }
 
@@ -161,9 +164,7 @@ fn free(b: &mut dyn Backend) -> Result<&'static str> {
 }
 
 fn destination(b: &mut dyn Backend, family: &str) -> Result<&'static str> {
-    let candidates = if family == "-4" { ["198.18.0.2", "198.19.0.2"] }
-                     else { ["fdfe:dcba:9876::2", "fdfe:dcba:9877::2"] };
-    for addr in candidates {
+    for addr in b.target().dns[usize::from(family != "-4")] {
         if b.available(family, addr)? { return Ok(addr); }
     }
     Err(())
@@ -186,11 +187,11 @@ fn dns(b: &mut dyn Backend, family: &str, list: &[&str], addr: &str) -> Result<b
     Ok(true)
 }
 
-pub(super) fn selectors<'a>(list: &[&'a str]) -> Vec<(&'static str, &'a str, &'static str)> {
-    let mut entries = vec![("8796", TUN, "97")];
+pub(super) fn selectors<'a>(target: &Target, list: &[&'a str]) -> Vec<(&'static str, &'a str, &'static str)> {
+    let mut entries = vec![("8796", target.tun, "97")];
     for &dev in list {
         entries.push(("8797", dev, "97"));
-        entries.push(("8798", dev, "20882"));
+        entries.push(("8798", dev, target.table));
     }
     entries
 }
@@ -216,12 +217,13 @@ fn install(b: &mut dyn Backend, list: &[&str], mode: &str) -> Result<&'static st
             continue;
         }
         for dev in list {
-            for (from, to) in [(*dev, TUN), (TUN, *dev)] {
+            let tun = b.target().tun;
+            for (from, to) in [(*dev, tun), (tun, *dev)] {
                 b.call("fw", family, &["-t", "filter", "-A", FWD, "-i", from, "-o", to, "-j", "ACCEPT"])?;
             }
         }
         if !b.batch(family, "add", list)? {
-            for (slot, dev, table) in selectors(list) {
+            for (slot, dev, table) in selectors(b.target(), list) {
                 b.call("ip", family, &["rule", "add", "pref", slot, "iif", dev, "lookup", table])?;
             }
         }
@@ -278,7 +280,7 @@ fn clean(b: &mut dyn Backend, list: &[&str], mode: &str) -> Result<()> {
         match b.batch(family, "del", list) {
             Ok(true) => {}
             Err(()) => failed = true,
-            Ok(false) => for (slot, dev, table) in selectors(list).into_iter().rev() {
+            Ok(false) => for (slot, dev, table) in selectors(b.target(), list).into_iter().rev() {
                 for _ in 0..8 {
                     if b.call("ip", family, &["rule", "del", "pref", slot, "iif", dev, "lookup", table]).is_err() {
                         break;
@@ -367,11 +369,11 @@ fn dispatch(b: &mut dyn Backend, journal: &Journal, action: &str, input: &str) -
                 routes.push_str(&b.call("ip", family, &["route", "show", "table", "97"])?);
                 routes.push('\n');
             }
-            Ok(super::hotspot::interfaces(TUN, &rules, &routes))
+            Ok(super::hotspot::interfaces(b.target().tun, &rules, &routes))
         }
         "counters" => {
             let listing = b.call("fw", "-4", &["-t", "filter", "-nvxL", FWD])?;
-            super::hotspot::counters(TUN, &listing).ok_or(())
+            super::hotspot::counters(b.target().tun, &listing).ok_or(())
         }
         "install" => journal.prepare(b, input).map(str::to_owned),
         "ready" => journal.verify(b, input).map(str::to_owned),
@@ -380,6 +382,18 @@ fn dispatch(b: &mut dyn Backend, journal: &Journal, action: &str, input: &str) -
         "unguard" => guard::clear(b, journal),
         _ => Err(()),
     }
+}
+
+/// The share supervisor is the only caller. It holds its own lock and passes
+/// its own directory, so these records never mix with the phone's.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn share(action: &str, dir: &Path, boot: &str, input: &str) -> Option<String> {
+    dispatch(&mut Android(&super::target::SHARE), &Journal { dir, boot }, action, input).ok()
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn ip(family: &str, args: &[&str]) -> Option<String> {
+    Android(&super::target::SHARE).call("ip", family, args).ok()
 }
 
 pub(super) fn run(kind: &str, action: &str, dir: &str, boot: &str, input: &str) -> Option<String> {
@@ -391,7 +405,7 @@ pub(super) fn run(kind: &str, action: &str, dir: &str, boot: &str, input: &str) 
         // A partial dump never contributes to the compatibility snapshot.
     }
     match kind {
-        "hotspot-firewall" => dispatch(&mut Android, &journal, action, input).ok(),
+        "hotspot-firewall" => dispatch(&mut Android(&LOCAL), &journal, action, input).ok(),
         "hotspot-replay" => match dispatch(&mut Replay, &journal, action, input) {
             Ok(output) => Some(format!("result {output}\n")),
             Err(()) => Some("error\n".into()),

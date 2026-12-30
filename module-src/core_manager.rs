@@ -163,9 +163,26 @@ mod native {
             "rust" => {
                 let home = dir.join("rust-trial");
                 let mut cmd = Command::new(root.join("bin/meow"));
-                cmd.env("LD_LIBRARY_PATH", root.join("bin"))
+                cmd.env_remove("MINCLASH_INSTANCE")
+                    .env("LD_LIBRARY_PATH", root.join("bin"))
                     .env("MINCLASH_DNS_DIR", &home)
                     .env("MINCLASH_DNS_HELPER", root.join("rust-trial.sh"))
+                    .env("MINCLASH_MODULE_TRIAL", "1")
+                    .arg("-d").arg(&home).arg("-f").arg(home.join("profile.yaml"))
+                    .arg("--ext-ctl-unix");
+                cmd
+            }
+            // Private resolution and app policies belong to the phone core,
+            // which refuses to run as "share" with any of them.
+            "share" => {
+                super::super::netlink::accept_stop_signals()?;
+                let home = dir.join("rust-trial");
+                let mut cmd = Command::new(root.join("bin/meow"));
+                for key in ["PROTECTION_FILE", "GAME_COMPAT", "WEBRTC_APPS", "DNS_DIR", "DNS_HELPER", "TCP_KEEPALIVE"] {
+                    cmd.env_remove(format!("MINCLASH_{key}"));
+                }
+                cmd.env("LD_LIBRARY_PATH", root.join("bin"))
+                    .env("MINCLASH_INSTANCE", "share")
                     .env("MINCLASH_MODULE_TRIAL", "1")
                     .arg("-d").arg(&home).arg("-f").arg(home.join("profile.yaml"))
                     .arg("--ext-ctl-unix");
@@ -185,7 +202,7 @@ mod native {
         None
     }
 
-    fn enabled(module: &Path) -> Option<()> {
+    pub(in super::super) fn enabled(module: &Path) -> Option<()> {
         let manager = if module.starts_with("/data/adb/minclash/runtime/versions") {
             Path::new("/data/adb/modules/minclash")
         } else { module };
@@ -197,20 +214,32 @@ mod native {
         let [module, data, boot, backend @ ("rust" | "go"), daemon, game @ ("0" | "1"),
              keep @ ("off" | "balanced" | "conservative" | "aggressive")] = *args else { return None };
         let dir = Path::new(data);
+        let apps = fs::read_to_string(dir.join("webrtc-active-apps")).ok()?;
+        spawn(module, dir, boot, backend, daemon, backend, &[
+            ("MINCLASH_PROTECTION_FILE", dir.join("protection.json").to_str()?),
+            ("MINCLASH_GAME_COMPAT", game),
+            ("MINCLASH_TCP_KEEPALIVE", if keep == "off" { "" } else { keep }),
+            ("MINCLASH_WEBRTC_APPS", apps.trim_end_matches('\n')),
+        ])
+    }
+
+    /// `data` is the share directory, never the phone's.
+    pub(in super::super) fn start_share(module: &str, data: &str, boot: &str) -> Option<Child> {
+        spawn(module, Path::new(data), boot, "rust", &std::process::id().to_string(), "share", &[])
+    }
+
+    fn spawn(module: &str, dir: &Path, boot: &str, owned_by: &str, daemon: &str, core: &str,
+             envs: &[(&str, &str)]) -> Option<Child> {
         let root = Path::new(module);
         let _guard = exclusive(dir, Duration::ZERO)?;
-        owner(dir, boot, backend, daemon)?;
+        owner(dir, boot, owned_by, daemon)?;
         enabled(root)?;
         if dir.join("core.pid").try_exists().ok()? { return None; }
-        let apps = fs::read_to_string(dir.join("webrtc-active-apps")).ok()?;
         let log = OpenOptions::new().create(true).append(true).mode(0o600)
             .custom_flags(maintenance::O_NOFOLLOW).open(dir.join("core.log")).ok()?;
         let mut child = Command::new(std::env::current_exe().ok()?)
-            .args(["--supervisor", "exec-core", module, data, boot, backend])
-            .env("MINCLASH_PROTECTION_FILE", dir.join("protection.json"))
-            .env("MINCLASH_GAME_COMPAT", game)
-            .env("MINCLASH_TCP_KEEPALIVE", if keep == "off" { "" } else { keep })
-            .env("MINCLASH_WEBRTC_APPS", apps.trim_end_matches('\n'))
+            .args(["--supervisor", "exec-core", module, dir.to_str()?, boot, core])
+            .envs(envs.iter().copied())
             .stdin(Stdio::piped()).stdout(log.try_clone().ok()?).stderr(log)
             .spawn().ok()?;
         let pid = child.id();
@@ -218,7 +247,7 @@ mod native {
             let raw = fs::read(format!("/proc/{pid}/stat")).ok()?;
             let stamp = std::str::from_utf8(super::super::process_stamp(&raw)?).ok()?;
             let record = format!("{pid} {stamp} {boot}\n");
-            owner(dir, boot, backend, daemon)?;
+            owner(dir, boot, owned_by, daemon)?;
             enabled(root)?;
             maintenance::publish(dir, "core.pid", record.as_bytes()).ok()?;
             child.stdin.take()?.write_all(&[1]).ok()
@@ -251,7 +280,7 @@ mod native {
     }
 }
 #[cfg(any(target_os = "android", target_os = "linux"))]
-pub(super) use native::{enter, retire, retry, start};
+pub(super) use native::{enabled, enter, retire, retry, start, start_share};
 
 #[cfg(test)]
 mod tests {

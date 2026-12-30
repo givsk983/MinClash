@@ -13,6 +13,10 @@ pub(super) struct Rule {
     attrs: BTreeMap<u16, Vec<u8>>,
 }
 
+fn targets() -> impl Iterator<Item = &'static super::super::target::Target> {
+    super::super::target::ALL.into_iter()
+}
+
 impl Rule {
     fn input(&mut self, name: &str) {
         self.attrs.insert(3, [name.as_bytes(), &[0]].concat());
@@ -59,9 +63,9 @@ impl Rule {
                 rule.input("lo");
                 rule.jump();
             }
-            ("8796", ["iif", "minclash0", "lookup", "97"]) => {
+            ("8796", ["iif", tun, "lookup", "97"]) if targets().any(|t| t.tun == *tun) => {
                 rule.table = 97;
-                rule.input("minclash0");
+                rule.input(tun);
             }
             ("8797" | "8798", ["iif", dev, "lookup", table]) => {
                 if dev.len() > 15 || !super::super::hotspot::valid_device(dev, "minclash0") {
@@ -69,7 +73,7 @@ impl Rule {
                 }
                 rule.table = match (*slot, *table) {
                     ("8797", "97") => 97,
-                    ("8798", "20882") => 20882,
+                    ("8798", table) => targets().find(|t| t.table == table)?.table_id,
                     _ => return None,
                 };
                 rule.input(dev);
@@ -188,9 +192,10 @@ pub(super) fn games(family: &str, ids: &str, bits: Option<&str>, rules: &mut Vec
 pub(super) fn batch(args: &[&str]) -> Option<(&'static str, Vec<Rule>)> {
     let mut rules = Vec::new();
     let op = match args {
-        ["hotspot", op @ ("add" | "del"), family @ ("-4" | "-6"), input] => {
+        [name, op @ ("add" | "del"), family @ ("-4" | "-6"), input] if targets().any(|t| t.batch == *name) => {
+            let target = targets().find(|t| t.batch == *name)?;
             let devices = super::super::firewall::devices(input).ok()?;
-            for (slot, dev, table) in super::super::firewall::selectors(&devices) {
+            for (slot, dev, table) in super::super::firewall::selectors(target, &devices) {
                 rules.push(Rule::parse(family, &["pref", slot, "iif", dev, "lookup", table])?);
             }
             if *op == "del" { rules.reverse(); "del" } else { "add" }

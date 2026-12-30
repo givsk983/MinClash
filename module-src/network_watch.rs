@@ -45,6 +45,10 @@ mod native {
 
     unsafe extern "C" {
         fn bind(fd: i32, addr: *const Address, size: u32) -> i32;
+        fn sigemptyset(set: *mut u64) -> i32;
+        fn sigaddset(set: *mut u64, signal: i32) -> i32;
+        fn sigprocmask(how: i32, set: *const u64, old: *mut u64) -> i32;
+        fn signalfd(fd: i32, set: *const u64, flags: i32) -> i32;
         fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
     }
 
@@ -59,14 +63,47 @@ mod native {
     pub(crate) struct Watch {
         network: Option<OwnedFd>,
         core: Option<OwnedFd>,
+        stop: Option<OwnedFd>,
         deadline: Instant,
         dirty: bool,
         exited: bool,
+        stopped: bool,
     }
+
+    fn stop_signals(how: i32) -> Option<[u64; 16]> {
+        let mut set = [0u64; 16]; // sigset_t is 8 bytes on bionic and 128 on glibc
+        let raw = set.as_mut_ptr();
+        (unsafe {
+            sigemptyset(raw) == 0 && sigaddset(raw, 15) == 0 && sigaddset(raw, 2) == 0
+                && sigprocmask(how, raw, std::ptr::null_mut()) == 0
+        }).then_some(set)
+    }
+
+    /// Undo an inherited stop_on_signals, or the core could only be killed.
+    pub(crate) fn accept_stop_signals() -> Option<()> { stop_signals(1).map(drop) } // SIG_UNBLOCK
 
     impl Watch {
         pub(crate) fn network_only() -> Option<Self> {
-            Some(Self { network: Some(subscribe()?), core: None, deadline: Instant::now(), dirty: false, exited: false })
+            Some(Self { network: Some(subscribe()?), core: None, stop: None, deadline: Instant::now(), dirty: false, exited: false, stopped: false })
+        }
+
+        /// Turn SIGTERM and SIGINT into a wake-up. Children inherit the blocked
+        /// signals and must call accept_stop_signals before running a core.
+        pub(crate) fn stop_on_signals(&mut self) -> Option<()> {
+            let set = stop_signals(0)?; // SIG_BLOCK
+            unsafe {
+                let raw = signalfd(-1, set.as_ptr(), 0x80000 | 0x800); // CLOEXEC | NONBLOCK
+                if raw < 0 { return None; }
+                self.stop = Some(OwnedFd::from_raw_fd(raw));
+            }
+            Some(())
+        }
+
+        pub(crate) fn follow(&mut self, pid: u32) {
+            let next = Self::new(pid);
+            self.core = next.core;
+            self.dirty |= next.dirty;
+            self.exited |= next.exited;
         }
 
         pub(crate) fn new(pid: u32) -> Self {
@@ -75,7 +112,7 @@ mod native {
             let raw = if pid == 0 { -1 } else { unsafe { syscall(434, pid as i32, 0i32) } };
             let dirty = pid != 0 && raw < 0 && std::io::Error::last_os_error().raw_os_error() == Some(3);
             let core = (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw as i32) });
-            Self { network: None, core, deadline: Instant::now(), dirty, exited: dirty }
+            Self { network: None, core, stop: None, deadline: Instant::now(), dirty, exited: dirty, stopped: false }
         }
 
         pub(crate) fn arm(&mut self, ms: u64) {
@@ -105,7 +142,7 @@ mod native {
         }
 
         fn poll_once(&mut self, timeout: i32) {
-            let mut fds = [&self.network, &self.core].map(|fd| Poll {
+            let mut fds = [&self.network, &self.core, &self.stop].map(|fd| Poll {
                 fd: fd.as_ref().map_or(-1, AsRawFd::as_raw_fd), events: 1, revents: 0,
             });
             let rc = unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout) };
@@ -115,6 +152,7 @@ mod native {
                 std::thread::sleep(Duration::from_millis(timeout as u64));
                 return;
             }
+            if fds[2].revents & 1 != 0 { self.stopped = true; }
             if fds[1].revents & (1 | 16) != 0 { self.dirty = true; self.exited = true; }
             if fds[1].revents != 0 { self.core = None; }
             if fds[0].revents & (1 | 8) != 0 { self.drain(fds[0].fd); }
@@ -130,13 +168,14 @@ mod native {
             if recheck {
                 self.deadline = self.deadline.min(Instant::now() + Duration::from_millis(200));
             }
-            while !self.dirty {
+            while !self.dirty && !self.stopped {
                 let left = self.deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() { break; }
                 self.poll_once(left.as_millis().max(1) as i32);
             }
             // Historical socket-request exit status: timer, network, process exit.
-            let result = if self.exited { 3 } else if self.dirty { 2 } else { 0 };
+            // 4 is a stop request and only occurs after stop_on_signals.
+            let result = if self.stopped { 4 } else if self.exited { 3 } else if self.dirty { 2 } else { 0 };
             self.dirty = false;
             self.exited = false;
             result

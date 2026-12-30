@@ -97,7 +97,7 @@ fn repair(family: &str, ids: &str, game: bool, seen: &[Rule]) -> Option<(String,
 #[cfg(any(target_os = "android", target_os = "linux"))]
 mod native {
     use super::*;
-    use super::super::super::journal;
+    use super::super::super::{journal, target::Target};
 
     fn rules(family: &str, select: impl Fn(&Rule) -> bool) -> Option<Vec<Rule>> {
         let mut list = Vec::new();
@@ -129,10 +129,10 @@ mod native {
         Some(free)
     }
 
-    pub(crate) fn hotspot_rules(family: &str, devices: Option<&str>) -> Option<bool> {
+    pub(in super::super::super) fn hotspot_rules(target: &Target, family: &str, devices: Option<&str>) -> Option<bool> {
         let rows = rules(family, |r| (8796..=8798).contains(&r.priority))?;
         let Some(list) = devices else { return Some(rows.is_empty()) };
-        let (_, expected) = policy::batch(&["hotspot", "add", family, list])?;
+        let (_, expected) = policy::batch(&[target.batch, "add", family, list])?;
         Some(missing(expected, &rows).is_some_and(|v| v.is_empty()))
     }
 
@@ -270,7 +270,9 @@ mod native {
     }
 }
 #[cfg(any(target_os = "android", target_os = "linux"))]
-pub(crate) use native::{destination_free, hotspot_rules, manage};
+pub(crate) use native::{destination_free, manage};
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub(in super::super) use native::hotspot_rules;
 
 #[cfg(test)]
 mod tests {

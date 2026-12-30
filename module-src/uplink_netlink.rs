@@ -260,10 +260,10 @@ mod network_watch;
 #[cfg(test)]
 use network_watch::invalidates;
 #[cfg(any(target_os = "android", target_os = "linux"))]
-pub(super) use network_watch::Watch;
+pub(super) use network_watch::{Watch, accept_stop_signals};
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
-pub(super) use socket::{available, write_default, write_policy, write_batch, downstreams, direct_addresses};
+pub(super) use socket::{available, write_default, write_policy, write_batch, downstreams, shared_lans, direct_addresses};
 
 // Match Android's tethering policy against the non-default LAN routes in
 // local_network (97). Neither a policy alone nor an upstream default is a LAN.
@@ -319,6 +319,9 @@ impl Downstreams {
         }
         Some(())
     }
+
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    fn lans(&self) -> String { self.lans.iter().map(String::as_str).collect::<Vec<_>>().join("\n") }
 
     fn list(self) -> String {
         self.inputs.intersection(&self.lans).map(String::as_str).collect::<Vec<_>>().join("\n")
@@ -491,6 +494,17 @@ mod socket {
             walk(data, seq, kind, family, |body| result.observe(kind, body, &mut device))
         })?;
         Some(result.list())
+    }
+
+    /// Interfaces Android forwards for now, and all with a LAN route. Only the
+    /// second set survives the loss of the upstream.
+    pub(crate) fn shared_lans() -> Option<(String, String)> {
+        let mut result = Downstreams::default();
+        capture_all(|_, data, seq, kind, family| {
+            walk(data, seq, kind, family, |body| result.observe(kind, body, &mut device))
+        })?;
+        let lans = result.lans();
+        Some((result.list(), lans))
     }
 
     pub(super) fn capture() -> Option<([String; 4], [TunRules; 2])> {

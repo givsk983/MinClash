@@ -2,6 +2,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::process::ExitCode;
+#[path = "target.rs"]
+mod target;
 #[path = "hotspot_status.rs"]
 mod hotspot;
 #[path = "hotspot_firewall.rs"]
@@ -100,6 +102,9 @@ mod netlink;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 #[path = "resident.rs"]
 mod resident;
+#[cfg(any(test, target_os = "android", target_os = "linux"))]
+#[path = "share.rs"]
+mod share;
 
 #[derive(Ord, PartialOrd, Eq, PartialEq)]
 struct Route<'a> {
@@ -373,6 +378,8 @@ fn decide(args: &[&str]) -> Option<String> {
         #[cfg(any(target_os = "android", target_os = "linux"))]
         ["--supervisor", "launch", bb, script, reason, backend] =>
             resident::launch(bb, script, reason, backend),
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        ["--supervisor", "share", args @ ..] => share::command(args),
         #[cfg(any(target_os = "android", target_os = "linux"))]
         ["--supervisor", "resident"] => resident::run(),
         #[cfg(any(target_os = "android", target_os = "linux"))]

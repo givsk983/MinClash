@@ -1,7 +1,7 @@
 //! Fail-closed rules for tethered clients. They outlive the core, its TUN and
 //! the takeover chain, and are recorded separately so that takeover cleanup
 //! can never remove them. Rules match interface names and may precede a link.
-use super::{Backend, Journal, Result, BOTH, FWD, TUN, devices, first};
+use super::{Backend, Journal, Result, BOTH, FWD, devices, first};
 use std::{fs, io};
 
 const FORWARD: &str = "MINCLASH_GUARD_FWD";
@@ -10,11 +10,11 @@ const HOOKS: [(&str, &str); 2] = [("FORWARD", FORWARD), ("INPUT", INPUT)];
 const NAMES: &str = "hotspot-guard-interfaces";
 const STATE: &str = "hotspot-guard-state";
 
-fn body(family: &str, list: &[String]) -> Vec<String> {
+fn body(tun: &str, family: &str, list: &[String]) -> Vec<String> {
     let reject = if family == "-4" { "icmp-port-unreachable" } else { "icmp6-adm-prohibited" };
     let mut rules = Vec::new();
     for dev in list {
-        rules.push(format!("-A {FORWARD} -i {dev} -o {TUN} -j RETURN"));
+        rules.push(format!("-A {FORWARD} -i {dev} -o {tun} -j RETURN"));
         rules.push(format!("-A {FORWARD} -i {dev} -j REJECT --reject-with {reject}"));
         // Clients may query the phone itself, where dnsmasq would forward to the uplink.
         for protocol in ["udp", "tcp"] {
@@ -33,9 +33,9 @@ fn hooks<'a>(rows: &'a str, parent: &str) -> Vec<&'a str> {
 // every pass. It only accepts TUN traffic, so the guard is safe behind it.
 fn slot(rows: &str) -> usize { usize::from(first(rows, "FORWARD", FWD)) }
 
-fn complete(rows: &str, family: &str, list: &[String]) -> bool {
+fn complete(tun: &str, rows: &str, family: &str, list: &[String]) -> bool {
     let mut have: Vec<_> = [FORWARD, INPUT].iter().flat_map(|chain| hooks(rows, chain)).collect();
-    let want = body(family, list);
+    let want = body(tun, family, list);
     let mut want: Vec<_> = want.iter().map(String::as_str).collect();
     // Order matters within an interface only, which a stable per-chain listing keeps.
     let ordered = list.iter().all(|dev| {
@@ -59,9 +59,10 @@ fn listing(b: &mut dyn Backend, family: &str) -> Result<String> {
 
 fn install(b: &mut dyn Backend, family: &str, list: &[String]) -> Result<()> {
     let rows = listing(b, family)?;
-    if complete(&rows, family, list) { return Ok(()); }
+    let tun = b.target().tun;
+    if complete(tun, &rows, family, list) { return Ok(()); }
     let mut text = format!("*filter\n:{FORWARD} - [0:0]\n:{INPUT} - [0:0]\n");
-    for rule in body(family, list) { text.push_str(&rule); text.push('\n'); }
+    for rule in body(tun, family, list) { text.push_str(&rule); text.push('\n'); }
     for (parent, chain) in HOOKS {
         let jump = format!("-A {parent} -j {chain}");
         for _ in hooks(&rows, parent).iter().filter(|rule| **rule == jump) {
@@ -73,7 +74,7 @@ fn install(b: &mut dyn Backend, family: &str, list: &[String]) -> Result<()> {
     text.push_str("COMMIT\n");
     // One commit replaces the whole set, leaving no gap between old and new rules.
     b.commit(family, &text)?;
-    if complete(&listing(b, family)?, family, list) { Ok(()) } else { Err(()) }
+    if complete(tun, &listing(b, family)?, family, list) { Ok(()) } else { Err(()) }
 }
 
 fn remove(b: &mut dyn Backend, family: &str) -> Result<()> {

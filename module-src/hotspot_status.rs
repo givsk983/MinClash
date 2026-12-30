@@ -86,6 +86,7 @@ pub(super) fn transition(observation: &str) -> Option<&'static str> {
 
 pub(super) fn valid_device(dev: &str, tun: &str) -> bool {
     !dev.is_empty() && !dev.starts_with('-') && dev != "lo" && dev != tun
+        && super::target::ALL.iter().all(|own| dev != own.tun)
         && dev.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 

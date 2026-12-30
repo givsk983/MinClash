@@ -2,6 +2,7 @@
 //!   serve                                   echo and download servers
 //!   flow LABEL SECONDS DNS FAKE steady      fail on any interruption
 //!   flow LABEL SECONDS DNS FAKE broken      fail unless held connections broke
+//! FLOW_IPV4=1 leaves out IPv6, for hotspots without IPv6 NAT.
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::thread;
@@ -51,11 +52,11 @@ fn serve() -> io::Result<()> {
     Ok(())
 }
 
-struct Stats { label: String, kind: &'static str, ok: u64, failed: u64, bytes: u64, last: Instant, gap: Duration, shown: u8 }
+struct Stats { label: String, kind: &'static str, ok: u64, failed: u64, bytes: u64, last: Instant, gap: Duration, shown: u8, skip: bool }
 
 impl Stats {
     fn new(label: &str, kind: &'static str) -> Self {
-        Self { label: label.into(), kind, ok: 0, failed: 0, bytes: 0, last: Instant::now(), gap: Duration::ZERO, shown: 0 }
+        Self { label: label.into(), kind, ok: 0, failed: 0, bytes: 0, last: Instant::now(), gap: Duration::ZERO, shown: 0, skip: ipv4_only() && kind.ends_with('6') }
     }
     fn mark(&mut self) { self.gap = self.gap.max(self.last.elapsed()); self.last = Instant::now(); }
     fn good(&mut self) { self.ok += 1; self.mark(); }
@@ -85,7 +86,7 @@ fn echo(stream: &mut TcpStream, seq: u64) -> io::Result<()> {
 /// One connection for the whole run. Any error is an interruption.
 fn held_tcp(mut s: Stats, origin: SocketAddr, end: Instant) -> Stats {
     let mut held = None;
-    while Instant::now() < end {
+    while !s.skip && Instant::now() < end {
         let result = (|| {
             if held.is_none() { held = Some(tcp(origin)?); }
             echo(held.as_mut().unwrap(), s.ok)
@@ -128,7 +129,7 @@ fn held_udp(mut s: Stats, origin: SocketAddr, end: Instant) -> io::Result<Stats>
     let socket = UdpSocket::bind(if origin.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
     socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut seq = 0u64;
-    while Instant::now() < end {
+    while !s.skip && Instant::now() < end {
         seq += 1;
         let result = (|| {
             socket.send_to(&seq.to_be_bytes(), origin)?;
@@ -145,8 +146,11 @@ fn held_udp(mut s: Stats, origin: SocketAddr, end: Instant) -> io::Result<Stats>
     Ok(s)
 }
 
+fn ipv4_only() -> bool { std::env::var_os("FLOW_IPV4").is_some() }
+
 fn fresh(mut s: Stats, end: Instant) -> Stats {
-    for (seq, origin) in ORIGINS.iter().cycle().enumerate() {
+    let origins = if ipv4_only() { &ORIGINS[..1] } else { &ORIGINS[..] };
+    for (seq, origin) in origins.iter().cycle().enumerate() {
         if Instant::now() >= end { break; }
         match tcp(origin.parse().unwrap()).and_then(|mut c| echo(&mut c, seq as u64)) {
             Ok(()) => s.good(),
@@ -200,19 +204,23 @@ fn flow(args: &[String]) -> io::Result<()> {
          scope.spawn(move || Ok(names(g, server, fake, end)))]
             .map(|worker| worker.join().unwrap())
     });
-    let (mut steady, mut broke) = (true, 0);
+    let (mut steady, mut broke, mut held) = (true, 0, 0);
     for s in all {
         let s = s?;
+        if s.skip { continue; }
         println!("{} {:4} ok={} failed={} max_gap_ms={}{}", s.label, s.kind, s.ok, s.failed, s.gap.as_millis(),
                  if s.bytes > 0 { format!(" mib={}", s.bytes >> 20) } else { String::new() });
         steady &= s.failed == 0 && s.ok > 0 && s.gap < WAIT;
-        if matches!(s.kind, "bulk" | "tcp4" | "tcp6") && s.failed > 0 { broke += 1; }
+        if matches!(s.kind, "bulk" | "tcp4" | "tcp6") {
+            held += 1;
+            if s.failed > 0 { broke += 1; }
+        }
     }
     match expect.as_str() {
         "steady" if steady => Ok(()),
         "steady" => Err(io::Error::other(format!("{label} was interrupted"))),
-        "broken" if broke == 3 => Ok(()),
-        _ => Err(io::Error::other(format!("{label} should have lost its held connections, lost {broke} of 3"))),
+        "broken" if broke == held => Ok(()),
+        _ => Err(io::Error::other(format!("{label} should have lost its held connections, lost {broke} of {held}"))),
     }
 }
 
