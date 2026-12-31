@@ -60,6 +60,7 @@ data=$TEST_DATA
 rt=$data/runtime
 active=$data/active
 pending=$data/pending
+staged_image=$data/modules_update.img
 old=$active
 flock() { [ ! -e "$data/busy" ]; }
 sync() { :; }
@@ -218,6 +219,76 @@ def staged_mirror():
         (active / "control.sh").write_bytes((active / "control.sh").read_bytes() + b"# modified\n")
         assert not checked(), "mirrored descriptor does not excuse other files"
         print("PASS staged module.prop mirror keeps active self-check", flush=True)
+
+
+def image_mirror():
+    # M20: KernelSU <= 1.0.5 and the KernelSU Next overlayfs build <= 1.1.1
+    # stage into modules_update.img and unmount it before returning. The
+    # active module then holds the mirrored descriptor and no pending copy.
+    probe = b'#!/usr/bin/env bash\necho >> "$1/policy-reads"\ncat "$1/protection.json"\n'
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        stage, active, rt = work / "pending", work / "active", work / "runtime"
+        fixture(new, stage, published=True, protection=probe)
+        (work / "uuid").write_bytes(os.urandom(32))
+        (work / "protection.json").write_bytes(b'{"policy":{"strictDns":true}}')
+        (work / "config.yaml").write_bytes(b"mode: rule\n")
+        run(work, "pending/bootstrap/deploy.sh", "prepare")
+        stage.rename(active)
+        run(work, "active/bootstrap/deploy.sh", "takeover")
+        # Stage the next package with a different descriptor as an upgrade.
+        fixture(new, stage, published=True, protection=probe)
+        prop = stage / "module.prop"
+        prop.write_bytes(prop.read_bytes().replace(b"version=", b"version=9.") + b"staged\n")
+        files = {f.relative_to(stage).as_posix(): f.read_bytes() for f in stage.rglob("*")
+                 if f.is_file() and f.relative_to(stage).as_posix() != "bootstrap/files.sha256"}
+        (stage / "bootstrap/files.sha256").write_bytes(pkg.manifest(files))
+        (work / "uuid").write_bytes(os.urandom(32))
+        run(work, "pending/bootstrap/deploy.sh", "prepare")
+        staged, prior, _ = (rt / "next-install").read_text().split()
+        assert prior == (rt / "latest-install").read_text()
+        descriptor = rt / ("descriptor-" + staged)
+        assert descriptor.read_bytes() == prop.read_bytes(), "prepare records the incoming descriptor"
+        staged_prop = prop.read_bytes()
+        stage.rename(work / "unmounted")
+        reads = work / "policy-reads"
+
+        def checked():
+            before = reads.read_bytes().count(b"\n") if reads.exists() else 0
+            subprocess.run([shell, "-c", 'export TEST_DATA=$PWD; bash "$@"', "test",
+                            "active/bootstrap/deploy.sh", "cancel", "f" * 64], cwd=work, capture_output=True)
+            return reads.read_bytes().count(b"\n") > before
+
+        image, update = work / "modules_update.img", active / "update"
+        assert checked(), "intact active module"
+        (active / "module.prop").write_bytes(staged_prop)
+        update.touch()
+        assert not checked(), "mirrored descriptor without an image"
+        image.touch()
+        assert checked(), "descriptor mirrored by an image-mode manager"
+        update.unlink()
+        assert not checked(), "no update marker"
+        update.touch()
+        descriptor.write_bytes(staged_prop + b"other\n")
+        assert not checked(), "descriptor differs from the recorded copy"
+        descriptor.write_bytes(staged_prop)
+        stage.mkdir()
+        assert not checked(), "a visible staging directory is checked directly"
+        stage.rmdir()
+        image.unlink()
+        image.symlink_to(work / "elsewhere")
+        assert not checked(), "image is a symlink"
+        image.unlink()
+        image.touch()
+        latest = (rt / "latest-install").read_bytes()
+        (rt / "latest-install").write_text(staged)
+        assert not checked(), "next-install already taken over"
+        (rt / "latest-install").write_bytes(latest)
+        assert checked(), "restored image staging"
+        control = active / "control.sh"
+        control.write_bytes(control.read_bytes() + b"# modified\n")
+        assert not checked(), "mirrored descriptor does not excuse other files"
+        print("PASS image-mode staging keeps active self-check (M20)", flush=True)
 
 
 def start_lock_wait():
@@ -436,6 +507,7 @@ if "--test-upgrade-only" in sys.argv:
     sys.exit(0)
 nova_first_install()
 staged_mirror()
+image_mirror()
 start_lock_wait()
 for release in ("4.6.6", "4.6.5", "4.6.4", "4.6.3", "4.6.2", "4.6.1", "4.6.0"):
     path = next((ROOT / "dist" / ("release-" + release)).glob("*rust-split.zip"), None)

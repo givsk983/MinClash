@@ -290,9 +290,12 @@ final class Module {
         boolean hasPendingModule() { return !pendingVersion.isEmpty(); }
 
         /** Managers copy a staged module.prop over the active one. Split bootstraps
-         *  without staged_start then fail their self-check on start until reboot (M16). */
+         *  without staged_start then fail their self-check on start until reboot (M16).
+         *  Image-mode staging hides the staged copy; bootstraps before staged_image_start
+         *  fail the same way even though they report staged_start (M20). */
         boolean restartBlockedUntilReboot() {
-            return hasPendingModule() && split != null && !split.stagedStart();
+            return hasPendingModule() && split != null
+                && !(split.stagedImage() ? split.stagedImageStart() : split.stagedStart());
         }
 
         String restartBlockedMessage() {
@@ -550,11 +553,42 @@ final class Module {
 
     // A mirrored descriptor alone does not mean that a bootstrap exists.
     // The installer independently authenticates the descriptor and runtime.
+    // KernelSU up to 1.0.5 and the KernelSU Next overlayfs build up to 1.1.1
+    // keep the staged module in an unmounted modules_update.img (M20). Only
+    // the descriptor mirrored into the active directory stays readable, so a
+    // split package also needs a preparation record not yet taken over.
     static final String MANAGER_STATUS = """
         p=/data/adb/modules_update/minclash
         if [ -f "$p/module.prop" ] && { [ -e "$p/install-id" ] || [ -L "$p/install-id" ] ||
             ! grep -qx layout=split-v1 "$p/module.prop"; }; then
             sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "$p/module.prop"
+        elif [ ! -e "$p" ] && [ ! -L "$p" ]; then
+            (
+                a=/data/adb/modules/minclash
+                img=/data/adb/ksu/modules_update.img
+                rt=/data/adb/minclash/runtime
+                [ "$MODDIR" = "$a" ] && [ ! -L "$a" ] && [ -f "$img" ] && [ ! -L "$img" ] &&
+                    [ -f "$a/update" ] && [ ! -L "$a/update" ] &&
+                    [ -f "$a/module.prop" ] && [ ! -L "$a/module.prop" ] &&
+                    grep -qx id=minclash "$a/module.prop" || exit 0
+                if grep -qx layout=split-v1 "$a/module.prop"; then
+                    [ -d "$rt" ] && [ ! -L "$rt" ] && [ -f "$rt/latest-install" ] && [ ! -L "$rt/latest-install" ] &&
+                        latest=$(cat "$rt/latest-install") || exit 0
+                    if [ -f "$rt/next-install" ] && [ ! -L "$rt/next-install" ] &&
+                        read -r staged prior rest < "$rt/next-install" && [ "$prior" = "$latest" ]; then
+                        :  # An upgrade staged before the active bootstrap took it over.
+                    elif [ ! -e "$rt/state" ] && [ ! -L "$rt/state" ]; then
+                        staged=$latest  # A first installation not yet taken over.
+                    else
+                        exit 0
+                    fi
+                    case "$staged" in ''|*[!0-9a-f]*) exit 0 ;; esac
+                    [ "${#staged}" = 64 ] && [ -f "$rt/prepare-$staged" ] && [ ! -L "$rt/prepare-$staged" ] &&
+                        grep -qx "transaction=$staged" "$rt/prepare-$staged" || exit 0
+                fi
+                sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "$a/module.prop"
+                echo pending_image=1
+            )
         fi
         if [ "$MODDIR" = /data/adb/modules/minclash ] && [ ! -L "$MODDIR" ] &&
             [ ! -e "$MODDIR/control.sh" ] && [ ! -L "$MODDIR/control.sh" ] &&

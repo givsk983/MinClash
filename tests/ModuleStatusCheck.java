@@ -36,6 +36,15 @@ public final class ModuleStatusCheck {
         require(!Module.parseStatus("version=0.0.1\nstate=running\nenabled=1\npending=0.0.2\n").restartBlockedUntilReboot(),
             "legacy layout is not affected by M16");
         Module.parseStatus(live + "staged_start=1\n").requireRestartable();
+        require(Module.parseStatus(live + "pending=1.3.13\npending_image=1\nstaged_start=1\n").restartBlockedUntilReboot(),
+            "image staging blocks restart on bootstraps without staged_image_start (M20)");
+        require(!Module.parseStatus(live + "pending=1.3.13\npending_image=1\nstaged_start=1\nstaged_image_start=1\n")
+            .restartBlockedUntilReboot(), "fixed bootstrap restarts during image staging");
+        require(!Module.parseStatus(live + "pending=1.3.13\nstaged_start=1\nstaged_image_start=1\n").restartBlockedUntilReboot(),
+            "directory staging still relies on staged_start");
+        Module.Status legacyImage = Module.parseStatus("version=1.2.9\nrevision=40\nstate=running\nenabled=1\npending=1.3.13\npending_image=1\n");
+        require(legacyImage.split == null && legacyImage.hasPendingModule() && !legacyImage.restartBlockedUntilReboot(),
+            "image staging marker never turns a legacy install into a split one");
         Module.Status missingHelper = Module.parseStatus(split + prepared + "split_live=1\n");
         require(missingHelper.requiresProtectionCheck(), "missing first-use helper cannot disable checks");
         try { Module.firstPolicyScript(missingHelper.split); throw new AssertionError("missing identities"); }

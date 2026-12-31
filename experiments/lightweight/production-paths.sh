@@ -6,6 +6,9 @@ live=1
 data=$base
 active=/data/adb/modules/minclash
 pending=/data/adb/modules_update/minclash
+# KernelSU <= 1.0.5 and the KernelSU Next overlayfs build <= 1.1.1 stage
+# into this image and unmount it before the installer returns (M20).
+staged_image=/data/adb/ksu/modules_update.img
 old=$active
 rt=$data/runtime
 

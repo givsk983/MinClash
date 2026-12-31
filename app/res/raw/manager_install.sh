@@ -71,6 +71,12 @@ mc_receipt() (
         entries=$(find "$p" -mindepth 1 -maxdepth 1 -print) || exit 1
         [ -n "$entries" ] || p=/data/adb/modules/minclash
     fi
+    mc_dir_receipt "$p" && exit 0
+    [ "$p" = /data/adb/modules/minclash ] && mc_image_receipt
+)
+
+mc_dir_receipt() (
+    p=$1
     rt=/data/adb/minclash/runtime
     [ -d "$p" ] && [ ! -L "$p" ] && [ ! -L "$p/bootstrap" ] &&
         [ -f "$p/$marker" ] && [ ! -L "$p/$marker" ] &&
@@ -92,6 +98,43 @@ mc_receipt() (
         grep -qx "candidate=$candidate" "$rt/prepare-$id"
 )
 
+# KernelSU up to 1.0.5 and the KernelSU Next overlayfs build up to 1.1.1
+# stage into an ext4 image that is unmounted before the CLI returns (M20).
+# The staged files are then unreadable until reboot. Accept only an image
+# and installation record written during this command, plus the descriptor
+# the installer mirrors after customize.sh succeeds.
+mc_image_receipt() (
+    img=/data/adb/ksu/modules_update.img
+    a=/data/adb/modules/minclash
+    rt=/data/adb/minclash/runtime
+    [ "${manager:-}" = ksu ] && [ -f "$img" ] && [ ! -L "$img" ] &&
+        [ ! "$stage/module.zip" -nt "$img" ] &&
+        [ -d "$a" ] && [ ! -L "$a" ] &&
+        [ -f "$a/update" ] && [ ! -L "$a/update" ] &&
+        [ -f "$a/module.prop" ] && [ ! -L "$a/module.prop" ] &&
+        cmp -s "$stage/module.prop" "$a/module.prop" &&
+        [ ! -e "$a/disable" ] && [ ! -L "$a/disable" ] &&
+        [ ! -e "$a/remove" ] && [ ! -L "$a/remove" ] &&
+        [ -d "$rt" ] && [ ! -L "$rt" ] &&
+        [ -f "$rt/latest-install" ] && [ ! -L "$rt/latest-install" ] || exit 1
+    latest=$(cat "$rt/latest-install") || exit 1
+    if [ "$latest" != "${prior_latest:-}" ]; then
+        # A first installation issues a new latest-install.
+        id=$latest
+    else
+        # An upgrade issues next-install and keeps latest-install.
+        [ -f "$rt/next-install" ] && [ ! -L "$rt/next-install" ] &&
+            read -r id prior snapshot < "$rt/next-install" &&
+            [ "$id" != "${prior_next:-}" ] && [ "$prior" = "$latest" ] || exit 1
+    fi
+    case "$id" in *[!0-9a-f]*) exit 1 ;; esac
+    [ "${#id}" = 64 ] && [ "$id" != "$prior_id" ] &&
+        [ -f "$rt/prepare-$id" ] && [ ! -L "$rt/prepare-$id" ] &&
+        [ ! "$stage/module.zip" -nt "$rt/prepare-$id" ] &&
+        grep -qx "transaction=$id" "$rt/prepare-$id" &&
+        grep -qx "candidate=$candidate" "$rt/prepare-$id"
+)
+
 mc_install() {
     mc_select || return 1
     prior_id=
@@ -102,6 +145,17 @@ mc_install() {
             prior_id=$(cat "$active/install-id") || return 1
         fi
         unzip -p "$stage/module.zip" bootstrap/files.sha256 > "$stage/expected" || return 1
+        unzip -p "$stage/module.zip" module.prop > "$stage/module.prop" || return 1
+        # Image-mode managers leave only the installation record readable.
+        local record=/data/adb/minclash/runtime
+        prior_latest=
+        prior_next=
+        if [ -f "$record/latest-install" ] && [ ! -L "$record/latest-install" ]; then
+            prior_latest=$(cat "$record/latest-install") || return 1
+        fi
+        if [ -f "$record/next-install" ] && [ ! -L "$record/next-install" ]; then
+            prior_next=$(cut -d ' ' -f1 "$record/next-install") || return 1
+        fi
     fi
     # App Root output is capped at 32 KiB. Keep the last messages instead
     # of losing the diagnosis behind a verbose extraction listing. The

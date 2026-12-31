@@ -51,8 +51,9 @@ if [ -f "$boot/split-only-test" ] && [ -f "$data/.split-lab" ]; then
             exec /system/bin/sh "$boot/bootstrap/deploy.sh" "$1" ;;
         stop)
             : > "$data/runtime/stop-request" ;;
-        # This bootstrap still starts while a manager has a package staged (M16).
-        status|status-notification) echo split_lab=1; echo staged_start=1 ;;
+        # This bootstrap still starts while a manager has a package staged (M16),
+        # including image-mode managers that hide the staged copy (M20).
+        status|status-notification) echo split_lab=1; echo staged_start=1; echo staged_image_start=1 ;;
     esac
 fi
 case "$phase" in

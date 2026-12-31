@@ -7,10 +7,12 @@ import java.util.Set;
 record SplitStatus(int api, int selected, int running, int previous, int candidate,
                    String phase, String transaction, String error, boolean core,
                    String selectedId, String previousId, String candidateId, String failedId, boolean lab, boolean production, String bootstrapId, boolean mixed, boolean wifiHandoff, boolean privateDns, String resolverState,
-                   boolean testBootstrap, boolean testUpgrade, int observedRevision, boolean stagedStart) {
+                   boolean testBootstrap, boolean testUpgrade, int observedRevision, boolean stagedStart,
+                   boolean stagedImage, boolean stagedImageStart) {
     private static final Set<String> FIELDS = Set.of("test_upgrade", "test_bootstrap", "observed_revision", "system_dns", "bootstrap_id", "split_live", "split_lab", "layout", "bootstrapApi", "runtime_revision",
             "running_revision", "previous_revision", "candidate_revision", "update_phase",
-            "transaction_id", "last_error", "selected_id", "previous_id", "candidate_id", "failed_id", "staged_start");
+            "transaction_id", "last_error", "selected_id", "previous_id", "candidate_id", "failed_id", "staged_start",
+            "pending_image", "staged_image_start");
 
     static SplitStatus parse(String output, boolean core) {
         var fields = new HashMap<String, String>();
@@ -25,8 +27,9 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
             if (key.endsWith("_id") && !value.matches("[0-9a-f]{64}")
                     && !(key.equals("transaction_id") && value.equals("-"))) invalid = true;
         }
-        // Standalone cores also report system_dns, independently of the install layout.
-        if (fields.isEmpty() || fields.size() == 1 && fields.containsKey("system_dns")) return null;
+        // Standalone cores also report system_dns, and manager status reports
+        // pending_image for any staged package, independently of the install layout.
+        if (fields.keySet().stream().allMatch(key -> key.equals("system_dns") || key.equals("pending_image"))) return null;
         String phase = fields.getOrDefault("update_phase", "repair");
         if (invalid || fields.containsKey("split_live") && fields.containsKey("split_lab") || !"split-v1".equals(fields.get("layout"))
                 || !Set.of("stable", "prepared", "switching", "verifying", "confirmed", "rollback", "repair").contains(phase))
@@ -39,7 +42,8 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
                 identity(fields.get("candidate_id")), identity(fields.get("failed_id")), "1".equals(fields.get("split_lab")) || "1".equals(fields.get("split_live")), "1".equals(fields.get("split_live")),
                 identity(fields.get("bootstrap_id")), supportsMix(output), supports(output, "wifi-handoff"), supports(output, "private-system-dns"), fields.getOrDefault("system_dns",""),
                 "1".equals(fields.get("test_bootstrap")), !invalid && "1".equals(fields.get("test_upgrade")), number(fields.get("observed_revision")),
-                "1".equals(fields.get("staged_start")));
+                "1".equals(fields.get("staged_start")), "1".equals(fields.get("pending_image")),
+                "1".equals(fields.get("staged_image_start")));
     }
 
     String resolverSummary() {

@@ -30,6 +30,27 @@
 
 <a id="split-m18-m19"></a>
 
+<a id="m20-image-receipt"></a>
+## M20 · 镜像模式 KernelSU 的安装确认
+
+待发布：App 安装回执与状态识别，模块 1.3.13（构建 65、修订 55）引导自检。依据为上游源码静态比对：KernelSU v1.0.5、KernelSU Next v1.1.1 `ksud_overlayfs` 在 `/data/adb/modules_update` 挂载 `update_tmp.img` 后运行安装脚本，返回前卸载并改名为 `/data/adb/ksu/modules_update.img`，安装脚本另把描述和 `update` 写入 `/data/adb/modules/minclash`。KernelSU v2.0+、Next v3.0+ 与 Next 旧 magic 版使用普通目录，回执路径不变。
+
+新回执在目录回执失败、暂存目录不可见时才启用，且仅限 KernelSU 系列。需同时满足：镜像为普通文件且不早于本次 ZIP；活动目录的描述与 ZIP 一致、有 `update` 且无 `disable`／`remove`；`latest-install` 相对安装前变化（首次安装），或 `next-install` 相对安装前变化且其上一记录等于 `latest-install`（升级）；对应 `prepare-<id>` 不早于 ZIP，交易号与内置运行组件一致，且不同于原活动目录的 `install-id`。
+
+**主机**　`python tests/manager-receipt-check.py` 以临时根目录替换 `/data/adb`，运行真实 `mc_install` 与模拟管理器，在 macOS bash、`/bin/sh`、dash 下 12/12 通过：目录暂存、镜像首次安装、镜像升级、镜像重复暂存通过；旧镜像与旧记录、`next-install` 未接续、候选不符、描述未同步、模块已禁用、镜像为符号链接、非 KernelSU 管理器被拒；安装命令非零退出但回执有效时仍报失败并提示勿重复安装。换回修改前脚本，镜像三项通过例与非零退出例失败，失败文本与用户提示一致。
+
+**状态识别**　`Module.MANAGER_STATUS` 在暂存目录不存在时，若活动目录为 `/data/adb/modules/minclash`、有普通文件 `modules_update.img` 与 `update`、描述为 `id=minclash`，则从已同步的描述读出待生效版本。分离式描述还须有未接管的记录：`next-install` 的上一记录等于 `latest-install`（升级），或尚无 `state` 时取 `latest-install`（首次安装），且对应 `prepare-<id>` 的交易号一致。非分离式旧包与目录模式相同，不要求记录。App 界面沿用原有待生效分支：显示已暂存、停止安装入口，分离式升级暂存且引导未输出 `staged_start` 时停止前确认（M16 同类）。
+
+`python tests/manager-status-check.py <SplitClientScripts 导出的 MANAGER_STATUS.sh>` 先确认从 Module.java 提取的脚本与 javac 编译后导出的一致，再在 bash、`/bin/sh`、dash 下各 13/13 通过：目录暂存、镜像首次安装（同时报告缺少引导）、镜像升级、镜像中的旧整包被识别；不完整暂存目录、已接管、无镜像、无 `update`、首次安装已有 `state`、缺少或不符的 `prepare`、镜像为符号链接、独立安装目录均不报告。换回修改前的 Module.java，三个识别例失败。2026-12-30 在 JDK 21、Android 36 平台包上编译全部 App 源码通过，ModuleStatusCheck 通过。
+
+**引导自检（模块 1.3.13 r55）**　`deploy.sh prepare` 在升级（写 `next-install`）时把新包 `module.prop` 原样保存为 `runtime/descriptor-<id>`。非 prepare 操作的自检在暂存目录不存在时，若 `paths.sh` 中的 `staged_image`（正式为 `/data/adb/ksu/modules_update.img`）为普通文件、活动目录有 `update`、`next-install` 的上一记录等于 `latest-install`，且活动描述与 `descriptor-<id>` 逐字节一致，才跳过 `module.prop` 一行，其余文件照常校验。状态输出新增 `staged_image_start=1`。App 的 `MANAGER_STATUS` 对镜像暂存另输出 `pending_image=1`，此时以 `staged_image_start` 代替 `staged_start` 判断停止前是否提醒；单独的 `pending_image` 不会让旧整包被当作分离式。
+
+本地测试包：取 4.6.9 发布的 `MinClash-Root-arm64-v1.3.12-rust-split.zip`（SHA-256 `163d4a1e…a4fc`，与发布 SHA256SUMS 一致），按 `split_package.production_script` 替换本树引导脚本、写入 1.3.13 描述和运行组件描述并重算清单，`verify_outer` 通过，SHA-256 `1b324416…bbbec`，运行组件二进制逐字节不变。未用正式构建流程产出，不可发布。
+
+`tests/split-install-check.py` 新增 `image_mirror`。macOS 上以临时 `stat -c` 转换脚本运行：本地 1.3.13 包全部通过，含暂存记录副本、无镜像拒绝、镜像暂存放行、无 `update`、副本不符、暂存目录可见、镜像为符号链接、已接管、其他引导文件被改拒绝；同脚本对 1.3.12 发布包在“prepare 记录新包描述”一步失败。`python -m unittest tests.test_split tests.test_build` 46 项通过、6 项因本机缺少历史发布包跳过。ModuleStatusCheck 新增镜像暂存四项断言，与 ModuleReleaseNotesCheck、ModuleUpdatePlanCheck、UpgradePreflightCheck、ShareCheck、RuntimeTaskCheck 均通过（后三项需在 android.jar 前加入 org.json 实现）；SplitPayloadCheck 需本地 `build/split-test` 未运行。`tests/manager-status-check.py` 13/13，并检查 `pending_image`。
+
+未覆盖：真实 KernelSU v1.0.5／Next v1.1.1 overlayfs 设备、Android mksh 与 BusyBox ash 下的执行、[隔离真机安装测试](android-reinstall-check.sh) 的镜像场景、镜像模式下的界面。仅当活动引导为 1.3.13 且新包同样写入描述副本时放行；从 1.3.12 及更早升级的那一次仍要重启后才能再启动 TUN，崩溃后的自动重启在此期间不受保护。镜像暂存期间引导看不到待装包，`offline.sh` 仍允许在线准备运行组件、守护进程的自动恢复照常运行，与目录暂存时的暂停不同，见 [M20](../KNOWN_ISSUES.md)。
+
 ## M18、M19 · 分离式运行组件的前台恢复与回退提示
 
 App 4.6.8（107）候选，仅 App 变更。2026-12-29 在 JDK 21、Android 36 平台包上编译全部 App Java 源码通过。主机 [ModuleStatusCheck](ModuleStatusCheck.java) 验证提交回执与前台决策分离、一次性消费、60 秒边界、任务替换、仅准备、异常回执、热点与停机阻断，以及升级、降级和同修订候选标识。ModuleUpdatePlanCheck、RuntimeTaskCheck、ProfileDiagnosticsCheck 通过。

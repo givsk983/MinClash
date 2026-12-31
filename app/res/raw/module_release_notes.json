@@ -1,5 +1,12 @@
 [
   {
+    "revision": 55,
+    "version": "1.3.13",
+    "changes": [
+      "兼容用镜像暂存模块的旧版 KernelSU 和 KernelSU Next：完整包已暂存、尚未重启时，停止 TUN 后可以重新启动，代理进程异常退出后也能自动恢复。"
+    ]
+  },
+  {
     "revision": 54,
     "version": "1.3.12",
     "changes": [

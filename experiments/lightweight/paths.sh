@@ -6,6 +6,7 @@ case "$base" in
         data=$base/data
         active=$base/active
         pending=$base/pending
+        staged_image=$base/modules_update.img
         old=$base/old ;;
     /data/adb/minclash)
         [ "$(id -u)" = 0 ] && [ ! -L "$base" ] &&
@@ -16,6 +17,7 @@ case "$base" in
         data=$base
         active=/data/adb/modules/minclash
         pending=/data/adb/modules_update/minclash
+        staged_image=/data/adb/ksu/modules_update.img
         old=$active ;;
     *) exit 1 ;;
 esac

@@ -67,10 +67,23 @@ boot=$mod/bootstrap
 # A manager staging the next package copies its module.prop over the active
 # one until reboot. Only accept that exact copy. These operations never read
 # the active descriptor, and every other active file is still checked.
+# Image-mode managers unmount the staged package before returning (M20).
+# Its prepare left a copy of the incoming descriptor beside next-install.
+# Only accept that copy while the upgrade is still waiting for takeover.
+image_mirror() (
+    absent "$pending" && regular "$staged_image" && regular "$mod/update" &&
+        regular "$rt/latest-install" && regular "$rt/next-install" || exit 1
+    read -r staged prior rest < "$rt/next-install" || exit 1
+    digest "$staged" && [ "$prior" = "$(cat "$rt/latest-install")" ] &&
+        regular "$rt/descriptor-$staged" && cmp -s "$mod/module.prop" "$rt/descriptor-$staged"
+)
 mirrored=0
-if [ "$1" != prepare ] && [ ! -L "$pending" ] && regular "$mod/module.prop" &&
-    regular "$pending/module.prop" && cmp -s "$mod/module.prop" "$pending/module.prop"; then
-    mirrored=1
+if [ "$1" != prepare ] && [ ! -L "$pending" ] && regular "$mod/module.prop"; then
+    if regular "$pending/module.prop" && cmp -s "$mod/module.prop" "$pending/module.prop"; then
+        mirrored=1
+    elif image_mirror; then
+        mirrored=1
+    fi
 fi
 # The payload is removed after preparation. Recheck the remaining bootstrap.
 (
@@ -403,6 +416,10 @@ if [ "$1" = prepare ]; then
     # A cancelled manager update can leave a preparation behind. Only the
     # latest complete record is eligible, even if an old directory reappears.
     if [ "$upgrade" = 1 ]; then
+        # An image-mode manager mirrors this descriptor into the active module
+        # and hides the staged copy until reboot. Keep the exact copy first.
+        cp "$mod/module.prop" "$tmp/descriptor"
+        mv "$tmp/descriptor" "$rt/descriptor-$tx"
         printf '%s %s %s\n' "$tx" "$prior" "$(file_digest "$state")" > "$tmp/latest"
         absent "$rt/next-install" || regular "$rt/next-install" || exit 1
         mv "$tmp/latest" "$rt/next-install"
