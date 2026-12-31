@@ -131,6 +131,7 @@ mc_image_receipt() (
     [ "${#id}" = 64 ] && [ "$id" != "$prior_id" ] &&
         [ -f "$rt/prepare-$id" ] && [ ! -L "$rt/prepare-$id" ] &&
         [ ! "$stage/module.zip" -nt "$rt/prepare-$id" ] &&
+        [ ! "$rt/prepare-$id" -nt "$img" ] &&
         grep -qx "transaction=$id" "$rt/prepare-$id" &&
         grep -qx "candidate=$candidate" "$rt/prepare-$id"
 )

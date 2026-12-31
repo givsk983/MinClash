@@ -59,9 +59,9 @@ def prepare(rt, tx):
 def image_fresh(adb, rt, a):
     write(a / "module.prop", NEW_PROP)
     write(a / "update")
-    write(adb / "ksu/modules_update.img")
     write(rt / "latest-install", NEW_ID)
     prepare(rt, NEW_ID)
+    write(adb / "ksu/modules_update.img")  # committed after prepare returns
 
 
 def image_upgrade(adb, rt, a):
@@ -70,12 +70,12 @@ def image_upgrade(adb, rt, a):
     write(a / "install-id", OLD_ID)
     write(a / "module.prop", NEW_PROP)  # mirrored by the installer
     write(a / "update")
-    write(adb / "ksu/modules_update.img")
     write(rt / "state", "phase=stable\n")
     write(rt / "latest-install", OLD_ID)
     prepare(rt, OLD_ID)
     write(rt / "next-install", f"{NEW_ID} {OLD_ID} {OTHER}\n")
     prepare(rt, NEW_ID)
+    write(adb / "ksu/modules_update.img")
 
 
 def then(*steps):
@@ -124,6 +124,11 @@ def main():
         write(a / "update")
         write(adb / "ksu/modules_update.img")
 
+    def stale_image(adb, rt, a):
+        # Left by an earlier install, or kept when this commit failed.
+        when = (rt / f"prepare-{NEW_ID}").stat().st_mtime - 60
+        os.utime(adb / "ksu/modules_update.img", (when, when))
+
     def bad_record(adb, rt, a):
         write(rt / f"prepare-{NEW_ID}", f"transaction={OTHER}\n")
 
@@ -137,6 +142,8 @@ def main():
     expect("first install already taken over not reported", then(image_fresh, stale_state), {"!pending=9.9.9"})
     expect("missing preparation not reported", then(image_fresh, rm(f"minclash/runtime/prepare-{NEW_ID}")), {"!pending=9.9.9"})
     expect("mismatched preparation not reported", then(image_fresh, bad_record), {"!pending=9.9.9"})
+    expect("image older than first-install preparation not reported", then(image_fresh, stale_image), {"!pending=9.9.9"})
+    expect("image older than upgrade preparation not reported", then(image_upgrade, stale_image), {"!pending=9.9.9"})
     expect("symlinked image not reported", then(image_fresh, symlink_image), {"!pending=9.9.9"})
     expect("legacy package staged in image reported", legacy, {"pending=1.2.9", "pending_revision=40"})
     expect("standalone directory ignores image", image_fresh, {"!pending=9.9.9", "!pending_image=1"}, moddir="minclash/standalone")

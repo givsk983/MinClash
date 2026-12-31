@@ -14,6 +14,7 @@ rt=$data/runtime
 
 # A removed bootstrap may have held the only copy of b.sha256. Bind the
 # surviving inner manifest to the exact published runtime ZIP before using it.
+# Add every published runtime here, including pre-releases (M10).
 released_manifest() (
     case "$1" in
         19d3ddaf9b37713f7bc060cda9fd0984a6aeb69f75dbf2c29eec6537e8051fac) hash=da07509aa99048bcd01932cdbc17ece856e4e03cb3549cb19b1b7eb1b0dfa0cf ;;
@@ -23,6 +24,10 @@ released_manifest() (
         a9a9f0d80bb0656fa295a42b4b7c7d4570143b0232ddedf297778ca9cf9845fa) hash=70261bbd684efa5f9a88ace684906e53bace74981fe02957aa9b792abed3059d ;;
         03cff8bf62c926cffbc782d5420e4bec3876a2a16288279653c06104dd9dab1d) hash=1b370c9236d8642a1ba446f346061539ab5c2fdb99b5a42012732955da5fe552 ;;
         2dc5cd91a452038a66b284a69db1fbcfab6885f8fc72fd9e2048c166baba5aeb) hash=dfb6b2533cc8006e914b9caa20883aba77f2bad0a4c07cdfacacfa507b4b19db ;;
+        873e9b9a261d867915fc89bd737c5b47189ec421ac5facfad23a2f3ae21cd636) hash=70a6175c1715b3c14e575a401fe5b9c5bbb190e8e37582e52397e384b1b55d8e ;;
+        8a9ec3471732bfeccb64088cae44fd553cc8e6d8e8b5d57acfa214983fd0c6c3) hash=e0f2139038dd3984507335d02aa76c3bcba458d77e8dafb5c5159b44357f6fa4 ;;
+        a81d0aca4ae8b33da05d05e43e2d0f3f1dd123fd4179b7bd2701135241797a27) hash=2767849a54ce070899051d1011f4d56fbbf6f0d9df1a009b1ae062d03c068b48 ;;
+        3e4ab3868507ee99cb74092ca87dae9a1ba215eb429393c5e032d7b2b7663505) hash=bf56cd31f8cdf7677007af0b2f86b9dfc9f9ecb99c9a2d804590104f37fdb8d2 ;;
         *) exit 1 ;;
     esac
     dir=$rt/versions/$1

@@ -75,6 +75,11 @@ case "$TEST_CASE" in
         printf %s "$TEST_NEW" > "$rt/latest-install"
         mirror
         ln -s "$TEST_ROOT/elsewhere.img" "$adb/ksu/modules_update.img" ;;
+    image-uncommitted)
+        # The image predates this prepare: the manager kept an earlier one.
+        prepare "$TEST_NEW"
+        printf %s "$TEST_NEW" > "$rt/latest-install"
+        mirror ;;
     stale) ;;
     dir)
         p=$adb/modules_update/minclash
@@ -159,6 +164,15 @@ def stale_state(adb, rt, stage):
         os.utime(path, (old, old))
 
 
+def earlier_image(adb, rt, stage):
+    # The ZIP predates the image, so only the preparation order can tell.
+    now = stage.joinpath("module.zip").stat().st_mtime
+    os.utime(stage / "module.zip", (now - 120, now - 120))
+    image = adb / "ksu/modules_update.img"
+    image.write_bytes(b"")
+    os.utime(image, (now - 60, now - 60))
+
+
 def main():
     failures = []
 
@@ -173,6 +187,8 @@ def main():
     expect("image-mode upgrade keeps latest-install", *run("image-upgrade", setup=upgrade_state), True)
     expect("image-mode retry issues new next-install", *run("image-upgrade", setup=retry_state), True)
     expect("stale image and record rejected", *run("stale", setup=stale_state), False, "未确认本次安装记录")
+    expect("image older than this preparation rejected",
+           *run("image-uncommitted", setup=earlier_image), False, "未确认本次安装记录")
     expect("next-install not chained to latest-install rejected",
            *run("image-prior-mismatch", setup=upgrade_state), False, "未确认本次安装记录")
     expect("candidate from another runtime rejected", *run("image-candidate"), False, "未确认本次安装记录")

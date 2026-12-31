@@ -583,7 +583,9 @@ final class Module {
                         exit 0
                     fi
                     case "$staged" in ''|*[!0-9a-f]*) exit 0 ;; esac
+                    # The manager commits the image after prepare, so an older image is stale.
                     [ "${#staged}" = 64 ] && [ -f "$rt/prepare-$staged" ] && [ ! -L "$rt/prepare-$staged" ] &&
+                        [ ! "$rt/prepare-$staged" -nt "$img" ] &&
                         grep -qx "transaction=$staged" "$rt/prepare-$staged" || exit 0
                 fi
                 sed -n -e 's/^version=/pending=/p' -e 's/^revision=/pending_revision=/p' "$a/module.prop"

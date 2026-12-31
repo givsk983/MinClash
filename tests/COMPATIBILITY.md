@@ -1,5 +1,15 @@
 # 兼容性回归矩阵
 
+## 4.6.11 候选主机复核
+
+2026-12-31，未构建发布包。测试包按 4.6.10 发布的 1.3.13 分离包，替换本树引导脚本和 1.3.14 描述后重算清单（`verify_outer` 通过，SHA-256 `49da2434454e62b5`），运行组件二进制不变，不可发布。
+
+- **已发布清单（M10 复发）**：从 GitHub 下载 4.6.0–4.6.10 的分离包，与各版 SHA256SUMS 核对一致，从中取 1.3.10–1.3.13 的模块描述摘要、运行包摘要和内层 `runtime.sha256` 摘要补入。[split-install-check.py](split-install-check.py) 对 1.3.3–1.3.13 每个发布包新增“首次安装未重启再装”，并把占位和丢失目录重装扩到全部发布包，1.3.14 测试包全部通过。同脚本对 1.3.13 发布包：未重启再装 1.3.10–1.3.12 时报 “Legacy files do not match a supported release”，占位目录重装报 A03。`python -m unittest tests.test_split tests.test_build` 46 项通过、2 项因缺少 4.5.x 历史整包跳过，发布清单检查覆盖 4.6.0–4.6.10。
+- **镜像时间核对（M20）**：见 [M20](#m20-image-receipt)。
+- Java 检查：ModuleStatusCheck、ModuleReleaseNotesCheck、ModuleUpdatePlanCheck、UpgradePreflightCheck、ShareCheck、RuntimeTaskCheck 通过。SplitPayloadCheck 未运行。
+
+未做真机测试。
+
 ## 4.6.10 预发布包复核
 
 2026-12-31，`python3 build.py --release` 构建。本机缺少可用的 Android CMake 交叉编译环境，boring-sys 无法编译，因此先确认 meow-rs 源码、补丁和辅助程序自 4.6.9 起未改动，再复用 4.6.9 发布包中的 `bin/meow`、`libc++_shared.so` 和许可证（对照 `SHA256SUMS-4.6.9.txt` 校验），其余部分照常构建。APK 为 io.minclash.app、4.6.10（109），签名证书与项目发布证书一致。内嵌完整模块与独立分离包一致，内层运行组件与独立运行包一致，模块描述与运行描述均为 1.3.13（65，r55）。与 1.3.12 相比，运行包只改了描述和摘要。分离包改动为引导、`deploy.sh`、`paths.sh`、`control.sh`、描述、摘要和内层运行包。源码归档与 1.3.12 逐字节相同，仅改名。完整摘要见发布附件 `SHA256SUMS-4.6.10.txt`。
@@ -52,7 +62,7 @@ App 4.6.10（109）预发布：安装回执与状态识别；模块 1.3.13（构
 
 **主机**　`python tests/manager-receipt-check.py` 以临时根目录替换 `/data/adb`，运行真实 `mc_install` 与模拟管理器，在 macOS bash、`/bin/sh`、dash 下 12/12 通过：目录暂存、镜像首次安装、镜像升级、镜像重复暂存通过；旧镜像与旧记录、`next-install` 未接续、候选不符、描述未同步、模块已禁用、镜像为符号链接、非 KernelSU 管理器被拒；安装命令非零退出但回执有效时仍报失败并提示勿重复安装。换回修改前脚本，镜像三项通过例与非零退出例失败，失败文本与用户提示一致。
 
-**状态识别**　`Module.MANAGER_STATUS` 在暂存目录不存在时，若活动目录为 `/data/adb/modules/minclash`、有普通文件 `modules_update.img` 与 `update`、描述为 `id=minclash`，则从已同步的描述读出待生效版本。分离式描述还须有未接管的记录：`next-install` 的上一记录等于 `latest-install`（升级），或尚无 `state` 时取 `latest-install`（首次安装），且对应 `prepare-<id>` 的交易号一致。非分离式旧包与目录模式相同，不要求记录。App 界面沿用原有待生效分支：显示已暂存、停止安装入口，分离式升级暂存且引导未输出 `staged_start` 时停止前确认（M16 同类）。
+**状态识别**　`Module.MANAGER_STATUS` 在暂存目录不存在时，若活动目录为 `/data/adb/modules/minclash`、有普通文件 `modules_update.img` 与 `update`、描述为 `id=minclash`，则从已同步的描述读出待生效版本。分离式描述还须有未接管的记录：`next-install` 的上一记录等于 `latest-install`（升级），或尚无 `state` 时取 `latest-install`（首次安装），且对应 `prepare-<id>` 的交易号一致。非分离式旧包与目录模式相同，不要求记录。App 界面沿用原有待生效分支：显示已暂存、停止安装入口。分离式升级暂存时，若引导未输出对应能力（目录暂存看 `staged_start`，镜像暂存看 `staged_image_start`），停止前确认（M16 同类）。
 
 `python tests/manager-status-check.py <SplitClientScripts 导出的 MANAGER_STATUS.sh>` 先确认从 Module.java 提取的脚本与 javac 编译后导出的一致，再在 bash、`/bin/sh`、dash 下各 13/13 通过：目录暂存、镜像首次安装（同时报告缺少引导）、镜像升级、镜像中的旧整包被识别；不完整暂存目录、已接管、无镜像、无 `update`、首次安装已有 `state`、缺少或不符的 `prepare`、镜像为符号链接、独立安装目录均不报告。换回修改前的 Module.java，三个识别例失败。2026-12-30 在 JDK 21、Android 36 平台包上编译全部 App 源码通过，ModuleStatusCheck 通过。
 
@@ -61,6 +71,8 @@ App 4.6.10（109）预发布：安装回执与状态识别；模块 1.3.13（构
 本地测试包：取 4.6.9 发布的 `MinClash-Root-arm64-v1.3.12-rust-split.zip`（SHA-256 `163d4a1e…a4fc`，与发布 SHA256SUMS 一致），按 `split_package.production_script` 替换本树引导脚本、写入 1.3.13 描述和运行组件描述并重算清单，`verify_outer` 通过，SHA-256 `1b324416…bbbec`，运行组件二进制逐字节不变。未用正式构建流程产出，不可发布。
 
 `tests/split-install-check.py` 新增 `image_mirror`。macOS 上以临时 `stat -c` 转换脚本运行：本地 1.3.13 包全部通过，含暂存记录副本、无镜像拒绝、镜像暂存放行、无 `update`、副本不符、暂存目录可见、镜像为符号链接、已接管、其他引导文件被改拒绝；同脚本对 1.3.12 发布包在“prepare 记录新包描述”一步失败。`python -m unittest tests.test_split tests.test_build` 46 项通过、6 项因本机缺少历史发布包跳过。ModuleStatusCheck 新增镜像暂存四项断言，与 ModuleReleaseNotesCheck、ModuleUpdatePlanCheck、UpgradePreflightCheck、ShareCheck、RuntimeTaskCheck 均通过（后三项需在 android.jar 前加入 org.json 实现）；SplitPayloadCheck 需本地 `build/split-test` 未运行。`tests/manager-status-check.py` 13/13，并检查 `pending_image`。
+
+**4.6.11 / 1.3.14 r56 候选：镜像时间核对**　2026-12-31 外部审查（Gemini）指出旧镜像会被当作本次暂存。回执另要求 `prepare-<id>` 不晚于镜像，状态识别同样要求 `prepare-<staged>` 不晚于镜像，引导自检 `image_mirror` 要求 `descriptor-<id>` 不晚于镜像。依据是管理器在安装脚本返回后才卸载并提交镜像，镜像的修改时间不早于安装期间写下的记录，该假设未上机核实。新增用例：回执“镜像早于本次准备”被拒，manager-receipt-check 13/13；状态识别首次安装、升级两种旧镜像不报告，manager-status-check 15/15，与 javac 导出脚本一致；`image_mirror` 旧镜像拒绝、重新提交后放行。三项均在 bash、`/bin/sh`、dash 下通过，换回修改前脚本或 1.3.13 发布包时新增用例失败。
 
 未覆盖：真实 KernelSU v1.0.5／Next v1.1.1 overlayfs 设备、Android mksh 与 BusyBox ash 下的执行、[隔离真机安装测试](android-reinstall-check.sh) 的镜像场景、镜像模式下的界面。仅当活动引导为 1.3.13 且新包同样写入描述副本时放行；从 1.3.12 及更早升级的那一次仍要重启后才能再启动 TUN，崩溃后的自动重启在此期间不受保护。镜像暂存期间引导看不到待装包，`offline.sh` 仍允许在线准备运行组件、守护进程的自动恢复照常运行，与目录暂存时的暂停不同，见 [M20](../KNOWN_ISSUES.md)。
 

@@ -285,10 +285,35 @@ def image_mirror():
         assert not checked(), "next-install already taken over"
         (rt / "latest-install").write_bytes(latest)
         assert checked(), "restored image staging"
+        when = descriptor.stat().st_mtime - 60
+        os.utime(image, (when, when))
+        assert not checked(), "image older than the recorded copy is stale"
+        image.touch()
+        assert checked(), "image committed after prepare"
         control = active / "control.sh"
         control.write_bytes(control.read_bytes() + b"# modified\n")
         assert not checked(), "mirrored descriptor does not excuse other files"
         print("PASS image-mode staging keeps active self-check (M20)", flush=True)
+
+
+def unrebooted_reinstall(path):
+    # M10: a first install of a published release is staged and the phone
+    # has not rebooted. The manager left only that release's descriptor and
+    # update marker in the active directory. A newer package must still stage.
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
+        work = Path(tmp)
+        stage, active, rt = work / "pending", work / "active", work / "runtime"
+        fixture(new, stage, published=True)
+        (work / "uuid").write_bytes(os.urandom(32))
+        (work / "protection.json").write_bytes(b'{"policy":{"strictDns":true}}')
+        active.mkdir()
+        with ZipFile(path) as z:
+            (active / "module.prop").write_bytes(z.read("module.prop"))
+        (active / "update").touch()
+        run(work, "pending/bootstrap/deploy.sh", "prepare")
+        assert (rt / "latest-install").read_bytes() == (stage / "install-id").read_bytes()
+        assert not (rt / "state").exists()
+        print("PASS reinstall before reboot over", path.name, flush=True)
 
 
 def start_lock_wait():
@@ -509,10 +534,14 @@ nova_first_install()
 staged_mirror()
 image_mirror()
 start_lock_wait()
-for release in ("4.6.6", "4.6.5", "4.6.4", "4.6.3", "4.6.2", "4.6.1", "4.6.0"):
+PUBLISHED = ("4.6.10", "4.6.9", "4.6.8", "4.6.7", "4.6.6", "4.6.5", "4.6.4",
+             "4.6.3", "4.6.2", "4.6.1", "4.6.0")
+for release in PUBLISHED:
     path = next((ROOT / "dist" / ("release-" + release)).glob("*rust-split.zip"), None)
     if path:
-        scenario(path, release in ("4.6.6", "4.6.4", "4.6.3", "4.6.1"), orphan=True)
+        unrebooted_reinstall(path)
+        scenario(path, release in ("4.6.10", "4.6.9", "4.6.8", "4.6.7",
+                                   "4.6.6", "4.6.4", "4.6.3", "4.6.1"), orphan=True)
 legacy = next((ROOT / "dist/release-4.5.9").glob("*-rust.zip"), None)
 if legacy:
     legacy_migration(legacy)

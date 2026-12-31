@@ -70,12 +70,15 @@ boot=$mod/bootstrap
 # Image-mode managers unmount the staged package before returning (M20).
 # Its prepare left a copy of the incoming descriptor beside next-install.
 # Only accept that copy while the upgrade is still waiting for takeover.
+# The manager commits the image after prepare returns, so an image older
+# than the copy is left over from an earlier install or failed commit.
 image_mirror() (
     absent "$pending" && regular "$staged_image" && regular "$mod/update" &&
         regular "$rt/latest-install" && regular "$rt/next-install" || exit 1
     read -r staged prior rest < "$rt/next-install" || exit 1
     digest "$staged" && [ "$prior" = "$(cat "$rt/latest-install")" ] &&
-        regular "$rt/descriptor-$staged" && cmp -s "$mod/module.prop" "$rt/descriptor-$staged"
+        regular "$rt/descriptor-$staged" && [ ! "$rt/descriptor-$staged" -nt "$staged_image" ] &&
+        cmp -s "$mod/module.prop" "$rt/descriptor-$staged"
 )
 mirrored=0
 if [ "$1" != prepare ] && [ ! -L "$pending" ] && regular "$mod/module.prop"; then
@@ -172,8 +175,9 @@ placeholder() {
     absent "$1/module.prop" && return 0
     regular "$1/module.prop" || return 1
     cmp -s "$1/module.prop" "$mod/module.prop" && return 0
-    # Exact published split descriptors 1.3.3 through 1.3.9. These are
+    # Exact published split descriptors 1.3.3 through 1.3.13. These are
     # only metadata. check_install and released_manifest still verify state.
+    # Add every published descriptor here, including pre-releases (M10).
     case "$(file_digest "$1/module.prop")" in
         baed5cdd0830df2562155afc602d9a66e1ce1d95128c565474f94c103ed1c7f1|\
         44e1951582d24b6555d82812a28d90b70734bac5946288404c9fa8cfecdf2d97|\
@@ -181,7 +185,11 @@ placeholder() {
         779aa575894f662b25c1ef7dfb08c94bc356a213e0e445ccb66d4f97356e766e|\
         d51c9adf194fc641ae80891c5019a7e4c298462908ea16cb9580cce7d01dffe9|\
         1be9504f47804dd124954351f8345f5873abdd10fafcb20dcac514f91013e7e3|\
-        d46b7e2fec6d7fbabde84d6838b7562c8fa2ce069e0aaec7afc80db6b031e6c6) return 0 ;;
+        d46b7e2fec6d7fbabde84d6838b7562c8fa2ce069e0aaec7afc80db6b031e6c6|\
+        ecd9598a72511c91cbaec9243b9608a1b2aab96ab6c4484f196231864bbe8edc|\
+        6910970d255871e34d1b88016f58fecd6be68683f4703979fc6c2ce584f88a1a|\
+        471d9d469187d0d8aaff336d5d6037feabb04f5d6eb75f84ce3ad8ec346291b2|\
+        1a3afafe5ea06ef3e09799fa5763ed2d083a4a8cbca28e12ee965b2ccce0da23) return 0 ;;
         *) return 1 ;;
     esac
 }

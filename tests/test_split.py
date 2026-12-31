@@ -64,7 +64,8 @@ class SplitCheck(unittest.TestCase):
         files = self.files | {"module.prop": pkg.COMPONENT}
         new, _ = pkg.build_production(pkg.pack(files), b"dex\n035")
         incoming = pkg.verify_outer(new, pkg.digest(new), True)
-        for patch_number in range(4):
+        # Every published split release, including pre-releases (M10).
+        for patch_number in range(11):
             directory = build.ROOT / f"dist/release-4.6.{patch_number}"
             with self.subTest(release=directory.name):
                 archive = next(directory.glob("*-rust-split.zip"), None)
