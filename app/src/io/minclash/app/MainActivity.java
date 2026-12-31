@@ -1308,7 +1308,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void checkNetwork(boolean manual) {
         if (!visible || selectedPage != 0 || networkChecksPending != 0) return;
-        if (busy) {
+        if (busy || !manual && splitTaskActive()) {
             scheduleLatency(2500);
             return;
         }
@@ -1562,6 +1562,13 @@ public final class MainActivity extends ThemedActivity {
             return;
         }
         runSplitAction(SplitActions.Action.APPLY, true, false);
+    }
+
+    /** Runtime tasks take update.lock without waiting, so read-only probes must not hold it meanwhile (M21). */
+    private boolean splitTaskActive() {
+        return submittingAction != null || !autoApplyTransaction().isEmpty()
+            || SplitActions.compatible(status, bundledModule) && splitQueryFailures < SplitActions.QUERY_LIMIT
+                && appPreferences().getBoolean("split.pending", false);
     }
 
     private static boolean hasProxyControl(Module.Status status) {
@@ -5173,7 +5180,10 @@ public final class MainActivity extends ThemedActivity {
             splitReceipt = null;
             submittingAction = action;
             submittingAutoApply = chainApply;
-            execute("", true, () -> SplitActions.run(getApplicationContext(),
+            // Only actions that replace the live session need fresh latency checks afterwards.
+            // Automatic checks hold update.lock shared for seconds and would make the next task busy.
+            boolean liveChange = action == SplitActions.Action.APPLY || action == SplitActions.Action.RESTORE;
+            execute("", liveChange, () -> SplitActions.run(getApplicationContext(),
                 appPreferences(), action, snapshot, bundledModule, chainApply), error -> {
                     submittingAction = null;
                     submittingAutoApply = false;
@@ -5470,7 +5480,10 @@ public final class MainActivity extends ThemedActivity {
         renderConnection(installed, pending, enabled);
         String setup = moduleUpdateReady() ? "发现模块更新 · " + bundledModule.version() + " · 查看更新"
             : splitApplyReady() ? status.split.candidateLabel() + " · 点击立即生效"
-            : !autoApplyTransaction().isEmpty() ? "正在准备新运行组件，完成后将自动生效…"
+            : submittingAction != null ? taskSummary()
+            : !autoApplyTransaction().isEmpty() ? (splitReceipt != null && splitReceipt.status().equals("done")
+                && autoApplyTransaction().equals(splitReceipt.transaction())
+                ? "组件已准备，等待代理就绪后自动生效…" : "正在准备新运行组件，完成后将自动生效…")
             : splitPreparedWaiting() ? (status.sharing()
                 ? status.split.candidateLabel() + " · 关闭热点共享后可立即生效"
                 : status.split.candidateLabel() + " · 下次启动代理时生效")

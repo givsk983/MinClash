@@ -71,9 +71,12 @@ App 4.6.12（111）本地测试包，仅 App 变更，模块和引导未改。20
 | 文件 | SHA-256 前 16 位 |
 |---|---|
 | MinClash-4.6.12-test.apk | `6ece45888349d13a` |
+| MinClash-4.6.12-test2.apk（含外部审查修正，同为 4.6.12（111）） | `f455d94f8fcba9d0` |
 | 内嵌 1.3.14 分离包（与发布附件一致） | `7058c56d78d13037` |
 
 主机 [ModuleStatusCheck](ModuleStatusCheck.java) 新增以下检查：前台观察到准备仍在进行时窗口顺延，只认同一任务号，过期后不会恢复。同意范围限同一候选、10 分钟内，仅准备、失败回执和之后的新提交都会清除。准备完成时 TUN 处于 starting、waiting_network 或核心未报告，判为等待；热点共享仍判停止。`system_dns` 不同不影响状态比较，交易号或运行状态不同仍视为已变化。busy 判定仅限 failed/busy。原有 M18 用例全部保留。RuntimeTaskCheck 通过。其余主机 Java 检查的结果与改动前一致，部分检查因本机缺 org.json 或 `build/split-test` 夹具在改动前后都不能运行。
+
+**外部审查（第二轮改动）**　2026-12-31 交 Gemini Neon（high）只读审查提交 a291b4c。核实无误的项：引导在取得 update.lock 前不改状态、离开 starting 即已持锁、`discardUpload` 不会删除仍在使用的文件、`sameUpdateState` 的 26 个字段顺序正确、`run()` 在工作线程上执行、WAIT 最长等到 60 秒。已修正以下问题：对已同意候选的 APPLY 提交会清除同意；UPDATE 提交后首页 3 路测速长时间持共享锁；最后一次被拒的上传目录未清理；重试间状态变化被报告为 busy；`settle()` 遇到一次查询失败就停止等待；提交期间和 TUN 重连等待期间首页提示条不准确；CHANGELOG 与同意期限描述矛盾。新增 ModuleStatusCheck 用例，ModuleStatusCheck 与 RuntimeTaskCheck 通过。
 
 **行为变化**　[M18 隔离实测](#split-m18-m19)中「首次回执为 running，约 60.7 秒超时后保留手动入口」一条，现改为：App 在前台持续看到 running 时继续等待，收到 prepared 后自动生效。后台超过 60 秒或进程重启仍需手动。
 

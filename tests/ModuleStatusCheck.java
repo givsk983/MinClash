@@ -443,6 +443,14 @@ public final class ModuleStatusCheck {
         require(consent.consume(tx) && consent.consented(tx, 120_000) && !consent.consented(otherTx, 120_000)
             && !consent.consented("", 120_000) && !consent.consented(tx, 100 + SplitActions.AutoApplyRequest.CONSENT + 1),
             "accepted update-and-apply skips the second prompt only for the same candidate, for a bounded time");
+        var busyApply = new RuntimeTaskStatus(otherTx, attempt, "failed", "failed", "busy", "", "");
+        consent.submitted(otherTx, false, busyApply, 130_000, true);
+        require(consent.consented(tx, 140_000) && consent.current(otherTx, 140_000).isEmpty(),
+            "a failed apply of the consented candidate keeps one-tap apply");
+        var expiring = new SplitActions.AutoApplyRequest();
+        expiring.submitted(tx, true, runningReceipt, 100);
+        require(expiring.current(tx, 90_000).isEmpty() && expiring.takeTimeout(tx) && expiring.consented(tx, 90_000),
+            "the 60 second auto-apply window ends before the 10 minute consent");
         consent.submitted(tx, false, preparedReceipt, 100);
         require(!consent.consented(tx, 200), "prepare-only or a later submission clears consent");
         consent.submitted(tx, true, new RuntimeTaskStatus(tx, attempt, "failed", "failed", "busy", "", ""), 100);
@@ -450,10 +458,12 @@ public final class ModuleStatusCheck {
 
         Module.Status restarting = Module.parseStatus(base + "state=starting\n");
         Module.Status waitingNetwork = Module.parseStatus(base + "state=waiting_network\n");
+        Module.Status retrying = Module.parseStatus(base + "state=retrying\n");
         Module.Status coreMissing = Module.parseStatus(base + "state=running\n");
         Module.Status hotspotRestarting = Module.parseStatus(base + "state=starting\nhotspot_enabled=1\n");
         require(SplitActions.nextAutoApply(tx, preparedReceipt, restarting, bundle) == SplitActions.AutoApply.WAIT
             && SplitActions.nextAutoApply(tx, preparedReceipt, waitingNetwork, bundle) == SplitActions.AutoApply.WAIT
+            && SplitActions.nextAutoApply(tx, preparedReceipt, retrying, bundle) == SplitActions.AutoApply.WAIT
             && SplitActions.nextAutoApply(tx, preparedReceipt, coreMissing, bundle) == SplitActions.AutoApply.WAIT,
             "a briefly restarting TUN keeps the prepared candidate waiting instead of dropping auto-apply");
         require(SplitActions.nextAutoApply(tx, preparedReceipt, hotspotRestarting, bundle) == SplitActions.AutoApply.STOP,
