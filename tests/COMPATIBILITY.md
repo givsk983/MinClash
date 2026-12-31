@@ -1,5 +1,18 @@
 # 兼容性回归矩阵
 
+## 4.6.10 预发布包复核
+
+2026-12-31，`python3 build.py --release` 构建。本机缺少可用的 Android CMake 交叉编译环境，boring-sys 无法编译，因此先确认 meow-rs 源码、补丁和辅助程序自 4.6.9 起未改动，再复用 4.6.9 发布包中的 `bin/meow`、`libc++_shared.so` 和许可证（对照 `SHA256SUMS-4.6.9.txt` 校验），其余部分照常构建。APK 为 io.minclash.app、4.6.10（109），签名证书与项目发布证书一致。内嵌完整模块与独立分离包一致，内层运行组件与独立运行包一致，模块描述与运行描述均为 1.3.13（65，r55）。与 1.3.12 相比，运行包只改了描述和摘要。分离包改动为引导、`deploy.sh`、`paths.sh`、`control.sh`、描述、摘要和内层运行包。源码归档与 1.3.12 逐字节相同，仅改名。完整摘要见发布附件 `SHA256SUMS-4.6.10.txt`。
+
+| 文件 | SHA-256 前 16 位 |
+|---|---|
+| MinClash.apk | `5251f169be58e74b` |
+| 1.3.13（65，r55）分离包 | `8139604e4c34f406` |
+| 1.3.13 运行包 | `3e4ab3868507ee99` |
+| meow-rs 0.30.0 补丁后源码 | `26a41c27455a6f6c` |
+
+主机检查：[manager-receipt-check.py](manager-receipt-check.py) 12/12、[manager-status-check.py](manager-status-check.py) 13/13（bash、/bin/sh、dash），ModuleStatusCheck、ModuleReleaseNotesCheck、ModuleUpdatePlanCheck、UpgradePreflightCheck、ShareCheck、RuntimeTaskCheck 通过。Python 单测 46 项通过、6 项因缺少历史模块跳过。[split-install-check.py](split-install-check.py) 对发布分离包全部通过，含镜像自检。SplitPayloadCheck 未运行。**未做任何真机测试**，包括镜像模式设备、新版 KernelSU、Magisk 和 APatch 回归，mksh 和 BusyBox 也未测试，见 [M20](#m20-image-receipt)。
+
 ## 4.6.9 发布包复核
 
 2026-12-30，使用 `python3 build.py --release` 构建。APK 为 io.minclash.app、4.6.9（108），签名证书与项目发布证书一致。内嵌完整模块、独立分离包、运行组件、内置更新记录和补丁后源码归档相互核对一致。完整摘要见发布附件 `SHA256SUMS-4.6.9.txt`。运行包与下文共享功能真机测试所用的 `a81d0aca4ae8b33d` 逐字节相同。
@@ -33,7 +46,7 @@
 <a id="m20-image-receipt"></a>
 ## M20 · 镜像模式 KernelSU 的安装确认
 
-待发布：App 安装回执与状态识别，模块 1.3.13（构建 65、修订 55）引导自检。依据为上游源码静态比对：KernelSU v1.0.5、KernelSU Next v1.1.1 `ksud_overlayfs` 在 `/data/adb/modules_update` 挂载 `update_tmp.img` 后运行安装脚本，返回前卸载并改名为 `/data/adb/ksu/modules_update.img`，安装脚本另把描述和 `update` 写入 `/data/adb/modules/minclash`。KernelSU v2.0+、Next v3.0+ 与 Next 旧 magic 版使用普通目录，回执路径不变。
+App 4.6.10（109）预发布：安装回执与状态识别；模块 1.3.13（构建 65、修订 55）引导自检。依据为上游源码静态比对：KernelSU v1.0.5、KernelSU Next v1.1.1 `ksud_overlayfs` 在 `/data/adb/modules_update` 挂载 `update_tmp.img` 后运行安装脚本，返回前卸载并改名为 `/data/adb/ksu/modules_update.img`，安装脚本另把描述和 `update` 写入 `/data/adb/modules/minclash`。KernelSU v2.0+、Next v3.0+ 与 Next 旧 magic 版使用普通目录，回执路径不变。
 
 新回执在目录回执失败、暂存目录不可见时才启用，且仅限 KernelSU 系列。需同时满足：镜像为普通文件且不早于本次 ZIP；活动目录的描述与 ZIP 一致、有 `update` 且无 `disable`／`remove`；`latest-install` 相对安装前变化（首次安装），或 `next-install` 相对安装前变化且其上一记录等于 `latest-install`（升级）；对应 `prepare-<id>` 不早于 ZIP，交易号与内置运行组件一致，且不同于原活动目录的 `install-id`。
 
