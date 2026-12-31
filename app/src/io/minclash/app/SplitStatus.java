@@ -46,6 +46,16 @@ record SplitStatus(int api, int selected, int running, int previous, int candida
                 "1".equals(fields.get("staged_image_start")));
     }
 
+    /** The private resolver reports its own health, e.g. "starting" to "ready 3", outside any update task. */
+    boolean sameUpdateState(SplitStatus other) {
+        return other != null && equals(new SplitStatus(other.api, other.selected, other.running, other.previous,
+                other.candidate, other.phase, other.transaction, other.error, other.core, other.selectedId,
+                other.previousId, other.candidateId, other.failedId, other.lab, other.production, other.bootstrapId,
+                other.mixed, other.wifiHandoff, other.privateDns, resolverState, other.testBootstrap,
+                other.testUpgrade, other.observedRevision, other.stagedStart, other.stagedImage,
+                other.stagedImageStart));
+    }
+
     String resolverSummary() {
         if (resolverState.matches("ready [0-9]+")) return "系统解析已隔离 " + resolverState.substring(6) + " 个 UID";
         return switch (resolverState) {

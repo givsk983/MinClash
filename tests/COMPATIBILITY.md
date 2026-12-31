@@ -61,7 +61,23 @@
 
 补齐 4.5.5–4.5.7、4.5.9 和 4.6.0–4.6.3 历史模块后，Python 测试 50/50 通过。ModuleStatusCheck、ModuleUpdatePlanCheck、RuntimeTaskCheck、ProfileDiagnosticsCheck、ModuleReleaseNotesCheck、ResolverNetworkCheck 和 private_dns_order.py 通过。下方分别记录隔离 App、正式包内核与热点验证范围。本轮未覆盖安装正式 APK 或刷入模块。
 
-<a id="split-m18-m19"></a>
+<a id="split-m21"></a>
+## M21 · 更新并生效退回手动
+
+App 4.6.12（111）本地测试包，仅 App 变更，模块和引导未改。2026-12-31 在 JDK 21、Android 36 平台包上编译全部 App Java 源码通过。
+
+测试包用 `python3 build.py --release --module-zip` 构建，内嵌 4.6.11 发布的 1.3.14（66，r56）分离包，未重新编译 Rust。APK 为 io.minclash.app、4.6.12（111），签名证书与项目发布证书一致，可覆盖安装 4.6.11。本地文件名为 `dist/MinClash-4.6.12-test.apk`。
+
+| 文件 | SHA-256 前 16 位 |
+|---|---|
+| MinClash-4.6.12-test.apk | `6ece45888349d13a` |
+| 内嵌 1.3.14 分离包（与发布附件一致） | `7058c56d78d13037` |
+
+主机 [ModuleStatusCheck](ModuleStatusCheck.java) 新增以下检查：前台观察到准备仍在进行时窗口顺延，只认同一任务号，过期后不会恢复。同意范围限同一候选、10 分钟内，仅准备、失败回执和之后的新提交都会清除。准备完成时 TUN 处于 starting、waiting_network 或核心未报告，判为等待；热点共享仍判停止。`system_dns` 不同不影响状态比较，交易号或运行状态不同仍视为已变化。busy 判定仅限 failed/busy。原有 M18 用例全部保留。RuntimeTaskCheck 通过。其余主机 Java 检查的结果与改动前一致，部分检查因本机缺 org.json 或 `build/split-test` 夹具在改动前后都不能运行。
+
+**行为变化**　[M18 隔离实测](#split-m18-m19)中「首次回执为 running，约 60.7 秒超时后保留手动入口」一条，现改为：App 在前台持续看到 running 时继续等待，收到 prepared 后自动生效。后台超过 60 秒或进程重启仍需手动。
+
+未覆盖：真机上撞锁的实际比例，busy 重试的次数和耗时，开启热点或保护时的重试，以及慢速存储上的完整准备时长。真机验证时可在通知栏控制开启、首页流量卡可见的状态下，连续做「更新并生效」，记录每次的任务回执和是否出现确认框。
 
 <a id="m20-image-receipt"></a>
 ## M20 · 镜像模式 KernelSU 的安装确认
@@ -86,6 +102,7 @@ App 4.6.10（109）预发布：安装回执与状态识别；模块 1.3.13（构
 
 未覆盖：真实 KernelSU v1.0.5／Next v1.1.1 overlayfs 设备、Android mksh 与 BusyBox ash 下的执行、[隔离真机安装测试](android-reinstall-check.sh) 的镜像场景、镜像模式下的界面。仅当活动引导为 1.3.13 且新包同样写入描述副本时放行；从 1.3.12 及更早升级的那一次仍要重启后才能再启动 TUN，崩溃后的自动重启在此期间不受保护。镜像暂存期间引导看不到待装包，`offline.sh` 仍允许在线准备运行组件、守护进程的自动恢复照常运行，与目录暂存时的暂停不同，见 [M20](../KNOWN_ISSUES.md)。
 
+<a id="split-m18-m19"></a>
 ## M18、M19 · 分离式运行组件的前台恢复与回退提示
 
 App 4.6.8（107）候选，仅 App 变更。2026-12-29 在 JDK 21、Android 36 平台包上编译全部 App Java 源码通过。主机 [ModuleStatusCheck](ModuleStatusCheck.java) 验证提交回执与前台决策分离、一次性消费、60 秒边界、任务替换、仅准备、异常回执、热点与停机阻断，以及升级、降级和同修订候选标识。ModuleUpdatePlanCheck、RuntimeTaskCheck、ProfileDiagnosticsCheck 通过。

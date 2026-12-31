@@ -106,6 +106,7 @@ public final class MainActivity extends ThemedActivity {
         splitReceipt = receipt;
         splitQueryFailures = 0;
         boolean running = receipt.status().equals("running");
+        if (running && fromPoll) SplitActions.AUTO_APPLY.observe(receipt.transaction(), SystemClock.elapsedRealtime());
         if (!running) appPreferences().edit().putBoolean("split.pending", false).apply();
         fastStatusUntil = SystemClock.elapsedRealtime() + 3000;
         if (!running
@@ -1541,7 +1542,7 @@ public final class MainActivity extends ThemedActivity {
         String transaction = autoApplyTransaction();
         if (transaction.isEmpty()) {
             if (SplitActions.AUTO_APPLY.takeTimeout(appPreferences().getString(SplitActions.LAST, ""))) {
-                showMessage(splitApplyReady() ? "自动切换已超时，请手动点击立即生效。" : "自动切换已超时，请查看运行组件状态。");
+                showMessage(splitApplyReady() ? "组件已准备，自动切换已超时。点首页提示条即可立即生效。" : "自动切换已超时，请查看运行组件状态。");
             }
             return;
         }
@@ -5152,7 +5153,10 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void runSplitAction(SplitActions.Action action) {
-        runSplitAction(action, false, false);
+        // The user already accepted the interruption with "update and apply" for this candidate.
+        boolean consented = action == SplitActions.Action.APPLY && status != null && status.split != null
+            && SplitActions.AUTO_APPLY.consented(status.split.transaction(), SystemClock.elapsedRealtime());
+        runSplitAction(action, consented, false);
     }
 
     private void runSplitAction(SplitActions.Action action, boolean confirmed, boolean autoApply) {

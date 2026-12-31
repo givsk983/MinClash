@@ -428,6 +428,49 @@ public final class ModuleStatusCheck {
             require(request.current(tx, 101).isEmpty(), "unexpected receipt never arms");
         }
 
+        // M21: a slow preparation watched in the foreground must not lose the user's "update and apply".
+        var slow = new SplitActions.AutoApplyRequest();
+        slow.submitted(tx, true, runningReceipt, 100);
+        slow.observe(otherTx, 50_000);
+        slow.observe(tx, 50_000);
+        require(slow.current(tx, 110_000).equals(tx) && slow.current(tx, 110_001).isEmpty(),
+            "foreground observation of a running preparation extends the window");
+        slow.submitted(tx, true, runningReceipt, 100);
+        slow.observe(tx, 60_101);
+        require(slow.current(tx, 60_102).isEmpty(), "an expired request is never revived");
+        var consent = new SplitActions.AutoApplyRequest();
+        consent.submitted(tx, true, runningReceipt, 100);
+        require(consent.consume(tx) && consent.consented(tx, 120_000) && !consent.consented(otherTx, 120_000)
+            && !consent.consented("", 120_000) && !consent.consented(tx, 100 + SplitActions.AutoApplyRequest.CONSENT + 1),
+            "accepted update-and-apply skips the second prompt only for the same candidate, for a bounded time");
+        consent.submitted(tx, false, preparedReceipt, 100);
+        require(!consent.consented(tx, 200), "prepare-only or a later submission clears consent");
+        consent.submitted(tx, true, new RuntimeTaskStatus(tx, attempt, "failed", "failed", "busy", "", ""), 100);
+        require(!consent.consented(tx, 200), "a failed preparation grants no consent");
+
+        Module.Status restarting = Module.parseStatus(base + "state=starting\n");
+        Module.Status waitingNetwork = Module.parseStatus(base + "state=waiting_network\n");
+        Module.Status coreMissing = Module.parseStatus(base + "state=running\n");
+        Module.Status hotspotRestarting = Module.parseStatus(base + "state=starting\nhotspot_enabled=1\n");
+        require(SplitActions.nextAutoApply(tx, preparedReceipt, restarting, bundle) == SplitActions.AutoApply.WAIT
+            && SplitActions.nextAutoApply(tx, preparedReceipt, waitingNetwork, bundle) == SplitActions.AutoApply.WAIT
+            && SplitActions.nextAutoApply(tx, preparedReceipt, coreMissing, bundle) == SplitActions.AutoApply.WAIT,
+            "a briefly restarting TUN keeps the prepared candidate waiting instead of dropping auto-apply");
+        require(SplitActions.nextAutoApply(tx, preparedReceipt, hotspotRestarting, bundle) == SplitActions.AutoApply.STOP,
+            "hotspot sharing still stops auto-apply while TUN restarts");
+
+        String live = base + "state=running\ncore_running=1\nrunning_revision=52\n";
+        Module.Status dnsStarting = Module.parseStatus(live + "system_dns=starting\n");
+        Module.Status dnsReady = Module.parseStatus(live + "system_dns=ready 3\n");
+        require(!dnsStarting.split.equals(dnsReady.split) && dnsStarting.split.sameUpdateState(dnsReady.split)
+            && !runningPrepared.split.sameUpdateState(replacedTx.split)
+            && !runningPrepared.split.sameUpdateState(stoppedPrepared.split)
+            && !runningPrepared.split.sameUpdateState(null),
+            "resolver health alone does not invalidate a chosen update action");
+        require(SplitActions.busy(new RuntimeTaskStatus(tx, attempt, "failed", "failed", "busy", "", ""))
+            && !SplitActions.busy(failedReceipt) && !SplitActions.busy(runningReceipt),
+            "only a busy lock failure is retried");
+
         // M19: rollback can select a previous build with the same revision.
         String same = (base + "state=stopped\n").replace("candidate_revision=53", "candidate_revision=52");
         require(Module.parseStatus(base + "state=stopped\nprevious_id=" + "c".repeat(64) + "\n")

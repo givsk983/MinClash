@@ -34,15 +34,28 @@ final class SplitActions {
     static final AutoApplyRequest AUTO_APPLY = new AutoApplyRequest();
 
     static final class AutoApplyRequest {
+        static final long WINDOW = 60_000L;
+        static final long CONSENT = 10 * 60_000L;
         private String transaction = "";
         private long deadline;
         private String expired = "";
+        private String consented = "";
+        private long consentDeadline;
 
         synchronized void submitted(String id, boolean requested, RuntimeTaskStatus receipt, long now) {
             expired = "";
             transaction = requested && id.equals(receipt.transaction()) && (receipt.status().equals("running")
                 || receipt.status().equals("done") && receipt.phase().equals("prepared")) ? id : "";
-            deadline = now + 60_000L;
+            deadline = now + WINDOW;
+            // "Update and apply" already accepted the interruption for this preparation.
+            consented = transaction;
+            consentDeadline = now + CONSENT;
+        }
+
+        /** A foreground observer of a running preparation keeps the window open. */
+        synchronized void observe(String id, long now) {
+            if (!transaction.isEmpty() && transaction.equals(id) && now <= deadline)
+                deadline = Math.max(deadline, now + WINDOW);
         }
 
         synchronized String current(String last, long now) {
@@ -65,6 +78,11 @@ final class SplitActions {
             transaction = "";
             return true;
         }
+
+        /** Applying the prepared candidate of an accepted "update and apply" needs no second prompt. */
+        synchronized boolean consented(String preparedTransaction, long now) {
+            return !consented.isEmpty() && consented.equals(preparedTransaction) && now <= consentDeadline;
+        }
     }
 
     static boolean canApplyLive(Module.Status status) {
@@ -85,7 +103,14 @@ final class SplitActions {
         if (status == null || status.split == null
                 || !expectedTransaction.equals(status.split.transaction())
                 || !status.split.phase().equals("prepared")) return AutoApply.STOP;
-        return options(status, bundle, false).contains(Action.APPLY) ? AutoApply.APPLY : AutoApply.STOP;
+        var actions = options(status, bundle, false);
+        if (actions.contains(Action.APPLY)) return AutoApply.APPLY;
+        // TUN may briefly restart or wait for a network right after preparation.
+        // The request's deadline bounds this wait; hotspot sharing or a stop is final.
+        boolean settling = status.enabled && !status.sharing() && actions.contains(Action.CANCEL)
+            && (Set.of("starting", "retrying", "waiting_network").contains(status.state)
+                || status.state.equals("running") && !status.split.core());
+        return settling ? AutoApply.WAIT : AutoApply.STOP;
     }
 
     static Controls controls(Module.Status status, BundledModule.Info bundle, boolean receipt,
@@ -178,7 +203,9 @@ final class SplitActions {
         throw new IOException("内置组件清单过大。");
     }
 
-    private static String upload(Context context, String id, BundledModule.Info bundle) throws Exception {
+    private record Upload(byte[] payload, byte[] manifest, String arguments) {}
+
+    private static Upload readUpload(Context context, BundledModule.Info bundle) throws Exception {
         File archive = File.createTempFile("split-", ".zip", context.getCacheDir());
         try {
             try (var out = new FileOutputStream(archive)) { BundledModule.copy(context, out); }
@@ -193,11 +220,45 @@ final class SplitActions {
                 manifest = bounded(in, 16384);
                 if (manifest.length == 0 || manifest.length > 16384) throw new IOException("运行组件清单无效。");
             }
-            String inbox = ROOT + "dir=$rt/inbox/" + id + "\n[ ! -L \"$rt/inbox\" ] && [ ! -L \"$dir\" ] || exit 1\n";
-            Module.runRoot(inbox + "mkdir -p \"$rt/inbox\"; mkdir \"$dir\"; cat > \"$dir/c.sha256\"", null, manifest, 20);
-            Module.runRoot(inbox + "cat > \"$dir/runtime.zip\"", null, payload, 120);
-            return " " + bundle.runtimeId() + " " + Module.profileDigest(manifest);
+            return new Upload(payload, manifest, " " + bundle.runtimeId() + " " + Module.profileDigest(manifest));
         } finally { archive.delete(); }
+    }
+
+    private static String inbox(String id) {
+        return ROOT + "dir=$rt/inbox/" + id + "\n[ ! -L \"$rt/inbox\" ] && [ ! -L \"$dir\" ] || exit 1\n";
+    }
+
+    private static String upload(String id, Upload upload) throws Exception {
+        Module.runRoot(inbox(id) + "mkdir -p \"$rt/inbox\"; mkdir \"$dir\"; cat > \"$dir/c.sha256\"", null, upload.manifest(), 20);
+        Module.runRoot(inbox(id) + "cat > \"$dir/runtime.zip\"", null, upload.payload(), 120);
+        return upload.arguments();
+    }
+
+    /** Only after the worker reported a terminal busy failure, which never reads the inbox. */
+    private static void discardUpload(String id) {
+        try {
+            Module.runRoot(inbox(id) + "[ -d \"$dir\" ] || exit 0\nrm -f \"$dir/runtime.zip\" \"$dir/c.sha256\"\nrmdir \"$dir\" || :",
+                null, null, 15);
+        } catch (Exception ignored) { /* A leftover inbox only costs space. */ }
+    }
+
+    static final int BUSY_ATTEMPTS = 6;
+
+    /** The bootstrap takes update.lock without waiting, so a read-only probe can make a task fail busy. */
+    static boolean busy(RuntimeTaskStatus receipt) {
+        return receipt.status().equals("failed") && receipt.error().equals("busy");
+    }
+
+    /** Waits briefly until the worker has taken update.lock or reported why it could not. */
+    private static RuntimeTaskStatus settle(String id, RuntimeTaskStatus receipt) throws InterruptedException {
+        long until = android.os.SystemClock.elapsedRealtime() + 3000;
+        while (receipt.status().equals("running") && receipt.step().equals("starting")
+                && android.os.SystemClock.elapsedRealtime() < until) {
+            Thread.sleep(150);
+            try { receipt = query(id); }
+            catch (Exception lost) { return receipt; }
+        }
+        return receipt;
     }
 
     static synchronized RuntimeTaskStatus run(Context context, SharedPreferences prefs, Action action,
@@ -212,19 +273,31 @@ final class SplitActions {
             if (prior.status().equals("running")) return prior;
         }
         Module.Status current = Module.status();
-        if (!expected.equals(current.split) || !options(current, bundle, false).contains(action))
+        if (!expected.sameUpdateState(current.split) || !options(current, bundle, false).contains(action))
             throw new IOException("运行状态已变化，请刷新后重新选择。");
-        byte[] nonce = new byte[32];
-        new SecureRandom().nextBytes(nonce);
-        String id = Module.profileDigest(nonce);
-        String args = action.name().toLowerCase(java.util.Locale.ROOT) + " " + expected.transaction();
-        if (action == Action.UPDATE || action == Action.RETRY) args += upload(context, id, bundle);
-        if (!prefs.edit().putString(LAST, id).putBoolean("split.pending", true).commit()) throw new IOException("无法保存任务编号。");
+        Upload upload = action == Action.UPDATE || action == Action.RETRY ? readUpload(context, bundle) : null;
+        String id;
         RuntimeTaskStatus receipt;
-        try {
-            receipt = RuntimeTaskStatus.parse(id, Module.runRoot(TASK + "submit " + id + " " + args, null, null, 20));
-        } catch (IOException lost) {
-            receipt = query(id);
+        for (int attempt = 1; ; attempt++) {
+            byte[] nonce = new byte[32];
+            new SecureRandom().nextBytes(nonce);
+            id = Module.profileDigest(nonce);
+            String args = action.name().toLowerCase(java.util.Locale.ROOT) + " " + expected.transaction();
+            if (upload != null) args += upload(id, upload);
+            if (!prefs.edit().putString(LAST, id).putBoolean("split.pending", true).commit()) throw new IOException("无法保存任务编号。");
+            try {
+                receipt = RuntimeTaskStatus.parse(id, Module.runRoot(TASK + "submit " + id + " " + args, null, null, 20));
+            } catch (IOException lost) {
+                receipt = query(id);
+            }
+            receipt = settle(id, receipt);
+            if (!busy(receipt) || attempt >= BUSY_ATTEMPTS) break;
+            if (upload != null) discardUpload(id);
+            // A busy failure changed nothing. Resubmit only while the same choice is still valid.
+            Thread.sleep(300L * attempt);
+            Module.Status latest = Module.status();
+            if (!expected.sameUpdateState(latest.split) || !options(latest, bundle, false).contains(action)) break;
+            current = latest;
         }
         AUTO_APPLY.submitted(id, shouldChain(action, chainApply, current), receipt, android.os.SystemClock.elapsedRealtime());
         return receipt;
