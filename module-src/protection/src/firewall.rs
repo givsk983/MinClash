@@ -9,6 +9,11 @@ const HOLD: &str = "MC_PRIVACY_HOLD";
 const ACTIVE: &str = "MC_PRIVACY_RUN";
 const ANCHOR_JUMP: &str = "-A OUTPUT -j MC_PRIVACY";
 const HOLD_JUMP: &str = "-A OUTPUT -j MC_PRIVACY_HOLD";
+const REJECT: [&str; 2] = ["-j", "REJECT"];
+// A locally generated ICMP error reaches the socket while connect() still
+// holds it, so the kernel drops it and IPv6 fails only after the 1 s SYN
+// retransmit. A reset fails the connection at once (P08).
+const TCP_RESET: [&str; 4] = ["-j", "REJECT", "--reject-with", "tcp-reset"];
 
 pub struct Firewall<F>(pub F);
 
@@ -76,14 +81,7 @@ impl<F: Fn(&str, &[&str]) -> io::Result<String>> Firewall<F> {
         let uids = previous.apps().iter().chain(next.apps()).map(|app| app.uid)
             .chain(replacements.iter().copied()).collect::<BTreeSet<_>>();
         let uid_args = uids.iter().map(u32::to_string).collect::<Vec<_>>();
-        let mut rules = uid_args.iter().map(|uid| owner_reject(uid, false)).collect::<Vec<_>>();
-        if previous.strict_dns || next.strict_dns {
-            for protocol in ["tcp", "udp"] {
-                for port in ["53", "853"] {
-                    rules.push(vec!["-p", protocol, "--dport", port, "-j", "REJECT"]);
-                }
-            }
-        }
+        let rules = hold_rules(&uid_args, previous.strict_dns || next.strict_dns);
         combine(self.hold_family(FAMILIES[0], &rules), self.hold_family(FAMILIES[1], &rules))
     }
 
@@ -97,18 +95,23 @@ impl<F: Fn(&str, &[&str]) -> io::Result<String>> Firewall<F> {
         }).collect();
         let modified = prefix.len() != lines.len();
         // Preserve old restrictions, including when a new rule cannot be installed.
-        let update = rules.iter().try_for_each(|rule| {
-            if modified {
+        // Rules inserted at the top go in reverse so they keep their order.
+        let update = if modified {
+            rules.iter().rev().try_for_each(|rule| {
                 if prefix.iter().any(|line| same_reject(line, rule)) { return Ok(()); }
                 let mut first = vec!["1"];
                 first.extend_from_slice(rule);
                 self.rule(family, "-I", HOLD, &first)
-            } else if self.rule(family, "-C", HOLD, rule).is_err() {
-                self.rule(family, "-A", HOLD, rule)
-            } else {
-                Ok(())
-            }
-        });
+            })
+        } else {
+            rules.iter().try_for_each(|rule| {
+                if self.rule(family, "-C", HOLD, rule).is_err() {
+                    self.rule(family, "-A", HOLD, rule)
+                } else {
+                    Ok(())
+                }
+            })
+        };
         combine(update, self.attach_hold(family))
     }
 
@@ -120,14 +123,7 @@ impl<F: Fn(&str, &[&str]) -> io::Result<String>> Firewall<F> {
 
         let uids = policy.apps().iter().map(|app| app.uid).collect::<BTreeSet<_>>();
         let uid_args = uids.iter().map(u32::to_string).collect::<Vec<_>>();
-        let mut rules = Vec::new();
-        if policy.strict_dns {
-            for protocol in ["tcp", "udp"] {
-                rules.push(vec!["-p", protocol, "--dport", "853", "-j", "REJECT"]);
-                rules.push(vec!["!", "-o", "minclash0", "-p", protocol, "--dport", "53", "-j", "REJECT"]);
-            }
-        }
-        rules.extend(uid_args.iter().map(|uid| owner_reject(uid, true)));
+        let rules = active_rules(&uid_args, policy.strict_dns);
 
         for (family, output) in FAMILIES.into_iter().zip(outputs) {
             self.ensure(family, ANCHOR)?;
@@ -199,24 +195,64 @@ impl<F: Fn(&str, &[&str]) -> io::Result<String>> Firewall<F> {
     }
 }
 
+// Either reject type blocks the traffic, so an existing rule is reused
+// whichever reply it sends.
 fn same_reject(line: &str, rule: &[&str]) -> bool {
+    fn strip<'a, 'b>(args: &'a [&'b str]) -> &'a [&'b str] {
+        match args {
+            [rest @ .., "--reject-with", _] => rest,
+            other => other,
+        }
+    }
     let args: Vec<_> = line.split_ascii_whitespace().skip(2).collect();
-    let args = match args.as_slice() {
-        [rest @ .., "--reject-with", _] => rest,
-        other => other,
-    };
+    let (args, rule) = (strip(&args), strip(rule));
     if args == rule { return true; }
     // iptables -S may spell out the implicit TCP/UDP match.
     matches!(args, ["-p", protocol, "-m", module, rest @ ..]
         if protocol == module && rule.starts_with(&["-p", protocol]) && rest == &rule[2..])
 }
 
-fn owner_reject(uid: &str, tun_only: bool) -> Vec<&str> {
-    let mut rule = vec!["-m", "owner", "--uid-owner", uid];
-    if tun_only {
-        rule.extend(["!", "-o", "minclash0"]);
+fn hold_rules(uids: &[String], strict_dns: bool) -> Vec<Vec<&str>> {
+    let mut rules = uids.iter().flat_map(|uid| owner_rejects(uid, false)).collect::<Vec<_>>();
+    if strict_dns {
+        for protocol in ["tcp", "udp"] {
+            for port in ["53", "853"] {
+                rules.push(port_reject(&[], protocol, port));
+            }
+        }
     }
-    rule.extend(["-j", "REJECT"]);
+    rules
+}
+
+fn active_rules(uids: &[String], strict_dns: bool) -> Vec<Vec<&str>> {
+    let mut rules = Vec::new();
+    if strict_dns {
+        for protocol in ["tcp", "udp"] {
+            rules.push(port_reject(&[], protocol, "853"));
+            rules.push(port_reject(&["!", "-o", "minclash0"], protocol, "53"));
+        }
+    }
+    rules.extend(uids.iter().flat_map(|uid| owner_rejects(uid, true)));
+    rules
+}
+
+/// The TCP reset must come first: the plain reject also matches TCP.
+fn owner_rejects(uid: &str, tun_only: bool) -> [Vec<&str>; 2] {
+    let mut matches = vec!["-m", "owner", "--uid-owner", uid];
+    if tun_only {
+        matches.extend(["!", "-o", "minclash0"]);
+    }
+    let mut tcp = vec!["-p", "tcp"];
+    tcp.extend_from_slice(&matches);
+    tcp.extend(TCP_RESET);
+    matches.extend(REJECT);
+    [tcp, matches]
+}
+
+fn port_reject<'a>(prefix: &[&'a str], protocol: &'a str, port: &'a str) -> Vec<&'a str> {
+    let mut rule = prefix.to_vec();
+    rule.extend(["-p", protocol, "--dport", port]);
+    rule.extend_from_slice(if protocol == "tcp" { &TCP_RESET } else { &REJECT });
     rule
 }
 
@@ -234,15 +270,77 @@ mod tests {
 
     #[test]
     fn hold_does_not_accumulate_rules_ahead_of_a_foreign_jump() {
+        let inserted = std::cell::RefCell::new(Vec::new());
         let firewall = Firewall(|_: &str, args: &[&str]| match &args[4..] {
-            ["-S", HOLD] => Ok(format!("-A {HOLD} -m owner --uid-owner 10001 -j REJECT --reject-with icmp-port-unreachable\n-A {HOLD} -j RETURN\n-A {HOLD} -m owner --uid-owner 10002 -j REJECT")),
+            ["-S", HOLD] => Ok(format!("-A {HOLD} -p tcp -m owner --uid-owner 10001 -j REJECT --reject-with tcp-reset\n-A {HOLD} -m owner --uid-owner 10001 -j REJECT --reject-with icmp-port-unreachable\n-A {HOLD} -j RETURN\n-A {HOLD} -m owner --uid-owner 10002 -j REJECT")),
             ["-S", "OUTPUT"] => Ok(HOLD_JUMP.into()),
-            ["-I", HOLD, "1", "-m", "owner", "--uid-owner", "10002", "-j", "REJECT"] => Ok(String::new()),
+            ["-I", HOLD, "1", rule @ ..] if rule.contains(&"10002") => {
+                inserted.borrow_mut().push(rule.join(" "));
+                Ok(String::new())
+            }
             _ => panic!("unexpected duplicate: {args:?}"),
         });
-        firewall.hold_family("iptables", &[owner_reject("10001", false), owner_reject("10002", false)]).unwrap();
+        let uids = ["10001".to_owned(), "10002".to_owned()];
+        firewall.hold_family("iptables", &hold_rules(&uids, false)).unwrap();
+        // Inserted at the top in reverse, so the reset ends up first.
+        assert_eq!(*inserted.borrow(), [
+            "-m owner --uid-owner 10002 -j REJECT",
+            "-p tcp -m owner --uid-owner 10002 -j REJECT --reject-with tcp-reset",
+        ]);
         assert!(same_reject("-A MC_PRIVACY_HOLD -p tcp -m tcp --dport 53 -j REJECT",
             &["-p", "tcp", "--dport", "53", "-j", "REJECT"]));
+        assert!(same_reject("-A MC_PRIVACY_HOLD -p tcp -m tcp --dport 53 -j REJECT --reject-with tcp-reset",
+            &port_reject(&[], "tcp", "53")));
+        assert!(!same_reject("-A MC_PRIVACY_HOLD -m owner --uid-owner 10001 -j REJECT",
+            &owner_rejects("10001", false)[0]));
+    }
+
+    #[test]
+    fn tcp_gets_a_reset_ahead_of_the_plain_reject() {
+        let uids = ["10001".to_owned(), "10002".to_owned()];
+        for rules in [hold_rules(&uids, true), active_rules(&uids, true)] {
+            for rule in &rules {
+                let tcp = rule.windows(2).any(|pair| pair == ["-p", "tcp"]);
+                assert_eq!(rule.ends_with(&TCP_RESET), tcp, "{rule:?}");
+                assert!(tcp || rule.ends_with(&REJECT), "{rule:?}");
+            }
+            for uid in &uids {
+                let owned = rules.iter().filter(|rule| rule.contains(&uid.as_str())).collect::<Vec<_>>();
+                assert_eq!(owned.len(), 2);
+                assert!(owned[0].ends_with(&TCP_RESET) && owned[1].ends_with(&REJECT));
+            }
+            for protocol in ["tcp", "udp"] {
+                for port in ["53", "853"] {
+                    assert!(rules.iter().any(|rule| rule.windows(4).any(|w| w == ["-p", protocol, "--dport", port])));
+                }
+            }
+        }
+        let active = active_rules(&uids, false);
+        assert_eq!(active[0], ["-p", "tcp", "-m", "owner", "--uid-owner", "10001", "!", "-o", "minclash0",
+            "-j", "REJECT", "--reject-with", "tcp-reset"]);
+        assert_eq!(active[1], ["-m", "owner", "--uid-owner", "10001", "!", "-o", "minclash0", "-j", "REJECT"]);
+        assert_eq!(active.len(), 4);
+        assert!(hold_rules(&uids, false).iter().all(|rule| !rule.contains(&"minclash0")));
+    }
+
+    #[test]
+    fn fresh_hold_appends_rules_in_order() {
+        let appended = std::cell::RefCell::new(Vec::new());
+        let firewall = Firewall(|_: &str, args: &[&str]| match &args[4..] {
+            ["-S", HOLD] | ["-S", "OUTPUT"] => Ok(String::new()),
+            ["-C", HOLD, ..] => Err(io::Error::other("missing rule")),
+            ["-A", HOLD, rule @ ..] => {
+                appended.borrow_mut().push(rule.join(" "));
+                Ok(String::new())
+            }
+            ["-I", "OUTPUT", "1", "-j", HOLD] => Ok(String::new()),
+            _ => panic!("unexpected firewall operation: {args:?}"),
+        });
+        firewall.hold_family("ip6tables", &hold_rules(&["10001".to_owned()], false)).unwrap();
+        assert_eq!(*appended.borrow(), [
+            "-p tcp -m owner --uid-owner 10001 -j REJECT --reject-with tcp-reset",
+            "-m owner --uid-owner 10001 -j REJECT",
+        ]);
     }
 
     #[test]
@@ -261,7 +359,7 @@ mod tests {
             match &args[4..] {
                 ["-S", _] => Ok(String::new()),
                 ["-C", HOLD, ..] => Err(io::Error::other("missing rule")),
-                ["-A", HOLD, "-m", "owner", "--uid-owner", "110003", "-j", "REJECT"] => {
+                ["-A", HOLD, rule @ ..] if rule.contains(&"110003") => {
                     if family == "iptables" { Err(io::Error::other("simulated v4 failure")) }
                     else { Ok(String::new()) }
                 }
