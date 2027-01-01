@@ -113,7 +113,7 @@ meow fork 固定到 [`30529ff4`](https://github.com/givsk983/meow-rs/commit/3052
 | 构建 | 运行包 `04c38447cac9ff22`，分离包 `fbc7dfd321e8ef37`，APK `58e26e0873deeb49`（证书 `8c7b06c0539fc7ca`）。运行包相比 test9 只改了 `control.sh`、`protection.sh` 及校验文件，`protection` 与引导副本均不变（`5b753e97f9a21af9`）；引导 `service.sh` 与 test9 相同，不含诊断代码。模块更新说明在 test10 之后加了一句，只改 App 内文字 |
 | 主机测试 | protection-lifecycle-check.sh 在 dash、bash 下通过：一次成功不写日志；前两次失败、第三次成功并记日志；HOLD 或启用持续失败时重试 10 次、每次之间等待并报告原错误。hotspot-guard-check.sh 补上新函数的桩。control.sh 的 7 个主机套件在 dash、bash 下通过，Python 81 项通过（本机跳过 2 项）；split-dispatch、split-session、split-watch 在 macOS 上改动前后同样失败（BSD sed、`/usr/bin/sh`），在 CI（Linux）运行 |
 | 真机升级 | 自 test10-diag：`adb install -r` 装 App，`ksud module install` 分离包并重启，引导换回正式的 `service.sh` |
-| 严格 DNS 重启 | 严格 DNS 加保护一个测试应用，重启 4 次。安装后的第一次首次启用即成功；其余 3 次模块日志均为第 1 次「protection firewall has lost priority or is held」、约 2 秒后第 2 次成功。4 次都在开机 20.2～22.3 秒 running，`supervised-boot` 为本次开机，IPv4、IPv6 的 OUTPUT 均为保护锚点在最前、HOLD 已撤、运行规则 6 条，`protection-degraded` 不存在 |
+| 严格 DNS 重启 | 严格 DNS 加保护一个测试应用，重启 4 次。安装后的第一次开机由引导以 `start` 启动新运行组件，不经 `boot`，当时 `start` 只恢复一次保护，恰好没撞上（Neon 审查指出，test11 修正）；其余 3 次模块日志均为第 1 次「protection firewall has lost priority or is held」、约 2 秒后第 2 次成功。4 次都在开机 20.2～22.3 秒 running，`supervised-boot` 为本次开机，IPv4、IPv6 的 OUTPUT 均为保护锚点在最前、HOLD 已撤、运行规则 6 条，`protection-degraded` 不存在 |
 | 只保护应用重启 | 1 次：第 1 次同样失败、第 2 次成功，23.5 秒 running，运行规则 2 条 |
 | 关闭保护重启 | 恢复原策略（无受保护应用）后 1 次：17.6 秒 running，无保护规则 |
 | P08 | 严格 DNS 加保护时停 TUN，受保护应用的 IPv4、IPv6 地址 1.2～1.5 毫秒被拒，重新启动 4.6 秒 running |
@@ -122,6 +122,25 @@ meow fork 固定到 [`30529ff4`](https://github.com/givsk983/meow-rs/commit/3052
 | 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，无残留规则，诊断文件与临时文件已删除 |
 
 未覆盖：其他机型的厂商防火墙；只在 App 内更新运行组件后重启（改动在运行组件，预期同样生效）；经界面复测。
+
+<a id="cleanup-470-test11"></a>
+### test11：按审查只重试竞态（P09）
+
+2027-01-01，本地测试包 test11，未发布，版本号不变。Neon 审查 test10 后：只重试三种防火墙竞态错误，其他错误第一次就失败；输掉竞态后立即把 HOLD 放回最前；运行组件的 `start` 与 `boot` 共用同一重试（[P09](../KNOWN_ISSUES.md)）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `7a1d0b001e196fa3`，分离包 `fb6b837eaa31f626`，APK `b051d053260288b4`（证书 `8c7b06c0539fc7ca`）。运行包相比 test10 只改了 `control.sh`、`protection.sh` 及校验文件，引导不变 |
+| 主机测试 | protection-lifecycle-check.sh、hotspot-guard-check.sh 在 dash、bash 下通过，新增用例见 [P09](../KNOWN_ISSUES.md)。在临时副本里逐一试了 7 种错误改法（重试所有错误、不补挂 HOLD、`start` 只试一次、不丢弃标准输出、等待 60 秒、11 次、`boot` 失败后继续），都被测试发现。control.sh 的 7 个主机套件在 dash、bash 下通过，Python 81 项通过（本机跳过 2 项） |
+| 刷包后首次开机 | 先开严格 DNS 加保护一个测试应用，再 `adb install -r` 装 App、`ksud module install` 分离包并重启。首次开机经 `start` 一次成功，23.4 秒 running，之后 `phase=confirmed`，运行组件为 test11，没有回滚 |
+| 严格 DNS 重启 | 再重启 3 次：第 1 次两次报「protection firewall has lost priority or is held」、一次报「protection HOLD must precede activation」，均约 2 秒后第 2 次成功；20.3～21.4 秒 running，`supervised-boot` 为本次开机，运行规则 6 条，HOLD 已撤 |
+| 手动启动竞态 | 停 TUN 后新建一条空的测试链，每 0.2 秒把它插到 OUTPUT 最前、共 10 次，其间启动 TUN：模块日志第 1 次优先级检查失败、第 2 次成功，启动 3.1 秒返回。之后测试链全部删除，保护就绪三项均为真 |
+| 永久错误 | 严格 DNS 下临时把私人 DNS 默认模式改为自动后启动：第一次就失败，报私人 DNS 冲突和原提示，无重试行，整条命令 2.3 秒；其间受保护应用 1.2 毫秒被拒。改回原值后启动正常 |
+| 关闭保护重启 | 恢复原策略后 1 次：18.4 秒 running，无保护规则，`phase=confirmed` |
+| 真机隔离套件 | test11 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，私人 DNS 设置与测试前相同，无残留规则和测试链，临时文件已删除 |
+
+未覆盖：刷包后首次开机撞上竞态（这次没撞上，只有主机测试）；其他机型的厂商防火墙；经界面复测。
 
 <a id="p09-diag"></a>
 ### P09：开启保护后重启，TUN 没有自动启动
