@@ -34,7 +34,7 @@
 
 ### R01 的候选修复与验收边界
 
-原重载路径会批量关闭受跟踪的 TCP 连接。按[差异判断](meow-patches/android_reload.rs)及[内核补丁](meow_patches.py)，无外部动态来源且配置等价时保留连接。仅变更可精确识别的 PROCESS-NAME 规则时，按受影响的应用缩小关闭范围。提供者内容可能独立变化、其他配置字段改变或规则不能安全归属时，保留保守处理。不能直接取消全部连接撤销操作。
+原重载路径会批量关闭受跟踪的 TCP 连接。按[差异判断](https://github.com/givsk983/meow-rs/blob/a84f56c61c24e4ca245e19e88b3f349451f400f4/crates/meow-api/src/android_reload.rs)及[内核补丁](https://github.com/givsk983/meow-rs/compare/8e4e948464656380f46f3a98cb168fc35d7708db...a84f56c61c24e4ca245e19e88b3f349451f400f4)，无外部动态来源且配置等价时保留连接。仅变更可精确识别的 PROCESS-NAME 规则时，按受影响的应用缩小关闭范围。提供者内容可能独立变化、其他配置字段改变或规则不能安全归属时，保留保守处理。不能直接取消全部连接撤销操作。
 
 本地候选 h13 的 `build/h13/exits-reload.log` 第 69–80 行记录双栈隔离验证。相同配置及无关应用改动两组保留，要求关闭的三组执行关闭。仓库内可查[双栈保持与撤销用例](tests/traffic-check.sh)和 [TUN 探针](experiments/rust-core/examples/tun_probe.rs)。
 

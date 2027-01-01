@@ -474,7 +474,7 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 
 | 任务 | 内容 |
 |---|---|
-| meow-rs patches apply | [ci_meow_patch_check.py](ci_meow_patch_check.py) 按 `build_rust_core.py` 的固定提交和摘要下载源码，执行 `meow_patches.apply`。锚点缺失、重复、乱序或叠加文件与上游冲突时失败。 |
+| meow-rs fork source | [ci_meow_source_check.py](ci_meow_source_check.py) 按 `build_rust_core.py` 的固定提交和摘要下载 fork 源码，核对与模块共享的保护策略文件，再用 `rustc --test` 运行读取 fork 文件的 socket_table、udp_burst、udp_ingress。2027-01-01 起替代原补丁套用检查。 |
 | Rust helpers unit tests | 在 Linux 上用 `rustc --edition=2024 --test` 编译运行 `socket-request`、`live-profile`、`supervisor`，再对 `protection` 执行 `cargo test --locked`。 |
 | Module shell scripts | `module/*.sh` 与 `module.prop` 不得含 CRLF，`module/*.sh` 须通过 `bash --posix -n`。 |
 
@@ -483,6 +483,20 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 2027-01-01 [PR #1](https://github.com/givsk983/MinClash/pull/1) 首次运行（ubuntu-latest x86_64，rustc 1.101.0），三项全部通过。`socket-request` 9/9（含 6 项仅在 Linux 启用的原生测试），`live-profile` 69/69，`supervisor` 69/69，`protection` 7/7。
 
 未覆盖：Java 检查、APK 构建、meow-rs 编译与单测、`tests/` 下需 Root、设备或网络命名空间的脚本，以及全部真机场景。
+
+### meow-rs 改用 fork 构建
+
+2027-01-01 起，`build_rust_core.py` 从 [givsk983/meow-rs](https://github.com/givsk983/meow-rs) 分支 `minclash/v0.30.0` 的固定提交 `a84f56c6`（源码包 SHA-256 前 16 位 `aedc5e5532cbbcf9`）构建，不再运行补丁脚本。该分支在上游 v0.30.0（`8e4e9484`）上保存 16 个 Android 移植提交，由原 `meow_patches.py` 逐步导出。原脚本、`meow-patches/` 与 `test_meow_patches.py` 已删除，留在 Git 历史。模块内核输入不变，不递增模块版本和修订号。
+
+| 检查 | 结果 |
+|---|---|
+| fork 分支与原管线 | 逐文件比对原源码加 `meow_patches.apply` 的输出，本地分支、GitHub 下载的源码包和 `build/meow-source` 均一致，无换行符改动 |
+| 共享保护策略 | fork 的 `protection_policy.rs` 与 `module-src/protection/src/policy.rs` 一致。人为改动模块一侧后，`ci_meow_source_check.py` 按预期报错 |
+| 改读 fork 的测试 | socket_table 8/8、udp_burst 6/6、udp_ingress 3/3、direct_lab 16/16（基线改取上游原始源码），private_dns_order、private_dns_scope、dns_recovery_check（默认与 doh-h2）通过 |
+| 未通过，与本次无关 | udp_lab 的 pktinfo 用例在 macOS 上失败（接口名 `lo` 不存在），改动前同样失败。private_dns_lab 因主机缺 cmake 无法编译 boring-sys |
+| 其他 | test_build、test_split 改动前后结果相同（OK，2 项跳过） |
+
+未运行完整 ARM64 内核构建（主机缺 cmake）。源码与原管线逐字节一致，编译输入不变。修改内核时：提交到 fork 分支并推送，再更新 `build_rust_core.py` 的 `COMMIT` 与 `SOURCE_SHA256`。改动 `module-src/protection/src/policy.rs` 时须同步 fork，否则构建和 CI 报错。
 
 ### H10-02 提前请求与实际出口
 
@@ -555,7 +569,7 @@ Rust 1.3.10 r52，未发布。运行组件 SHA-256 为 `9e65f3568fde29523450dfc9
 
 复现 H10-02 另案的一种可行机制。不能反推当时外网对端的所有地址和状态。[直连实验](direct_lab.rs) 以暂停时钟令一族静默，另一族先无路由、180 ms 后恢复。两种顺序均出现同一现象，后发请求在第 220 ms 成功，旧请求耗尽 5000 ms。Android 双命名空间实验将 race.test 的 A 和 AAAA 指向隔离对端本地地址，保留 DNS，先撤 IPv4 默认路由，确认 IPv6 SYN 被丢弃，再恢复 IPv4 并对相同目标新建连接。旧核心新流 9 ms 收到回显，旧流读取超时，exits 退出 51。
 
-[内核补丁](../meow_patches.py) 仅给 TUN DIRECT 双栈并发拨号一次补拨机会。候选明确无路由、原有其他候选仍在拨号且队列已发尽时，后续 DIRECT 连接成功可唤醒同一公开 IP 和端口。补拨仍走原来的连接逻辑，保留系统判定、原请求期限及最多两条在途拨号。没有其他候选时直接返回。成功通知只在进程内传递，队列有界，丢失通知沿用原处理。权限拒绝、拒绝连接、不同目标、代理均不触发。未改变 UDP 或已完成的失败请求。
+[内核补丁](https://github.com/givsk983/MinClash/blob/376b88a63485ae23b83cf1c66baa4f092226fc02/meow_patches.py) 仅给 TUN DIRECT 双栈并发拨号一次补拨机会。候选明确无路由、原有其他候选仍在拨号且队列已发尽时，后续 DIRECT 连接成功可唤醒同一公开 IP 和端口。补拨仍走原来的连接逻辑，保留系统判定、原请求期限及最多两条在途拨号。没有其他候选时直接返回。成功通知只在进程内传递，队列有界，丢失通知沿用原处理。权限拒绝、拒绝连接、不同目标、代理均不触发。未改变 UDP 或已完成的失败请求。
 
 **实测**　`python -m tests.direct_lab` 先失败（5000 ms，期望 260 ms），修复后 15/15 通过。IPv4、IPv6 两种顺序原请求均在第 260 ms 完成，后发请求第 220 ms 完成，单独无路由为 0 ms。另验不同端口、拒绝连接、权限错误、非 DIRECT 和重复成功信号。时间均来自模拟时钟。使用固定版本源代码运行 `python build_rust_core.py --offline`，Android 实机隔离 `--suite exits` 三轮都通过，旧连接分别耗时 280、263、294 ms，新连接分别耗时 6、7、11 ms。计时从各自发起请求开始，包含测试 DNS 和回显。未对外网原请求逐个候选地址做跟踪，受控测试不能证明外网当次也是这种组合。
 
@@ -1153,7 +1167,7 @@ Windows 上通过 41 项 Rust 单测、49 项项目测试，以及热点开关�
 | 切换出口后复用原 UDP 套接字、双栈直连 UDP 明确无路由时快速返回错误 | tun_probe.rs、rust-root-tun-check.sh | ARM64 手机独立网络和挂载命名空间 |
 | 概览摘要与旧接口结果一致、同包名跨用户隔离、共享 UID、计数缺失 | LatencyOverviewCheck.java、LiveConnectionsCheck.java、ModuleStatusCheck.java | JVM |
 | 单次读取订阅目录、本地配置排序、旧配置兼容、私人节点状态 | ProfileIndexCheck.java | JVM 元数据快照 |
-| 上游锚点缺失或重复、补丁冲突、覆盖文件重名 | test_meow_patches.py | Python 临时源码树 |
+| fork 源码摘要不符、与模块共享的保护策略文件不同步 | ci_meow_source_check.py | 固定 fork 源码 |
 | 通知开关、心跳超时、启动限流、强行停止、跨开机记录 | runtime-recovery-check.sh | 通知生命周期模型 |
 | 旧模块协议、实际健康状态、共享原因与回包解析 | ModuleStatusCheck.java | JVM |
 | 订阅、应用分流、连接归属、诊断隐私 | 其余 Java 检查 | JVM／专用 Android 检查 |

@@ -1,7 +1,8 @@
-// rustc --edition 2024 --test tests/udp_ingress.rs
+// python3 build_rust_core.py --source-only && rustc --edition 2024 --test tests/udp_ingress.rs
+// Tests the fork's copy, extracted to build/meow-source.
 // Real UDP delivery, simulated TUN write and interface metadata. No privileges,
 // external network, or unbounded echo. Each upstream reuses a closed app port.
-#[path = "../meow-patches/android_ingress.rs"]
+#[path = "../build/meow-source/crates/meow-common/src/android_ingress.rs"]
 mod android_ingress;
 use android_ingress::Ingress;
 use std::{net::UdpSocket, time::Duration};

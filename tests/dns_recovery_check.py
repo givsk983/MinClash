@@ -1,9 +1,21 @@
 """Exercise the Android resolver's actual deadline logic with paused Tokio time."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from build_rust_core import source_tree  # noqa: E402
+
+
+def recovery_code():
+    """The pooled DoT/DoH recovery methods the fork inlines into the DNS client."""
+    code = (source_tree() / "crates/meow-dns/src/client.rs").read_text(encoding="utf-8")
+    start = code.index("    async fn tls_exchange_pooled(\n")
+    return code[start:code.index('\n    #[cfg(feature = "encrypted")]\n    async fn minclash_pooled_attempt(\n')]
+
+
 (ROOT / "build").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
     project = Path(tmp)
@@ -163,7 +175,7 @@ async fn main() {
     println!("PASS: DNS recovery, preserved fast path, competing dials, failure and deadlines");
 }
 """
-    overlay = (ROOT / "meow-patches/dns_recovery.rs").read_text(encoding="utf-8")
+    overlay = recovery_code()
     (project / "src/main.rs").write_text(source.replace("OVERLAY", overlay), encoding="utf-8")
     for features in ([], ["--features", "doh-h2"]):
         subprocess.run(["cargo", "run", "--quiet", "--offline", *features], cwd=project, check=True)

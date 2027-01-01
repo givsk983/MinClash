@@ -1,4 +1,5 @@
-// rustc --edition 2024 --test tests/udp_burst.rs
+// python3 build_rust_core.py --source-only && rustc --edition 2024 --test tests/udp_burst.rs
+// Tests the fork's copy, extracted to build/meow-source.
 mod android_owner {
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Owner { pub uid: u32 }
@@ -6,7 +7,7 @@ mod android_owner {
 mod udp {
     pub type UdpPkt = (Vec<u8>, std::net::SocketAddr, std::net::SocketAddr);
 }
-#[path = "../meow-patches/android_udp.rs"]
+#[path = "../build/meow-source/crates/meow-listener/src/tun/android_udp.rs"]
 mod android_udp;
 use android_owner::Owner;
 use android_udp::Burst;

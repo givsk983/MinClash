@@ -1,10 +1,11 @@
-// Run with rustc --edition 2024 --test tests/socket_table.rs
+// python3 build_rust_core.py --source-only && rustc --edition 2024 --test tests/socket_table.rs
+// Tests the fork's copy, extracted to build/meow-source.
 #[derive(Clone, Copy, PartialEq)]
 enum Network { Tcp, Udp }
 #[derive(Debug, PartialEq)]
 struct Owner { uid: u32, inode: Option<u64> }
 
-#[path = "../meow-patches/socket_table.rs"]
+#[path = "../build/meow-source/crates/meow-listener/src/tun/socket_table.rs"]
 mod socket_table;
 use socket_table::{Evidence, scan_table};
 

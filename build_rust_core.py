@@ -1,4 +1,8 @@
-"""Build the pinned Rust Mihomo (meow-rs) Android compatibility candidate."""
+"""Build the pinned Rust Mihomo (meow-rs) Android core from the MinClash fork.
+
+The Android port lives as commits on a branch of the fork. To change the core,
+commit to that branch, push it, and update COMMIT and SOURCE_SHA256 here.
+"""
 
 import argparse
 import os
@@ -8,23 +12,67 @@ import shutil
 import subprocess
 import tempfile
 
-from build import BUILD, DOWNLOADS, build_lock, download, ndk_clang, sha256
+from build import BUILD, DOWNLOADS, ROOT, build_lock, download, ndk_clang, sha256
 from build_core import extract_source
-from meow_patches import apply as apply_android_patches
 
 
-COMMIT = "8e4e948464656380f46f3a98cb168fc35d7708db"
-SOURCE_SHA256 = "bd73395612a3f1c4a8f6524c8d753c40242f8942460d5fa2ff68ffcde9ebaaf9"
+# Branch minclash/v0.30.0: upstream v0.30.0 (UPSTREAM_COMMIT) plus the Android port.
+REPOSITORY = "givsk983/meow-rs"
+COMMIT = "a84f56c61c24e4ca245e19e88b3f349451f400f4"
+SOURCE_SHA256 = "aedc5e5532cbbcf9bd72eaba1afda5a15b343e2592fa08cebc8337ab97d89025"
+UPSTREAM_COMMIT = "8e4e948464656380f46f3a98cb168fc35d7708db"
+UPSTREAM_SHA256 = "bd73395612a3f1c4a8f6524c8d753c40242f8942460d5fa2ff68ffcde9ebaaf9"
 RUST_BUILD = BUILD / "rust-mihomo"
+SOURCE = BUILD / "meow-source"
+# The fork carries a copy of the Root module's protection policy parser.
+SHARED = {"crates/meow-common/src/protection_policy.rs": "module-src/protection/src/policy.rs"}
+
+
+def source_archive(offline=False):
+    name = f"meow-{COMMIT}.tar.gz"
+    if offline and not (DOWNLOADS / name).is_file():
+        raise RuntimeError(f"Offline build requires {DOWNLOADS / name}")
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    return download(name, f"https://codeload.github.com/{REPOSITORY}/tar.gz/{COMMIT}", SOURCE_SHA256)
+
+
+def check_shared_sources(source):
+    for fork_path, module_path in SHARED.items():
+        if (source / fork_path).read_text(encoding="utf-8") != (ROOT / module_path).read_text(encoding="utf-8"):
+            raise RuntimeError(f"{module_path} differs from {fork_path} in {REPOSITORY}@{COMMIT[:12]}. "
+                               "Commit the same change to the fork and update COMMIT and SOURCE_SHA256.")
+
+
+def prepare_source(destination, offline=False):
+    """Extract the verified fork source into an empty directory."""
+    extract_source(source_archive(offline), destination, f"meow-rs-{COMMIT}/")
+    check_shared_sources(destination)
+    return destination
+
+
+def upstream_source(destination):
+    """Extract unmodified upstream meow-rs at UPSTREAM_COMMIT, for labs that compare against it."""
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    archive = download(f"meow-{UPSTREAM_COMMIT}.tar.gz",
+                       f"https://codeload.github.com/meow-rs/meow-rs/tar.gz/{UPSTREAM_COMMIT}", UPSTREAM_SHA256)
+    extract_source(archive, destination, f"meow-rs-{UPSTREAM_COMMIT}/")
+    return destination
+
+
+def source_tree(offline=False):
+    """Return build/meow-source at COMMIT, for labs and host tests that read fork files."""
+    stamp = SOURCE / ".minclash-commit"
+    if not (stamp.is_file() and stamp.read_text(encoding="ascii") == COMMIT):
+        if SOURCE.exists():
+            shutil.rmtree(SOURCE)
+        SOURCE.mkdir(parents=True)
+        prepare_source(SOURCE.resolve(), offline)
+        stamp.write_text(COMMIT, encoding="ascii")
+    check_shared_sources(SOURCE)
+    return SOURCE
 
 
 def build_rust_core(target, offline=False):
-    DOWNLOADS.mkdir(parents=True, exist_ok=True)
-    archive_name = f"meow-{COMMIT}.tar.gz"
-    if offline and not (DOWNLOADS / archive_name).is_file():
-        raise RuntimeError(f"Offline build requires {DOWNLOADS / archive_name}")
-    archive = download(archive_name, f"https://codeload.github.com/meow-rs/meow-rs/tar.gz/{COMMIT}", SOURCE_SHA256)
-
     clang = ndk_clang().resolve(strict=True)
     llvm = clang.parent
     ndk = llvm.parents[4]
@@ -53,9 +101,7 @@ def build_rust_core(target, offline=False):
     })
     cargo = os.environ.get("MINCLASH_CARGO", "cargo")
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
-        source = Path(temporary).resolve()
-        extract_source(archive, source, f"meow-rs-{COMMIT}/")
-        apply_android_patches(source)
+        source = prepare_source(Path(temporary).resolve(), offline)
         command = [cargo, "build", "--locked", "--release", "--target", target, "-p", "meow-app", "--bin", "meow"]
         if offline:
             command.append("--offline")
@@ -80,6 +126,11 @@ if __name__ == "__main__":
     parser.add_argument("--target", choices=("aarch64-linux-android", "x86_64-linux-android"),
                         default="aarch64-linux-android", help="Android Rust target (default: aarch64-linux-android)")
     parser.add_argument("--offline", action="store_true", help="Use only cached source and Cargo dependencies")
+    parser.add_argument("--source-only", action="store_true",
+                        help="Only extract the verified fork source to build/meow-source for host tests")
     args = parser.parse_args()
+    if args.source_only:
+        print(source_tree(args.offline))
+        raise SystemExit
     with build_lock(RUST_BUILD):
         build_rust_core(args.target, args.offline)
