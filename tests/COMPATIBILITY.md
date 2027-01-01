@@ -478,7 +478,9 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 | Rust helpers unit tests | 在 Linux 上用 `rustc --edition=2024 --test` 编译运行 `socket-request`、`live-profile`、`supervisor`，再对 `protection` 执行 `cargo test --locked`。 |
 | Module shell scripts | `module/*.sh` 与 `module.prop` 不得含 CRLF，`module/*.sh` 须通过 `bash --posix -n`。 |
 
-2026-12-31 本机（macOS、rustc 1.100.0）预检：补丁脚本通过，人为改掉一处上游锚点后按预期报错。`socket-request` 3/3、`supervisor` 69/69、`protection` 7/7 通过。`live-profile` 依赖仅在 Linux 和 Android 启用的代码，本机只对 `aarch64-linux-android` 做了类型检查，三个入口均无错误。Linux 下启用的原生代码测试以首次 CI 运行为准。脚本换行和语法检查通过。
+2026-12-31 本机（macOS、rustc 1.100.0）预检：补丁脚本通过，人为改掉一处上游锚点后按预期报错。`socket-request` 3/3、`supervisor` 69/69、`protection` 7/7 通过。`live-profile` 依赖仅在 Linux 和 Android 启用的代码，本机只对 `aarch64-linux-android` 做了类型检查，三个入口均无错误。脚本换行和语法检查通过。
+
+2027-01-01 [PR #1](https://github.com/givsk983/MinClash/pull/1) 首次运行（ubuntu-latest x86_64，rustc 1.101.0），三项全部通过。`socket-request` 9/9（含 6 项仅在 Linux 启用的原生测试），`live-profile` 69/69，`supervisor` 69/69，`protection` 7/7。
 
 未覆盖：Java 检查、APK 构建、meow-rs 编译与单测、`tests/` 下需 Root、设备或网络命名空间的脚本，以及全部真机场景。
 
