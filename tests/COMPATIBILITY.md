@@ -17,11 +17,29 @@
 | 真机升级 | 测试前 App 4.6.12 与运行组件 1.3.15 r57 test4，配置由旧 App 生成并含 `stack: mips`。隔离检查：`rust-profile-compat.sh` 通过，当前真实配置 `-t` 通过。`adb install -r` 装 4.7.0 后数据保留，App 与模块同为 r57，不提示更新。旧配置无外部修改提示，增删一条应用分流两次热重载（`core.pid` 不变），保存后 `stack` 行消失。`ksud module install` 分离包并重启，引导与运行组件均为 1.4.0 r57，`GET /version` 为 v0.34.2，无 `bin/mihomo`，只有一个 meow 进程 |
 | 真机界面 | TUN 设置只剩 MTU：1400、1500 均重启 TUN 生效（约 4～6 秒），`GET /configs` 报告相同 MTU，1000、9001 被拒。分流界面、开发中功能和设置搜索没有绕过或协议栈入口，搜索 MTU 能找到 TUN 设置。模块更新说明含 1.4.0 两条。游戏加速兼容入口保留 |
 | 真机功能 | 0 panic、0 ERROR，无墓碑。cdnjs、百度各 5/5 HTTP 200，代理与直连域名均解析到 fake-ip。重载复用 4 个阶段均 200 且复用连接（原脚本未改）。增删分流期间 30/30 请求成功、0 次断连。Wi-Fi 关开 5/5 轮、30/30 探针成功，路由就绪后 0.22～0.41 秒恢复。空闲 930 秒 `core.pid` 不变，RSS 43.7→36.6 MB。重启后约 11.2 秒 running，11.5 秒首个请求成功。额度圆环首次提示正常。订阅更新因服务商返回 HTTP 400 未测 |
-| 真机补测 | 防泄漏：受保护应用（以其 UID 加 inet 组发请求）运行中 6/6 成功，停 TUN 后立即被拒而 Root 直连正常，启动 TUN 4.2 秒恢复；重启后约 6.6 秒即由早期阻断拦截，TUN 就绪后恢复。首次开启保护时页面误报「模块命令执行失败」（[M23](../KNOWN_ISSUES.md)）。严格 DNS：对 8.8.8.8 的 UDP、TCP 53 查询均被接管返回 fake-ip；但域名节点在「允许先查询代理服务器地址」开启后仍无法解析，原因是引导只用 Cloudflare DoH，而该网络直连不到（[P07](../KNOWN_ISSUES.md)）。热点（无客户端）：共享代理开启后状态 `active_ipv4`，Wi-Fi 未断开，规则增加并在关热点后还原，0.54 秒恢复本机请求；独立网络共享拉起第二个 meow（`minclash1`），关热点后退出并清理规则。所有设置已恢复原值 |
+| 真机补测 | 防泄漏：受保护应用（以其 UID 加 inet 组发请求）运行中 6/6 成功，停 TUN 后立即被拒而 Root 直连正常，启动 TUN 4.2 秒恢复；重启后约 6.6 秒即由早期阻断拦截，TUN 就绪后恢复。首次开启保护时页面误报「模块命令执行失败」（[M23](../KNOWN_ISSUES.md)，test6 已修，见[下节](#cleanup-470-test6)）。严格 DNS：对 8.8.8.8 的 UDP、TCP 53 查询均被接管返回 fake-ip；但域名节点在「允许先查询代理服务器地址」开启后仍无法解析，原因是引导只用 Cloudflare DoH，而该网络直连不到（[P07](../KNOWN_ISSUES.md)，test6 已修，见[下节](#cleanup-470-test6)）。热点（无客户端）：共享代理开启后状态 `active_ipv4`，Wi-Fi 未断开，规则增加并在关热点后还原，0.54 秒恢复本机请求；独立网络共享拉起第二个 meow（`minclash1`），关热点后退出并清理规则。所有设置已恢复原值 |
 
 方案与原始报告在本地 `build/device-test-1.4.0/`（未入库），由 Gemini Neon 执行，两个问题已复核。
 
-未覆盖：订阅更新应用（服务商拒绝刷新）、严格 DNS 的正常解析路径（见 P07）、蜂窝切换（测试卡只有 IMS，没有可上网的蜂窝网络）、私人出口 DNS（节点全部使用域名地址，私人节点为空）、热点客户端的实际流量（没有第二台设备）、0.x 与双内核模块用户刷入 1.4.0 完整包的真机路径（测试机已是 Rust 分离包）、KernelSU 以外的管理器和其他机型。
+未覆盖：订阅更新应用（服务商拒绝刷新）、严格 DNS 的正常解析路径（test6 以 Root 补测，见下节）、蜂窝切换（测试卡只有 IMS，没有可上网的蜂窝网络）、私人出口 DNS（节点全部使用域名地址，私人节点为空）、热点客户端的实际流量（没有第二台设备）、0.x 与双内核模块用户刷入 1.4.0 完整包的真机路径（测试机已是 Rust 分离包）、KernelSU 以外的管理器和其他机型。
+
+<a id="cleanup-470-test6"></a>
+### test6：严格 DNS 引导（P07）与保护误报（M23）
+
+2027-01-01，本地测试包 test6，未发布，版本号不变：App 4.7.0（112），模块 1.4.0（67，r57）。meow fork 固定到 [`bd3dc5e8`](https://github.com/givsk983/meow-rs/commit/bd3dc5e8c3b7f098b80c8e900ed78cbd03b33a86)。问题与处理见 [P07](../KNOWN_ISSUES.md)、[M23](../KNOWN_ISSUES.md)。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `29446e623154a05f`，分离包 `054e8b43f0fbc09a`，APK `82a93c46a944db55`（证书 `8c7b06c0539fc7ca`）。`bin/meow` 改为 `e8eab1f542571491`，`socket-request` 不变。模块更新说明里新增的一条在 test6 之后加入，只改 App 内文字 |
+| fork 测试 | `module_trial` 新增 3 项：只保留直连、IP 形式的加密上游；节点域名 DNS 优先、常规 DNS 兜底、最多 4 个；与 Cloudflare 合并去重。在真机上运行 meow-config 测试：`module_trial` 6/6，全量 941/942，唯一失败的 `ech_dns::ipv6_named_zone_id_does_not_get_rejected` 在 Android 上取不存在的 `lo0`，与本修复无关 |
+| JVM | 49/49。新增 RuntimeLockCheck（App 解析运行组件时短暂等锁、仍忙时报 `MINCLASH_BUSY`），本机没有 `flock` 时跳过，在 CI 运行 |
+| Python 与 Shell | Python 81 项通过（本机跳过 2 项），manager-receipt 通过，fork 源码与共享文件校验通过。新增 split-watch-check.sh：本机借 `stat` 兼容层 4/4 通过，对改动前的 deploy.sh 失败。split-dispatch-check.sh 新增等锁与报忙。这两个套件与 split-session 一起在 CI（Linux）运行 |
+| 真机隔离套件 | test6 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过 |
+| 真机升级 | 自 test5 安装：`adb install -r` 装 App，`ksud module install` 分离包并重启。开机后 running，`update_phase=confirmed`，运行组件 r57，运行中的 meow 为 test6 哈希 |
+| M23 | 以 Root 重放 App 的保护提交（沿用已保存策略，不改设置），每轮按 App 的方式等到 running 后读取节点组 25 次，同时每 100 毫秒采样共享锁和看门狗。test5：6 轮中 2 轮看门狗在重启窗口内启动，保护命令结束后独占锁约 1.3～1.5 秒，其间状态已变为 running，共享锁各失败 7 次。test6：6 轮中 2 轮看门狗启动，均在守护进程恢复时退出，共享锁失败 0 次，探针 150/150 成功，策略摘要不变。以 SIGKILL 结束守护进程，看门狗 6.1 秒后恢复 running |
+| P07 | 订阅 64 个节点均为域名，节点域名 DNS 为 223.5.5.5 与 1.1.1.1 的 DoH。以 Root 提交只含严格 DNS 的策略（无受保护应用，DNS 代理为主选择组）。开引导：主选择组测速 3/3 成功（约 90 毫秒），`/dns/query` 200（170 毫秒），切换后内核日志 0 次 DNS 超时。关引导：测速 3/3 约 60 毫秒返回 503，`/dns/query` 500，不回退直连。恢复原策略后摘要与测试前一致，20 个选择组仍指向节点 |
+
+未覆盖：经 App 界面开启保护（含受保护应用）复测 S1、S2 及新提示文字；Cloudflare 可达的网络；配置中没有 IP 形式加密 DNS 的订阅。
 
 <a id="release-4612"></a>
 ## 4.6.12 发布包复核
