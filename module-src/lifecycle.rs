@@ -9,7 +9,7 @@ pub(super) fn exit_event(ready: bool) -> &'static str {
 pub(super) fn advance(phase: &str, event: &str, delay: u64) -> Option<(&'static str, u64)> {
     if delay > 60 { return None; }
     let next = match (phase, event) {
-        ("init", "start") | ("fallback", "switched") => "launch",
+        ("init", "start") => "launch",
         ("launch", "started") => "probe",
         ("launch", "blocked") => "retry",
         ("launch", "unrecorded") | ("probe", "timeout" | "early-exit") => "clean-startup",
@@ -17,11 +17,10 @@ pub(super) fn advance(phase: &str, event: &str, delay: u64) -> Option<(&'static 
         ("probe", "policy-changed") => "clean-now",
         ("probe", "rebuild" | "exited" | "invalid") => "clean",
         ("clean-now", "cleaned") => "launch",
-        ("clean-startup", "compatible") => "fallback",
         ("clean" | "clean-startup", "cleaned") => "retry",
         ("retry", "changed") => return Some(("launch", 1)),
         ("retry", "elapsed") => return Some(("launch", (delay * 2).clamp(1, 60))),
-        ("launch" | "probe" | "retry" | "fallback", "disabled") => "exit",
+        ("launch" | "probe" | "retry", "disabled") => "exit",
         _ => return None,
     };
     Some((next, delay))
@@ -37,11 +36,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn crash_after_readiness_cannot_select_startup_fallback() {
+    fn startup_and_running_exits_both_clean_then_retry() {
         for delay in [0, 1, 60] {
             assert_eq!(advance("probe", exit_event(false), delay), Some(("clean-startup", delay)));
             assert_eq!(advance("probe", exit_event(true), delay), Some(("clean", delay)));
-            assert!(advance("clean", "compatible", delay).is_none());
+            assert_eq!(advance("clean-startup", "cleaned", delay), Some(("retry", delay)));
+            // No other core exists to fall back to.
+            assert!(advance("clean-startup", "compatible", delay).is_none());
+            assert!(advance("fallback", "switched", delay).is_none());
         }
     }
 
@@ -55,7 +57,6 @@ mod tests {
             assert!(advance(cleanup, "failed", 2).is_none());
         }
         assert_eq!(advance("clean-now", "cleaned", 4), Some(("launch", 4)));
-        assert_eq!(advance("clean-startup", "compatible", 0), Some(("fallback", 0)));
         assert!(advance("clean", "compatible", 0).is_none());
         assert!(advance("probe", "switched", 0).is_none());
     }

@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 import urllib.request
 import zipfile
-from build_core import build_mihomo
 
 
 ROOT = Path(__file__).resolve().parent
@@ -323,22 +322,11 @@ def check_arm64_elf(path):
         raise RuntimeError(f"Expected a little-endian ARM64 ELF for the Root module: {path}")
 
 
-def build_module(core, license_path, rust_trial=None, *, rust_default=None, standalone=False):
-    rust_only = core is None
-    if standalone and not rust_only:
-        raise ValueError("Standalone builds must omit Go")
-    if rust_only and (rust_default is None or license_path is not None):
-        raise ValueError("A Rust-only module requires a default Rust core and no Go license")
-    if not rust_only:
-        check_arm64_elf(core)
-    if rust_trial is not None and rust_default is not None:
-        raise ValueError("Choose either the Rust trial or the Rust default")
-    rust = rust_default if rust_trial is None else rust_trial
-    if rust is not None:
-        check_arm64_elf(rust / "meow")
-        check_arm64_elf(rust / "libc++_shared.so")
-        if not (rust / "LICENSE-meow.txt").is_file():
-            raise RuntimeError(f"Rust core is missing its meow license: {rust}")
+def build_module(rust, *, standalone=False):
+    check_arm64_elf(rust / "meow")
+    check_arm64_elf(rust / "libc++_shared.so")
+    if not (rust / "LICENSE-meow.txt").is_file():
+        raise RuntimeError(f"Rust core is missing its meow license: {rust}")
 
     def entry(path, permissions=0o644):
         info = zipfile.ZipInfo(path)
@@ -356,40 +344,23 @@ def build_module(core, license_path, rust_trial=None, *, rust_default=None, stan
                    if line.startswith("version="))
     socket_request = build_socket_request()
     live_profile = build_live_profile()
-    protection = build_protection() if rust is not None else None
-    suffix = "-rust-trial" if rust_trial is not None else ""
-    if rust_only:
-        suffix = "-rust" if standalone else "-rust-only"
+    protection = build_protection()
+    suffix = "-rust" if standalone else "-rust-only"
     module_archive = BUILD / f"MinClash-Root-arm64-v{version}{suffix}.zip"
     with zipfile.ZipFile(module_archive, "w") as target:
         for source in sorted((ROOT / "module").iterdir()):
-            if rust_only and source.name == "MIHOMO-SOURCE.txt":
-                continue
             if source.suffix == ".sh" and b"\r" in source.read_bytes():
                 raise RuntimeError(f"Use LF line endings in {source}")
-            if standalone and source.name == "module.prop":
-                metadata = source.read_text(encoding="utf-8").splitlines()
-                metadata = ["description=Rust meow-rs ARM64 with application protection and strict DNS. No Go fallback."
-                            if line.startswith("description=") else line for line in metadata]
-                target.writestr(entry(source.name), ("\n".join(metadata) + "\n").encode())
-                continue
             add(target, source, source.name, 0o755 if source.suffix == ".sh" else 0o644)
-        if rust_only:
-            target.writestr(entry("rust-standalone" if standalone else "rust-only-test"), b"")
-        else:
-            add(target, core, "bin/mihomo", 0o755)
+        target.writestr(entry("rust-standalone" if standalone else "rust-only-test"), b"")
         add(target, socket_request, "bin/socket-request", 0o755)
         add(target, live_profile, "bin/live-profile", 0o755)
-        if not rust_only:
-            add(target, license_path, "LICENSE-mihomo.txt")
-        if rust is not None:
-            target.writestr(entry("rust-trial.sh", 0o755), rust_launcher())
-            add(target, protection, "bin/protection", 0o755)
-            add(target, rust / "meow", "bin/meow", 0o755)
-            add(target, rust / "libc++_shared.so", "bin/libc++_shared.so")
-            add(target, rust / "LICENSE-meow.txt", "LICENSE-meow.txt")
-        if rust_default is not None:
-            target.writestr(entry("rust-default"), b"")
+        target.writestr(entry("rust-trial.sh", 0o755), rust_launcher())
+        add(target, protection, "bin/protection", 0o755)
+        add(target, rust / "meow", "bin/meow", 0o755)
+        add(target, rust / "libc++_shared.so", "bin/libc++_shared.so")
+        add(target, rust / "LICENSE-meow.txt", "LICENSE-meow.txt")
+        target.writestr(entry("rust-default"), b"")
     return module_archive
 
 
@@ -433,7 +404,6 @@ def main():
     parser.add_argument("--module-sha256", help="Expected SHA-256 of the ZIP supplied with --module-zip.")
     rust_tests = parser.add_mutually_exclusive_group()
     rust_tests.add_argument("--split-test", type=Path, help="Build isolated split fixtures from published Rust 1.3.2.")
-    rust_tests.add_argument("--rust-trial-module", type=Path, help="Build a local dual-core Root module using the ARM64 build_rust_core.py output directory.")
     rust_tests.add_argument("--rust-only-module", type=Path, help="Build a Rust-only module for isolated tests using the ARM64 build_rust_core.py output directory.")
     rust_tests.add_argument("--rust-only-apk", type=Path, help="Build an APK with an installable Rust-only module from ARM64 build_rust_core.py output.")
     options = parser.parse_args()
@@ -464,17 +434,12 @@ def main():
         parser.error("--module-zip and --module-sha256 must be supplied together.")
     if options.module_sha256 is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", options.module_sha256):
         parser.error("--module-sha256 must contain 64 hexadecimal digits.")
-    if (options.rust_trial_module is not None or options.rust_only_module is not None) and (
-            options.release or options.module_zip is not None):
+    if options.rust_only_module is not None and (options.release or options.module_zip is not None):
         parser.error("Rust test module builds cannot be combined with APK build options.")
     with build_lock():
         if options.rust_only_module is not None:
-            path = build_module(None, None, rust_default=options.rust_only_module)
+            path = build_module(options.rust_only_module)
             print(f"Rust-only test module: {path}\nSHA-256: {sha256(path)}")
-        elif options.rust_trial_module is not None:
-            core, license_path, _ = build_mihomo(download, ndk_clang())
-            path = build_module(core, license_path, options.rust_trial_module)
-            print(f"Rust trial module: {path}\nSHA-256: {sha256(path)}")
         else:
             assemble(options)
 
@@ -501,13 +466,12 @@ def assemble(options):
     apache_license = download("apache-2.0-LICENSE", "https://www.apache.org/licenses/LICENSE-2.0.txt",
                               "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30")
     module_path = None
-    core_source = None
     if options.rust_only_apk:
-        module_path = build_module(None, None, rust_default=options.rust_only_apk, standalone=True)
+        module_path = build_module(options.rust_only_apk, standalone=True)
         module_archive = read_module_archive(module_path)
     elif module_archive is None:
         from split_package import build_production
-        runtime = build_module(None, None, rust_default=build_default_rust(), standalone=True)
+        runtime = build_module(build_default_rust(), standalone=True)
         outer, inner = build_production(runtime.read_bytes(), session_dex())
         module_archive = production_archive(outer, inner)
         module_path = runtime.with_name(runtime.stem + "-split.zip")
@@ -516,8 +480,6 @@ def assemble(options):
     build_apk(yaml_jar, apache_license, module_archive, keystore, options.release, output)
     if module_path is not None:
         (output / module_path.name).write_bytes(module_archive.data)
-        if core_source is not None:
-            shutil.copyfile(core_source, output / core_source.name)
     apk = output / "MinClash.apk"
     print(f"APK (module included): {apk}\nSHA-256: {sha256(apk)}")
 

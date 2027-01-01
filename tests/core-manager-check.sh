@@ -15,7 +15,7 @@ if [ "$1" != run-resident ]; then
     export MODDIR
     mkdir "$MODDIR" "$MODDIR/bin" "$DATA/rust-trial"
     SOCKET=$DATA/control.sock
-    trap 'stop_core || :; rm -f "$MODDIR/bin/meow" "$MODDIR/bin/mihomo" "$DATA"/* "$DATA"/.core.pid.*.new 2>/dev/null || :; rmdir "$MODDIR/bin" "$MODDIR" "$DATA/rust-trial" "$DATA"' EXIT
+    trap 'stop_core || :; rm -f "$MODDIR/bin/meow" "$DATA"/* "$DATA"/.core.pid.*.new 2>/dev/null || :; rmdir "$MODDIR/bin" "$MODDIR" "$DATA/rust-trial" "$DATA"' EXIT
     printf 'com.example.one\ncom.example.two\n' > "$DATA/webrtc-active-apps"
     cat > "$MODDIR/bin/meow" <<'MOCK'
 #!/system/bin/sh
@@ -31,20 +31,17 @@ case "$0" in
         [ "$*" = "-d $DATA/rust-trial -f $DATA/rust-trial/profile.yaml --ext-ctl-unix $DATA/control.sock" ] || exit 15
         [ "$MINCLASH_DNS_DIR" = "$DATA/rust-trial" ] && [ "$MINCLASH_DNS_HELPER" = "$MODDIR/rust-trial.sh" ] || exit 16
         [ "$MINCLASH_GAME_COMPAT:$MINCLASH_MODULE_TRIAL" = 1:1 ] || exit 17 ;;
-    */mihomo)
-        [ "$*" = "-d $DATA -f $DATA/config.yaml -ext-ctl-unix $DATA/control.sock" ] || exit 18
-        [ "$SKIP_SYSTEM_IPV6_CHECK" = 1 ] || exit 19 ;;
+    *) exit 18 ;;
 esac
 echo "$$" > "$DATA/started"
 exec /system/bin/sleep 45
 MOCK
-    cp "$MODDIR/bin/meow" "$MODDIR/bin/mihomo"
-    chmod 700 "$MODDIR/bin/meow" "$MODDIR/bin/mihomo"
+    chmod 700 "$MODDIR/bin/meow"
     "$SUPERVISOR" --supervisor launch "${TEST_SHELL:-/system/bin/toybox}" "$0" manual rust
-    echo 'PASS: committed PID before exec, crash restart, resident loss, fallback, identity and cleanup.'
+    echo 'PASS: committed PID before exec, crash restart, resident loss, identity and cleanup.'
     exit
 fi
-CORE=$MODDIR/bin/mihomo SOCKET=$DATA/control.sock LOG=$DATA/core.log
+SOCKET=$DATA/control.sock LOG=$DATA/core.log
 backend=rust game_compat=1 MINCLASH_TCP_KEEPALIVE=balanced
 resident_active=1 resident_lost=0 delay=0 uplink= network_wait_pid=
 save_pid daemon "$$" rust
@@ -116,12 +113,13 @@ stop_core
 for name in core.pid protection-core controller-ready control.sock; do
     [ ! -e "$DATA/$name" ] || exit 24
 done
-backend=go
-save_pid daemon "$$" go
 launch_core
 wait_started
 stop_core
-if "$SUPERVISOR" --supervisor start-core "$MODDIR" "$DATA" stale go "$$" 0 off; then exit 25; fi
+if "$SUPERVISOR" --supervisor start-core "$MODDIR" "$DATA" stale rust "$$" 0 off; then exit 25; fi
+# Only the Rust core exists.
+if "$SUPERVISOR" --supervisor start-core "$MODDIR" "$DATA" "$BOOT_ID" go "$$" 0 off; then exit 28; fi
+[ ! -e "$DATA/core.pid" ] || exit 29
 for flag in disable remove; do
     touch "$MODDIR/$flag"
     if launch_core; then exit 31; fi
@@ -137,7 +135,7 @@ rm "$DATA/routes-owned"
 for bad in "corrupt" "123 " ""; do
     printf '%s' "$bad" > "$DATA/core.pid"
     touch "$SOCKET" "$DATA/protection-core" "$DATA/controller-ready" "$DATA/.core.pid.99999.new"
-    if "$SUPERVISOR" --supervisor start-core "$MODDIR" "$DATA" "$BOOT_ID" go "$$" 0 off; then exit 27; fi
+    if "$SUPERVISOR" --supervisor start-core "$MODDIR" "$DATA" "$BOOT_ID" rust "$$" 0 off; then exit 27; fi
     [ "$("$SUPERVISOR" --supervisor retire-core "$DATA" "$BOOT_ID")" = gone ] || exit 34
     for name in core.pid protection-core controller-ready control.sock .core.pid.99999.new; do
         [ ! -e "$DATA/$name" ] || exit 35

@@ -11,7 +11,6 @@ if [ "$BB" != /system/bin/toybox ] && [ "${MINCLASH_BUSYBOX_SHELL:-}" != 1 ]; th
 fi
 unset MINCLASH_BUSYBOX_SHELL
 DATA=/data/adb/minclash
-CORE=$MODDIR/bin/mihomo
 SOCKET_REQUEST=$MODDIR/bin/socket-request
 SUPERVISOR=$MODDIR/bin/live-profile
 SOCKET=$DATA/control.sock
@@ -79,12 +78,12 @@ read_pid() {
     read -r pid stamp boot backend 2>/dev/null < "$DATA/$1.pid" || return 1
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
-    case "$backend" in ''|go|rust) ;; *) return 1 ;; esac
+    case "$backend" in ''|rust) ;; *) return 1 ;; esac
     [ "$boot" = "$BOOT_ID" ] || return 1
     [ "$(process_stamp "$pid")" = "$stamp" ] || return 1
     case "${2:-}" in
         session) printf '%s:%s:%s\n' "$boot" "$pid" "$stamp" ;;
-        backend) printf '%s\n' "${backend:-go}" ;;
+        backend) printf '%s\n' "${backend:-rust}" ;;
         *) printf '%s\n' "$pid" ;;
     esac
     # BusyBox ash can retain a stale failure status on the first standalone printf.
@@ -277,7 +276,7 @@ stop_core() {
         count=$((count + 1))
     done
     if [ "$(read_pid core)" = "$pid" ]; then
-        log 'Mihomo did not respond to SIGTERM. Sending SIGKILL.'
+        log 'The core did not respond to SIGTERM. Sending SIGKILL.'
         kill -KILL "$pid" 2>/dev/null || :
         count=0
         while [ "$(read_pid core)" = "$pid" ] && [ "$count" -lt 10 ]; do
@@ -294,7 +293,7 @@ stop_core() {
 }
 
 api() {
-    [ -S "$SOCKET" ] && read_pid core >/dev/null || fail 'Mihomo control is not ready. Start TUN and try again.'
+    [ -S "$SOCKET" ] && read_pid core >/dev/null || fail 'The core control is not ready. Start TUN and try again.'
     "$SOCKET_REQUEST" "$SOCKET"
 }
 
@@ -324,12 +323,12 @@ set_mode() {
         return 0
     fi
     { [ "$(cat "$DATA/state" 2>/dev/null)" = running ] || [ -f "$DATA/controller-ready" ]; } &&
-        read_pid core >/dev/null || fail 'Mihomo control is not ready. Start TUN and try again.'
+        read_pid core >/dev/null || fail 'The core control is not ready. Start TUN and try again.'
     local mode_candidate
     mode_candidate=$(mktemp "$DATA/mode.XXXXXX") || fail 'Cannot save mode.'
     trap 'rm -f "$mode_candidate"' EXIT
     printf '%s\n' "$1" > "$mode_candidate" || fail 'Cannot save mode.'
-    apply_mode "$1" || fail 'Mihomo could not switch modes. Try again.'
+    apply_mode "$1" || fail 'The core could not switch modes. Try again.'
     mv -f "$mode_candidate" "$DATA/mode" || fail 'Cannot save mode.'
     trap - EXIT
 }
@@ -446,15 +445,11 @@ run_supervisor() {
     local current_uplink route_failed policy_stamp policy_applied
     local last_uplink handoff_pending
     local game_ids game_compat game_stamp
-    local backend=${2:-go} startup_fallback=0
-    case "$backend" in
-        rust-auto) backend=rust; startup_fallback=1 ;;
-        go|rust) ;;
-        *) return 1 ;;
-    esac
+    local backend=${2:-rust}
+    [ "$backend" = rust ] || return 1
     exec 8>"$DATA/daemon.lock"
     lock_fd 8 || exit 0
-    if [ "$backend" = rust ]; then rust_trial_allowed || exit 1; fi
+    rust_trial_allowed || exit 1
     trap 'cancel_network_wait; exec 6>&-; if stop_core && clean_routes; then write_state stopped; else write_state orphaned; fi; rm -f "$DATA/daemon.pid"' EXIT
     trap 'exit 0' TERM INT
     save_pid daemon "$$" "$backend" || fail 'Could not record supervisor PID.'
@@ -481,12 +476,12 @@ run_supervisor() {
 $instruction
 EOF
         case "$phase" in
-            launch|probe|retry|fallback)
+            launch|probe|retry)
                 if ! enabled; then outcome=disabled; continue; fi ;;
         esac
         case "$phase" in
             launch)
-                if [ "$backend" = rust ] && ! rust_trial_allowed; then outcome=disabled; continue; fi
+                if ! rust_trial_allowed; then outcome=disabled; continue; fi
                 supervisor_launch ;;
             probe)
                 outcome=invalid
@@ -495,16 +490,7 @@ EOF
                 cancel_network_wait
                 stop_core && clean_routes || fail 'Could not stop the previous core.'
                 if [ "${shell_child:-0}" = 1 ]; then wait "$child" 2>/dev/null || :; fi
-                outcome=cleaned
-                if [ "$phase" = clean-startup ] && [ "$startup_fallback" = 1 ] && [ -x "$CORE" ]; then
-                    outcome=compatible
-                fi ;;
-            fallback)
-                log 'Rust did not become ready. Starting Go Mihomo for this session.'
-                backend=go
-                startup_fallback=0
-                save_pid daemon "$$" "$backend" || fail 'Could not record supervisor backend.'
-                outcome=switched ;;
+                outcome=cleaned ;;
             retry)
                 if native_core_layout; then
                     recover_core || fail 'Cannot verify core recovery state.'
@@ -515,7 +501,7 @@ EOF
                 if [ "$delay" = 0 ]; then
                     log 'TUN inactive. Retrying immediately.'
                 else
-                    log "Mihomo TUN inactive. Retrying in ${delay}s."
+                    log "TUN inactive. Retrying in ${delay}s."
                     trim_log retry
                     if wait_retry_uplink "$delay" "$uplink"; then
                         log 'System uplink changed. Rebuilding TUN before retry delay elapsed.'
@@ -532,8 +518,8 @@ supervisor_launch() {
     outcome=blocked
     write_state starting
     uplink=$(uplink_snapshot)
-    if check_routes && { [ "$backend" = go ] || rust_refresh_profile; }; then
-        begin_route_session "$backend" || fail 'Cannot record routing ownership.'
+    if check_routes && rust_refresh_profile; then
+        begin_route_session || fail 'Cannot record routing ownership.'
         prepare_tether_dns && prepare_forwarding || fail 'Could not preserve Android tethering routes and DNS.'
         prepare_keepalive || fail 'Cannot save TCP keepalive state.'
         prepare_webrtc || fail 'Cannot save WebRTC filter state.'
@@ -542,11 +528,9 @@ supervisor_launch() {
         else
             policy_stamp=absent
         fi
-        if [ "$backend" = rust ]; then
-            prepare_game || fail 'Could not prepare game acceleration routes.'
-            direct_identity=initial
-            publish_direct_network "$uplink"
-        fi
+        prepare_game || fail 'Could not prepare game acceleration routes.'
+        direct_identity=initial
+        publish_direct_network "$uplink"
         last_uplink=
         handoff_pending=0
         if launch_core; then
@@ -566,7 +550,7 @@ supervisor_launch() {
 
 supervisor_probe() {
     resident_lost=0
-    # Mihomo handles uplink changes in place. Rebuild only if routing
+    # The core handles uplink changes in place. Rebuild only if routing
     # or the controller actually fails its health checks.
     if ! resident_begin; then
         case "$outcome" in exited|early-exit) return 0 ;; esac
@@ -584,8 +568,8 @@ supervisor_probe() {
         uplink=$(uplink_snapshot)
     fi
     [ "$uplink" = "$last_uplink" ] || tun_verified=0
-    if [ "$backend" = rust ]; then publish_direct_network "$uplink" snapshot; fi
-    if [ "$backend" = rust ] && [ "$uplink" != "$last_uplink" -o "$handoff_pending" = 1 ]; then
+    publish_direct_network "$uplink" snapshot
+    if [ "$uplink" != "$last_uplink" -o "$handoff_pending" = 1 ]; then
         # Recheck once on the next normal pass for dials already
         # in flight. Never delay the first sweep or restart TUN.
         handoff_pending=0
@@ -609,23 +593,22 @@ $uplink" in
     failure=
     sample=ok
     route_failed=0
-    if [ "$backend" = rust ] && ! rust_trial_allowed; then return 0; fi
-    if [ "$backend" = rust ] && ! check_game_binding; then return 0; fi
-    if ! verified_tun_pass && ! ensure_tun_routes "$backend" "$uplink"; then
+    if ! rust_trial_allowed; then return 0; fi
+    if ! check_game_binding; then return 0; fi
+    if ! verified_tun_pass && ! ensure_tun_routes "$uplink"; then
         route_failed=1
         # Repair against fresh policy immediately. Never wait on a
         # stale snapshot or infer a healthy link from stale rules.
         if [ "$was_ready" = 1 ]; then
             current_uplink=$(uplink_snapshot)
-            if [ "$backend" = rust ]; then publish_direct_network "$current_uplink"; fi
-            if ensure_tun_routes "$backend" "$current_uplink"; then
+            publish_direct_network "$current_uplink"
+            if ensure_tun_routes "$current_uplink"; then
                 route_failed=0
             elif [ "$current_uplink" = "$uplink" ]; then
                 # A newly advertised IPv6 route can precede
                 # address setup. Give a working IPv4 TUN one
                 # short repair pass before tearing it down.
-                if [ "$backend" != rust ] || ! has_ipv6_uplink "$uplink" ||
-                   ! tun_ready || tun6_ready; then
+                if ! has_ipv6_uplink "$uplink" || ! tun_ready || tun6_ready; then
                     log "Rebuilding the connection because required $backend TUN routing is unavailable."
                     outcome=rebuild
                     return 0
@@ -641,13 +624,13 @@ $uplink" in
         native_controller_check
     elif ! controller_probe; then
         sample=controller
-        failure='Mihomo local controller is unavailable'
+        failure='the local core controller is unavailable'
     elif [ "$mode_restored" = 0 ]; then
         mode=$(tr 'A-Z' 'a-z' 2>/dev/null < "$DATA/mode") || mode=
         mode=${mode%"$(printf '\r')"}
         case "$mode" in
             rule|global|direct)
-                apply_mode "$mode" || { sample=mode; failure='Mihomo could not restore the selected mode'; } ;;
+                apply_mode "$mode" || { sample=mode; failure='the core could not restore the selected mode'; } ;;
             '') ;;
             *) log 'Ignoring an invalid saved proxy mode.' ;;
         esac
@@ -661,7 +644,7 @@ $uplink" in
                 outcome=policy-changed
                 return 0
             fi
-            if [ "$backend" = go ] || protection_has_state; then
+            if protection_has_state; then
                 protection_command mark || return 0
             fi
             policy_applied=1
@@ -674,7 +657,6 @@ $uplink" in
         fi
         with_hotspot_lock 0 sync_hotspot_status "$uplink" || :
         sync_notification
-        startup_fallback=0
     elif native_core_layout; then
         native_publish_health || return 0
     else
@@ -730,30 +712,19 @@ EOF
 }
 
 start() {
-    local requested=${3:-auto} backend=go
+    local backend=rust
     enabled || fail '请先在 Root 管理器中启用 MinClash 并取消卸载。'
     [ -s "$PROFILE" ] || fail 'Import a Mihomo YAML profile first.'
     [ -c /dev/tun ] || [ -c /dev/net/tun ] || fail 'The Android kernel did not expose a TUN device.'
     [ -x "$IP" ] || fail 'The Android ip command is unavailable.'
-    if [ "$requested" != auto ] && { read_pid daemon >/dev/null || read_pid core >/dev/null; }; then
-        fail 'Stop TUN before choosing a core explicitly.'
-    elif read_pid daemon >/dev/null; then
+    if read_pid daemon >/dev/null; then
         return 0
     fi
     if [ "${2:-}" != prepared ]; then
         protection_command hold && protection_command activate || fail '无法建立完整防泄漏保护；TUN 未启动。请检查保护设置。'
     fi
-    if [ "$requested" = rust ] || { [ "$requested" = auto ] && [ -f "$MODDIR/rust-default" ]; }; then
-        if rust_trial_allowed && rust_prepare_profile; then
-            backend=rust
-            if [ "$requested" = auto ]; then backend=rust-auto; fi
-        elif [ "$requested" = rust ] || [ ! -x "$CORE" ]; then
-            fail 'Rust could not start with the current profile or module settings. Check module logs.'
-        else
-            log 'Using Go Mihomo for the current profile or module settings.'
-        fi
-    fi
-    [ "$backend" != go ] || [ -x "$CORE" ] || fail 'The Root module is missing its Go Mihomo binary.'
+    rust_trial_allowed && rust_prepare_profile ||
+        fail 'Rust could not start with the current profile or module settings. Check module logs.'
     rm -f "$DATA/protection-degraded"
     write_state starting || fail 'Cannot write MinClash state.'
     if [ "$BB" = /system/bin/toybox ]; then
@@ -824,7 +795,7 @@ stop() {
 check_profile() {
     enabled || fail '请先在 Root 管理器中启用 MinClash 并取消卸载。'
     local operation="$1" candidate expected requested validation result=0 profile_hash session policy started=0 ended=0 elapsed line
-    local validator="$CORE" validation_home="$DATA"
+    local validator="$MODDIR/rust-trial.sh" validation_home="$DATA/rust-trial"
     if [ "$operation" != validate ]; then
         session=$(profile_session) || fail 'MINCLASH_PROFILE_REPLACE_STATE'
         if [ "$operation" = import ] && [ "$session" != stopped ]; then
@@ -848,12 +819,8 @@ check_profile() {
     trap 'rm -f "$candidate" "$validation"' EXIT TERM INT
     head -c "$((LIMIT + 1))" > "$candidate" || fail 'Could not read profile.'
     [ "$(wc -c < "$candidate")" -eq "$expected" ] || fail 'Profile transfer was incomplete or oversized.'
-    if [ ! -x "$CORE" ]; then
-        rust_standalone_validation_allowed || fail 'The Root module is missing its Mihomo binary.'
-        validator="$MODDIR/rust-trial.sh"
-        validation_home="$DATA/rust-trial"
-        mkdir -p "$validation_home" || fail 'Cannot create the Rust validation directory.'
-    fi
+    rust_standalone_validation_allowed || fail 'The Root module is missing its Rust core.'
+    mkdir -p "$validation_home" || fail 'Cannot create the Rust validation directory.'
     has_timeout || fail 'MINCLASH_PROFILE_NO_TIMEOUT'
     # Validation may download shared geodata. Serialize validators without blocking
     # service commands, and use the action lock only to compare and install.
@@ -888,9 +855,7 @@ check_profile() {
         enabled && [ "$(profile_session)" = "$session" ] || fail 'MINCLASH_PROFILE_REPLACE_STATE'
         [ "$(profile_stamp "$PROFILE")" = "$profile_hash" ] &&
             [ "$(profile_stamp "$DATA/protection.json")" = "$policy" ] || fail 'MINCLASH_PROFILE_REPLACE_STALE'
-        if [ "$validator" != "$CORE" ]; then
-            rust_standalone_validation_allowed || fail 'MINCLASH_PROFILE_REPLACE_STATE'
-        fi
+        rust_standalone_validation_allowed || fail 'MINCLASH_PROFILE_REPLACE_STATE'
         if [ "$operation" = replace-profile ]; then
             stop || fail 'Could not stop TUN before replacing the profile.'
         fi
@@ -942,7 +907,7 @@ status_processes() {
 $summary
 EOF
         case "$status_backend" in
-            go|rust|-) [ -n "$core_session" ] && return 0 ;;
+            rust|-) [ -n "$core_session" ] && return 0 ;;
         esac
     fi
     hotspot_enabled= controller_ready=
@@ -962,8 +927,8 @@ EOF
 }
 
 case "${1:-}" in
-    run-resident) run_supervisor "${2:-manual}" "${3:-go}" 1; exit ;;
-    run) run_supervisor "${2:-manual}" "${3:-go}"; exit ;;
+    run-resident) run_supervisor "${2:-manual}" "${3:-rust}" 1; exit ;;
+    run) run_supervisor "${2:-manual}" "${3:-rust}"; exit ;;
     import|validate|replace-profile) check_profile "$1"; exit ;;
     share-import) share_import; exit ;;
     api) api; exit ;;
@@ -1030,8 +995,6 @@ case "${1:-}" in
                 printf 'system_dns=%s\n' "$(cat "$DATA/rust-trial/system-dns.state")"
             fi
             echo compact_overview=1
-        elif [ "$core_up" = 1 ]; then
-            echo core_backend=go
         fi
         keepalive_status "$core_up"
         if [ -f "$MODDIR/rust-standalone" ]; then
@@ -1099,10 +1062,6 @@ case "${1:-}" in
     protection-off) set_protection off ;;
     boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; with_hotspot_lock 20 guard_hotspot || :; share_resume; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
     start) share_resume; start ;;
-    start-go) start manual '' go ;;
-    start-rust)
-        [ -f "$MODDIR/rust-trial.sh" ] || fail 'Install the experimental Rust trial module first.'
-        start manual '' rust ;;
     stop) share_pause_for_update; stop ;;
     clear-profile)
         enabled || fail 'Enable the MinClash module before restoring a profile.'

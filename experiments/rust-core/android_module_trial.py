@@ -42,18 +42,8 @@ def run(options):
         expected = {path.name for path in (root / "module").iterdir()}
         expected.update(("bin/meow", "bin/libc++_shared.so", "bin/socket-request", "bin/live-profile", "bin/protection",
                          "rust-trial.sh", "LICENSE-meow.txt"))
-        if options.skroot:
-            expected.remove("MIHOMO-SOURCE.txt")
-            expected.update(("rust-default", "rust-standalone"))
-        elif "rust-only-test" in names or "rust-standalone" in names:
-            if any(mode not in {"no-go", "protection-no-go", "early-no-go", "warm-no-go"} for mode in options.modes):
-                raise ValueError("The Rust-only test module requires a mode without Go")
-            expected.remove("MIHOMO-SOURCE.txt")
-            expected.update(("rust-default", "rust-standalone" if "rust-standalone" in names else "rust-only-test"))
-        else:
-            expected.update(("bin/mihomo", "LICENSE-mihomo.txt"))
-        if "rust-default" in names:
-            expected.add("rust-default")
+        marker = "rust-standalone" if options.skroot or "rust-standalone" in names else "rust-only-test"
+        expected.update(("rust-default", marker))
         if (set(names) != expected or len(names) != len(expected)
                 or any(not stat.S_ISREG(entry.external_attr >> 16) for entry in archive.infolist())):
             raise ValueError("Expected a local MinClash module ZIP with the Rust core")

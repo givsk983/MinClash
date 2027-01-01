@@ -29,20 +29,18 @@ direct_packets() {
 
 app_policy=$(printf '{"version":1,"apps":[{"package":"%s","uid":%s,"target":"TrialLock"}]}' "$app_package" "$app_uid")
 save_policy "$app_policy"
-if [ "$no_go" = 1 ]; then
-    send_profile validate app-profile.yaml
-    cp "$trial_data/protection.json" expected-policy.json
-    if printf '{"expected":"stale","policy":{"version":1}}\n' | sh "$control" protection-set; then
-        echo 'Rust protection accepted a stale client policy'; exit 1
-    fi
-    cmp expected-policy.json "$trial_data/protection.json"
-    iptables -w 5 -I OUTPUT 1 -d 198.51.100.123/32 -j REJECT
-    sh "$control" status | grep -qx 'protection_degraded=1'
-    sh "$control" protection-watch
-    sh "$control" status | grep -qx 'protection_armed=1'
-    iptables -w 5 -C OUTPUT -d 198.51.100.123/32 -j REJECT
-    iptables -w 5 -D OUTPUT -d 198.51.100.123/32 -j REJECT
+send_profile validate app-profile.yaml
+cp "$trial_data/protection.json" expected-policy.json
+if printf '{"expected":"stale","policy":{"version":1}}\n' | sh "$control" protection-set; then
+    echo 'Rust protection accepted a stale client policy'; exit 1
 fi
+cmp expected-policy.json "$trial_data/protection.json"
+iptables -w 5 -I OUTPUT 1 -d 198.51.100.123/32 -j REJECT
+sh "$control" status | grep -qx 'protection_degraded=1'
+sh "$control" protection-watch
+sh "$control" status | grep -qx 'protection_armed=1'
+iptables -w 5 -C OUTPUT -d 198.51.100.123/32 -j REJECT
+iptables -w 5 -D OUTPUT -d 198.51.100.123/32 -j REJECT
 sh "$control" mode-direct
 ./tun_probe uid "$app_uid" proxy || { cat "$log" peer-proxy.log; exit 1; }
 for tool in iptables ip6tables; do
@@ -78,39 +76,13 @@ sh "$control" protection-get | grep -q '"firewall":true,"binding":true,"corePoli
 reachable=$(direct_packets)
 ./tun_probe uid "$app_uid" deny
 [ "$(direct_packets)" = "$reachable" ]
-if [ -x "${control%/*}/bin/mihomo" ] && [ -f "${control%/*}/rust-default" ]; then
-    simulate_rust_start_failure
-    sh "$control" boot
-    wait_for_go_fallback
-    sh "$control" protection-get | grep -q '"firewall":true,"binding":true,"corePolicy":true'
-    # Go's protection path requires a verified nonzero socket UID.
-    unprotected_uid=
-    for uid in $(printf '%s\n' "$identity" | awk '{print $2}'); do
-        if [ "$uid" != "$app_uid" ] && ./tun_probe uid "$uid" allow >fallback-uid.log 2>&1; then
-            unprotected_uid=$uid
-            break
-        fi
-    done
-    [ -n "$unprotected_uid" ] || { cat fallback-uid.log; exit 1; }
-    reachable=$(direct_packets)
-    ./tun_probe uid "$app_uid" deny
-    after=$(direct_packets)
-    if [ "$after" != "$reachable" ]; then
-        printf 'Direct peer counters changed during Go fallback: before [%s], after [%s]\n' "$reachable" "$after"
-        exit 1
-    fi
-    sh "$control" stop
-    restore_rust_core
-    echo 'PASS: Go fallback after a Rust boot failure keeps the protected UID blocked when its proxy is offline'
-elif [ "$no_go" = 1 ]; then
-    sh "$control" boot
-    wait_rust
-    sh "$control" protection-get | grep -q '"firewall":true,"binding":true,"corePolicy":true'
-    ./tun_probe uid "$app_uid" deny
-    [ "$(direct_packets)" = "$reachable" ]
-    sh "$control" stop
-    echo 'PASS: Rust restored saved protection at boot without Go'
-fi
+sh "$control" boot
+wait_rust
+sh "$control" protection-get | grep -q '"firewall":true,"binding":true,"corePolicy":true'
+./tun_probe uid "$app_uid" deny
+[ "$(direct_packets)" = "$reachable" ]
+sh "$control" stop
+echo 'PASS: Rust restored saved protection at boot'
 sh "$control" protection-off
 start_rust
 wait_rust

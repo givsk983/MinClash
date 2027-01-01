@@ -3,7 +3,6 @@ set -eu
 CONTROL=${1:?Pass the control.sh path}
 DATA=$(mktemp -d)
 trap 'rm -f "$DATA"/*; rmdir "$DATA"' EXIT
-CORE=unused
 . "${CONTROL%/*}/protection.sh"
 events="$DATA/events"
 running=1

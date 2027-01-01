@@ -8,7 +8,7 @@ init=$(readlink /proc/1/ns/net)
 case "$here:$init" in net:*:net:*) ;; *) exit 3 ;; esac
 [ "$here" != "$init" ] || exit 4
 MODDIR=$PWD DATA=$PWD/session BOOT_ID=fixture SUPERVISOR=$PWD/live-profile
-CORE=$PWD/bin/mihomo SOCKET=$DATA/control.sock LOG=$DATA/core.log
+SOCKET=$DATA/control.sock LOG=$DATA/core.log
 FIRST_RULE=8800 LAST_RULE=8810 TETHER_DNS_RULE=8795 FORWARD_RULE=8799
 IP=/system/bin/ip SOCKET_REQUEST=$PWD/bin/socket-request IFACE=minclash0 TABLE=20882
 . ./runtime.sh
@@ -38,12 +38,12 @@ if [ "$1" != run-resident ]; then
     cat > "$DATA/rust-trial/profile.yaml" <<'YAML'
 allow-lan: false
 mode: rule
-dns: {enable: false}
+# The core must own DNS (module trial). Answer locally; never reach the network.
+dns: {enable: true, enhanced-mode: redir-host, default-nameserver: ['rcode://refused'], nameserver: ['rcode://refused']}
 ipv6: true
 tun:
   enable: true
   device: minclash0
-  stack: mips
   mtu: 1500
   auto-route: true
   auto-detect-interface: true

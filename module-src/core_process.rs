@@ -4,7 +4,7 @@ mod wifi_handoff;
 fn daemon_identity(record: &str, boot: &str, pid: u32, stat: &[u8]) -> bool {
     let fields: Vec<_> = record.split_ascii_whitespace().collect();
     let [id, stamp, saved, backend @ ..] = fields.as_slice() else { return false };
-    matches!(backend, [] | ["go"] | ["rust"]) && *id == pid.to_string()
+    matches!(backend, [] | ["rust"]) && *id == pid.to_string()
         && super::matches_core(&format!("{id} {stamp} {saved}"), boot, pid, stat)
 }
 
@@ -131,10 +131,10 @@ mod tests {
     #[test]
     fn daemon_requires_matching_session_and_known_backend() {
         let stat = format!("42 (sh) S {} 77 0", "0 ".repeat(18));
-        for record in ["42 77 boot", "42 77 boot go", "42 77 boot rust"] {
+        for record in ["42 77 boot", "42 77 boot rust"] {
             assert!(daemon_identity(record, "boot", 42, stat.as_bytes()));
         }
-        for record in ["42 77 boot other", "42 77 boot rust go", "42 78 boot rust",
+        for record in ["42 77 boot other", "42 77 boot go", "42 77 boot rust go", "42 78 boot rust",
                        "42 77 old rust", "43 77 boot rust"] {
             assert!(!daemon_identity(record, "boot", 42, stat.as_bytes()));
         }

@@ -6,7 +6,10 @@ case "$PWD" in /data/local/tmp/minclash-supervisor.*) ;; *) exit 2 ;; esac
 if [ "$1" = start ]; then
     DATA=$(mktemp -d "$PWD/loop.XXXXXXXX")
     export DATA
-    trap 'rm -f "$DATA"/daemon.lock "$DATA"/controller-ready "$DATA"/routes-owned "$DATA"/events "$DATA"/core.log "$DATA/core.pid"; rmdir "$DATA"' EXIT
+    trap 'rm -f "$DATA"/daemon.lock "$DATA"/controller-ready "$DATA"/routes-owned "$DATA"/routes-intent "$DATA"/routes-journaled "$DATA"/events "$DATA"/core.log "$DATA/core.pid" "$DATA/rust-trial.sh"; rmdir "$DATA"' EXIT
+    # Stand-in core: the launcher must not leak the worker channel.
+    printf '#!%s\n[ ! -e /proc/self/fd/5 ] || exit 1\nexec sleep 12\n' "$(if [ -x /system/bin/sh ]; then echo /system/bin/sh; else command -v sh; fi)" > "$DATA/rust-trial.sh"
+    chmod 700 "$DATA/rust-trial.sh"
     eval "$(sed -n '/^process_stamp()/,/^owned_priorities()/p' control.sh | sed '$d')"
     eval "$(sed -n '/^await_supervisor()/,/^stop()/p' control.sh | sed '$d')"
     SUPERVISOR=./live-profile BOOT_ID=test
@@ -18,7 +21,7 @@ if [ "$1" = start ]; then
     wait "$short" || :
     for scenario in disconnect resume restart stop; do
         : > "$DATA/events"
-        ./live-profile --supervisor launch "${TEST_SHELL:-/system/bin/toybox}" "$0" "$scenario" go &
+        ./live-profile --supervisor launch "${TEST_SHELL:-/system/bin/toybox}" "$0" "$scenario" rust &
         daemon=$!
         await_supervisor "$daemon"
         [ "$(read_pid daemon)" = "$daemon" ]
@@ -61,17 +64,16 @@ if [ "$1" = start ]; then
     exit
 fi
 
-[ "$1" = run-resident ] && [ "$3" = go ] || exit 1
+[ "$1" = run-resident ] && [ "$3" = rust ] || exit 1
 scenario=$2
 . ./runtime.sh
 eval "$(sed -n '/^uplink_routes()/,/^wait_boot_uplink()/p' control.sh | sed '$d')"
 eval "$(sed -n '/^run_supervisor()/,/^start()/p' control.sh | sed '$d')"
 eval "$(sed -n '/^process_stamp()/,/^save_pid()/p' control.sh | sed '$d')"
 SUPERVISOR=./live-profile SOCKET_REQUEST=./socket-request IP=/system/bin/ip
-BOOT_ID=test IFACE=minclash0 TABLE=20882 LOG=$DATA/core.log
-CORE=mock_core PROFILE=unused SOCKET=unused probes=0 core=
+BOOT_ID=test IFACE=minclash0 TABLE=20882 FIRST_RULE=8800 LAST_RULE=8810 LOG=$DATA/core.log
+MODDIR=$DATA PROFILE=unused SOCKET=unused probes=0 core=
 MINCLASH_TCP_KEEPALIVE=off MINCLASH_WEBRTC_APPS=
-mock_core() { [ ! -e /proc/self/fd/5 ] || exit 1; exec sleep 12; }
 event() { echo "$*" >> "$DATA/events"; }
 log() { event "$@"; }
 fail() { event "$@"; exit 1; }
@@ -103,7 +105,8 @@ stop_core() {
 }
 lock_fd() { if command -v flock >/dev/null; then flock -n 8 8>&8; fi; }
 for fn in clean_routes check_routes prepare_tether_dns prepare_forwarding prepare_keepalive \
-    prepare_webrtc ensure_tun_routes protection_command with_hotspot_lock sync_notification trim_log; do
+    prepare_webrtc ensure_tun_routes protection_command with_hotspot_lock sync_notification trim_log \
+    rust_trial_allowed rust_refresh_profile publish_direct_network protection_has_state; do
     eval "$fn() { :; }"
 done
 controller_probe() {
@@ -126,4 +129,4 @@ trim_log() {
         exec 5>&-
     fi
 }
-run_supervisor manual go 1
+run_supervisor manual rust 1

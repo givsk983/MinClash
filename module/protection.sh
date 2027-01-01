@@ -6,7 +6,7 @@ protection_has_state() {
         [ -e "$DATA/protection-owned" ] || [ -L "$DATA/protection-owned" ]
 }
 
-protection_available() { [ -x "$MODDIR/bin/protection" ] || [ -x "$CORE" ]; }
+protection_available() { [ -x "$MODDIR/bin/protection" ]; }
 
 protection_command() {
     case "$1" in
@@ -14,8 +14,6 @@ protection_command() {
     esac
     if [ -x "$MODDIR/bin/protection" ]; then
         "$MODDIR/bin/protection" "$DATA" "$1" 8>&- 9>&-
-    elif [ -x "$CORE" ]; then
-        "$CORE" -minclash-protection "$1" 8>&- 9>&-
     else
         printf '%s\n' 'The MinClash protection helper is unavailable.' >&2
         return 1
@@ -23,11 +21,8 @@ protection_command() {
 }
 
 set_protection() {
-    local was_running=0 backend=go
+    local was_running=0
     read_pid daemon >/dev/null && was_running=1
-    if [ "$was_running" = 1 ] && command -v rust_trial_active >/dev/null 2>&1 && rust_trial_active; then
-        if [ -f "$MODDIR/rust-default" ]; then backend=auto; else backend=rust; fi
-    fi
     if [ "$1" = set ]; then
         [ ! -f "$DATA/hotspot-on" ] || fail '请先关闭热点共享代理，再启用应用防泄漏保护。'
         [ ! -e "$DATA/share/on" ] || fail '请先关闭独立网络共享，再启用应用防泄漏保护。'
@@ -46,6 +41,6 @@ set_protection() {
     fi
     rm -f "$DATA/protection-degraded"
     if [ "$was_running" = 1 ]; then
-        start manual prepared "$backend"
+        start manual prepared
     fi
 }

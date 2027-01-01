@@ -29,9 +29,10 @@ echo "$$ 1 old rust" > "$DATA/daemon.pid"
 compare "orphaned - $session"
 echo "$$ 1 test" > "$DATA/core.pid"
 compare 'stopped - -'
-save_pid daemon "$$" go
+# A record written before the backend field existed belongs to the Rust core.
+printf '%s %s %s\n' "$$" "$(process_stamp "$$")" "$BOOT_ID" > "$DATA/daemon.pid"
 echo waiting_network > "$DATA/state"
-compare 'waiting_network go -'
+compare 'waiting_network rust -'
 echo 'PASS: Rust and fallback status agree on PID reuse, backend, session, boot, ownership and offline.'
 . ./runtime.sh
 . ./module-trial.sh

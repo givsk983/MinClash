@@ -1,4 +1,4 @@
-"""Build the pinned Rust Mihomo (meow-rs) Android core from the MinClash fork.
+"""Build the pinned Rust (meow-rs) Android core from the MinClash fork.
 
 The Android port lives as commits on a branch of the fork. To change the core,
 commit to that branch, push it, and update COMMIT and SOURCE_SHA256 here.
@@ -10,10 +10,10 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import tarfile
 import tempfile
 
 from build import BUILD, DOWNLOADS, ROOT, build_lock, download, ndk_clang, sha256
-from build_core import extract_source
 
 
 # Branch minclash/v0.34.2: upstream v0.34.2 (UPSTREAM_COMMIT) plus the Android port.
@@ -26,6 +26,24 @@ RUST_BUILD = BUILD / "rust-mihomo"
 SOURCE = BUILD / "meow-source"
 # The fork carries a copy of the Root module's protection policy parser.
 SHARED = {"crates/meow-common/src/protection_policy.rs": "module-src/protection/src/policy.rs"}
+
+
+def extract_source(archive, destination, prefix):
+    with tarfile.open(archive) as source:
+        for member in source:
+            if member.name.rstrip("/") == prefix.rstrip("/"):
+                continue
+            if not member.name.startswith(prefix) or not (member.isfile() or member.isdir()):
+                raise RuntimeError(f"Unexpected source archive entry: {member.name}")
+            target = (destination / member.name[len(prefix):]).resolve()
+            if not target.is_relative_to(destination):
+                raise RuntimeError("Source archive path escapes build directory.")
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with source.extractfile(member) as stream, target.open("wb") as output:
+                    shutil.copyfileobj(stream, output)
 
 
 def source_archive(offline=False):

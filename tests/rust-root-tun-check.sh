@@ -6,13 +6,12 @@
 set -eu
 umask 077
 mode=${1:-warm}
-no_go=0
+# The -no-go names predate the removal of the Go core and remain accepted.
 case "$mode" in
-    early-no-go) mode=early; no_go=1 ;;
-    warm-no-go) mode=warm; no_go=1 ;;
-    no-go) no_go=1 ;;
-    protection-no-go) mode=protection; no_go=1 ;;
-    warm|early|protection) ;;
+    early-no-go) mode=early ;;
+    warm-no-go) mode=warm ;;
+    protection-no-go) mode=protection ;;
+    warm|early|protection|no-go) ;;
     *) exit 2 ;;
 esac
 here=$(readlink /proc/self/ns/net)
@@ -22,8 +21,10 @@ elapsed_ms() { awk -v start="$1" '{printf "%.0f", ($1-start)*1000}' /proc/uptime
 
 control=${MINCLASH_TRIAL_CONTROL:-}
 trial_data=${MINCLASH_TRIAL_DATA:-}
-if [ "$no_go" = 1 ]; then
-    [ -n "$control" ] && [ -f "${control%/*}/rust-default" ] || exit 2
+if [ -n "$control" ]; then
+    [ -f "${control%/*}/rust-default" ] || exit 2
+elif [ "$mode" = no-go ]; then
+    exit 2
 fi
 iface=mcrtest0
 socket=$PWD/control.sock
@@ -36,50 +37,13 @@ if [ -n "$control" ]; then
     iface=minclash0
     socket=$trial_data/control.sock
     log=$trial_data/core.log
-    start_rust() {
-        if [ -f "${control%/*}/rust-default" ]; then
-            sh "$control" start
-        else
-            sh "$control" start-rust
-        fi
-    }
+    start_rust() { sh "$control" start; }
 fi
 
-peer= responder= core= proxy= http= dns_peer= dns_loop= go_core= rust_core=
-simulate_rust_start_failure() {
-    local binary=${control%/*}/bin/meow
-    mv "$binary" "$binary.real"
-    rust_core=$binary
-    cat > "$rust_core" <<'EOF'
-#!/system/bin/sh
-if [ "${1:-}" = -t ]; then exec "$0.real" "$@"; fi
-echo 'Simulated Rust startup failure' >&2
-exit 1
-EOF
-    chmod 755 "$rust_core"
-}
-
-restore_rust_core() {
-    if [ -n "$rust_core" ]; then
-        mv "$rust_core.real" "$rust_core"
-        rust_core=
-    fi
-}
-
-wait_for_go_fallback() {
-    local i=0
-    until started; do
-        if [ "$i" -ge 150 ]; then cat "$log"; return 1; fi
-        i=$((i+1)); sleep 0.05
-    done
-    sh "$control" status | grep -qx 'core_backend=go'
-    grep -q 'Rust did not become ready. Starting Go Mihomo' "$log"
-}
+peer= responder= core= proxy= http= dns_peer= dns_loop=
 
 cleanup() {
     local result=$?
-    if [ -n "$go_core" ]; then mv "$go_core.hidden" "$go_core"; fi
-    restore_rust_core
     if [ "$result" -ne 0 ] && [ -n "$control" ]; then
         sh "$control" status || :
         sh "$control" logs || :
@@ -190,78 +154,49 @@ EOF
     done
     rm "$trial_data/protection.json"
     echo 'PASS: Rust rejects malformed protection policies and missing strict DNS targets'
-    if [ "$no_go" = 1 ]; then
-        module=${control%/*}
-        legacy_digest=
-        if [ -f "$module/rust-only-test" ] || [ -f "$module/rust-standalone" ]; then
-            [ ! -e "$module/bin/mihomo" ] && [ ! -e "$module/LICENSE-mihomo.txt" ] || exit 1
-            echo 'PASS: isolated Rust-only archive contains no Go core'
-        else
-            if [ "$mode" = protection ]; then
-                legacy_protection() { "$module/bin/mihomo" -minclash-protection "$1"; }
-                legacy_digest=$(legacy_protection get | sed -n 's/.*"digest":"\([0-9a-f]*\)".*/\1/p')
-                [ "${#legacy_digest}" -eq 64 ]
-                printf '{"expected":"%s","policy":{"version":1,"strictDns":true,"dnsProxy":"TrialLock"}}\n' "$legacy_digest" |
-                    legacy_protection stage
-                legacy_protection activate
-                legacy_digest=$(legacy_protection get | sed -n 's/.*"digest":"\([0-9a-f]*\)".*/\1/p')
-                [ "${#legacy_digest}" -eq 64 ]
-                cp "$trial_data/protection-firewall" legacy-firewall
-            fi
-            mv "$module/bin/mihomo" "$module/bin/mihomo.hidden"
-            go_core=$module/bin/mihomo
-        fi
-        if [ -n "$legacy_digest" ]; then
-            legacy_status=$(sh "$control" protection-get)
-            printf '%s\n' "$legacy_status" | grep -Fq "\"digest\":\"$legacy_digest\""
-            printf '%s\n' "$legacy_status" | grep -Fq '"firewall":true'
-            sh "$control" protection-watch
-            cmp legacy-firewall "$trial_data/protection-firewall"
-            sh "$control" protection-off
-            sh "$control" protection-get | grep -Fq '"residual":false'
-            echo 'PASS: Rust recognizes and removes Go-created protection rules and policy records'
-        fi
-        status=$(sh "$control" status)
-        if [ -f "$module/.app-managed" ]; then
-            printf '%s\n' "$status" | grep -qx 'app_managed=1'
-            if printf '%s\n' "$status" | grep -qx 'protection=1'; then exit 1; fi
-        else
-            printf '%s\n' "$status" | grep -qx 'protection=1'
-        fi
-        # Never change real Android tethering offload settings from a namespace.
-        revision=$(sed -n 's/^revision=//p' "$module/module.prop")
-        if [ "$revision" -ge 40 ] && [ "$mode" = warm ]; then
-            # A rule-only update leaves both physical route tables unchanged.
-            # The network waiter has three distinct successful completion reasons.
-            helper=$module/bin/socket-request
-            "$helper" --wait-network 1500 0 &
-            waiter=$!
-            sleep 0.1
-            ip -6 rule add pref 21789 lookup 21789
-            result=0
-            wait "$waiter" || result=$?
-            ip -6 rule del pref 21789 lookup 21789
-            [ "$result" = 2 ] || { echo "Rule notification unavailable ($result)"; exit 1; }
-            sleep 0.15 &
-            sleeper=$!
-            result=0
-            "$helper" --wait-network 1500 "$sleeper" || result=$?
-            wait "$sleeper"
-            [ "$result" = 3 ] || { echo "Process exit notification unavailable ($result)"; exit 1; }
-            read -r stamp rest < /proc/uptime
-            "$helper" --wait-network 100 0
-            [ "$(elapsed_ms "$stamp")" -ge 90 ]
-            echo 'PASS: rule-only notification, process exit and timer fallback'
-        fi
-        if [ "$revision" -lt 34 ]; then
-            if printf '%s\n' "$status" | grep -qx 'hotspot=1'; then exit 1; fi
-        else
-            printf '%s\n' "$status" | grep -qx 'hotspot=1'
-            if [ "$mode" = early ]; then
-                # The supervisor sources this private copy at startup. Keep
-                # Binder and device-wide settings out of the network lab.
-                cp "$module/hotspot.sh" hotspot-original.sh
-                cat >> "$module/hotspot.sh" <<'MOCK'
+    module=${control%/*}
+    [ -f "$module/rust-only-test" ] || [ -f "$module/rust-standalone" ] || exit 1
+    status=$(sh "$control" status)
+    if [ -f "$module/.app-managed" ]; then
+        printf '%s\n' "$status" | grep -qx 'app_managed=1'
+        if printf '%s\n' "$status" | grep -qx 'protection=1'; then exit 1; fi
+    else
+        printf '%s\n' "$status" | grep -qx 'protection=1'
+    fi
+    # Never change real Android tethering offload settings from a namespace.
+    revision=$(sed -n 's/^revision=//p' "$module/module.prop")
+    if [ "$revision" -ge 40 ] && [ "$mode" = warm ]; then
+        # A rule-only update leaves both physical route tables unchanged.
+        # The network waiter has three distinct successful completion reasons.
+        helper=$module/bin/socket-request
+        "$helper" --wait-network 1500 0 &
+        waiter=$!
+        sleep 0.1
+        ip -6 rule add pref 21789 lookup 21789
+        result=0
+        wait "$waiter" || result=$?
+        ip -6 rule del pref 21789 lookup 21789
+        [ "$result" = 2 ] || { echo "Rule notification unavailable ($result)"; exit 1; }
+        sleep 0.15 &
+        sleeper=$!
+        result=0
+        "$helper" --wait-network 1500 "$sleeper" || result=$?
+        wait "$sleeper"
+        [ "$result" = 3 ] || { echo "Process exit notification unavailable ($result)"; exit 1; }
+        read -r stamp rest < /proc/uptime
+        "$helper" --wait-network 100 0
+        [ "$(elapsed_ms "$stamp")" -ge 90 ]
+        echo 'PASS: rule-only notification, process exit and timer fallback'
+    fi
+    if [ "$revision" -lt 34 ]; then
+        if printf '%s\n' "$status" | grep -qx 'hotspot=1'; then exit 1; fi
+    else
+        printf '%s\n' "$status" | grep -qx 'hotspot=1'
+        if [ "$mode" = early ]; then
+            # The supervisor sources this private copy at startup. Keep
+            # Binder and device-wide settings out of the network lab.
+            cp "$module/hotspot.sh" hotspot-original.sh
+            cat >> "$module/hotspot.sh" <<'MOCK'
 
 hotspot_preflight() { return 0; }
 hotspot_offload() { return 0; }
@@ -269,48 +204,40 @@ hotspot_ensure_offload() { bpf_state=false; }
 hotspot_bpf_ready() { return 0; }
 hotspot_interfaces() { echo ap_test; }
 MOCK
-            fi
         fi
-        sh "$control" protection-policy | grep -Fq '"strictDns":false'
-        sh "$control" protection-get | grep -q '"firewall":false,"binding":true'
-        send_profile validate app-profile.yaml
-        [ ! -e "$trial_data/config.yaml" ]
-        send_profile import app-profile.yaml
-        cmp app-profile.yaml "$trial_data/config.yaml"
-        if sh "$control" start-go > missing-go.log 2>&1; then
-            echo 'Go start succeeded without its binary'; exit 1
+    fi
+    sh "$control" protection-policy | grep -Fq '"strictDns":false'
+    sh "$control" protection-get | grep -q '"firewall":false,"binding":true'
+    send_profile validate app-profile.yaml
+    [ ! -e "$trial_data/config.yaml" ]
+    send_profile import app-profile.yaml
+    cmp app-profile.yaml "$trial_data/config.yaml"
+    sed "s/^rules: \[/rules: ['DSCP,8-15,REJECT', /" app-profile.yaml > unsupported.yaml
+    if send_profile import unsupported.yaml > rejected.log 2>&1; then
+        echo 'Rust-only import accepted an unsupported rule'; exit 1
+    fi
+    grep -qx 'MINCLASH_PROFILE_REJECTED' rejected.log
+    cmp app-profile.yaml "$trial_data/config.yaml"
+    echo 'PASS: Rust validates and imports compatible profiles and preserves the saved profile on rejection'
+    for state in protection.json protection-owned; do
+        : > "$trial_data/$state"
+        if sh "$control" protection-policy > rejected.log 2>&1; then
+            echo "Policy lookup ignored a saved $state"; exit 1
         fi
-        grep -q 'missing its Go Mihomo binary' missing-go.log
-        sed "s/^rules: \[/rules: ['DSCP,8-15,REJECT', /" app-profile.yaml > unsupported.yaml
-        if send_profile import unsupported.yaml > missing-go.log 2>&1; then
-            echo 'Rust-only import accepted an unsupported rule'; exit 1
+        if send_profile import app-profile.yaml > rejected.log 2>&1; then
+            echo "Rust-only import bypassed a saved $state"; exit 1
         fi
-        grep -qx 'MINCLASH_PROFILE_REJECTED' missing-go.log
-        cmp app-profile.yaml "$trial_data/config.yaml"
-        echo 'PASS: Rust validates and imports compatible profiles without Go and preserves the saved profile on rejection'
-        for state in protection.json protection-owned; do
-            : > "$trial_data/$state"
-            if sh "$control" protection-policy > missing-go.log 2>&1; then
-                echo "Policy lookup ignored a saved $state"; exit 1
-            fi
-            if send_profile import app-profile.yaml > missing-go.log 2>&1; then
-                echo "Rust-only import bypassed a saved $state"; exit 1
-            fi
-            if sh "$control" boot > missing-go.log 2>&1; then
-                echo "Rust boot bypassed a saved $state"; exit 1
-            fi
-            grep -Fq '无法恢复防泄漏规则' missing-go.log || { cat missing-go.log; exit 1; }
-            rm "$trial_data/$state"
-        done
-        # Boot deliberately waits for an uplink. Manual startup can precede it.
-        if [ "$mode" = early ]; then
-            start_rust || { cat "$log"; exit 1; }
-        else
-            sh "$control" boot || { cat "$log"; exit 1; }
+        if sh "$control" boot > rejected.log 2>&1; then
+            echo "Rust boot bypassed a saved $state"; exit 1
         fi
-    else
-        send_profile import app-profile.yaml || { cat "$log"; exit 1; }
+        grep -Fq '无法恢复防泄漏规则' rejected.log || { cat rejected.log; exit 1; }
+        rm "$trial_data/$state"
+    done
+    # Boot deliberately waits for an uplink. Manual startup can precede it.
+    if [ "$mode" = early ]; then
         start_rust || { cat "$log"; exit 1; }
+    else
+        sh "$control" boot || { cat "$log"; exit 1; }
     fi
     started() { sh "$control" status | grep -q '^controller_ready=1$'; }
 else
@@ -398,12 +325,12 @@ iptables -t mangle -A OUTPUT -o patha -j MARK --set-xmark 0/0x60000000
 ./tun_probe baseline || { cat "$log"; exit 1; }
 ./rust_root_tun_dns || { cat "$log"; exit 1; }
 if [ "$mode" = no-go ]; then
-    [ ! -e "${control%/*}/bin/mihomo" ] && [ ! -e "$trial_data/protection-core" ] || exit 1
-    echo 'PASS: Rust boot, dual-stack TCP/UDP and DNS work without Go when protection has no saved state'
+    [ ! -e "$trial_data/protection-core" ] || exit 1
+    echo 'PASS: Rust boot, dual-stack TCP/UDP and DNS work when protection has no saved state'
     echo 'PASS: Rust rejects a corrupt policy or an orphaned firewall ownership record'
     ./tun_probe switch || { cat "$log"; exit 1; }
     ./rust_root_tun_dns || { cat "$log"; exit 1; }
-    echo 'PASS: dual-stack new and established traffic plus DNS survive the switch without Go'
+    echo 'PASS: dual-stack new and established traffic plus DNS survive the switch'
     if [ -f "$module/.app-managed" ]; then
         { cat app-profile.yaml; printf '\n# Standalone reload\n'; } > standalone.yaml
         bytes=$(wc -c < standalone.yaml | awk '{print $1}')
@@ -414,7 +341,7 @@ if [ "$mode" = no-go ]; then
         sh "$control" status | grep -qx state=running
         echo 'PASS: standalone live reload kept TUN running'
     fi
-    { cat app-profile.yaml; printf '\n# Replaced without Go\n'; } > replacement.yaml
+    { cat app-profile.yaml; printf '\n# Replaced live\n'; } > replacement.yaml
     {
         wc -c < replacement.yaml | awk '{print $1}'
         sha256sum "$trial_data/config.yaml" | awk '{print $1}'
@@ -422,7 +349,7 @@ if [ "$mode" = no-go ]; then
     } | sh "$control" replace-profile
     cmp replacement.yaml "$trial_data/config.yaml"
     sh "$control" status | grep -qx 'state=stopped'
-    echo 'PASS: replacing the live profile without Go validated and saved the new profile'
+    echo 'PASS: replacing the live profile validated and saved the new profile'
     exit 0
 fi
 if [ -n "$control" ]; then
@@ -535,15 +462,15 @@ EOF
     check_proxy || { cat "$log" peer-proxy.log; exit 1; }
     echo 'PASS: controller accepted mode selection and hot reload and rejected an unsupported process-path rule'
 
-    # Go accepts DSCP ranges, whereas Rust's parser accepts a single value.
+    # Mihomo accepts DSCP ranges, whereas Rust's parser accepts a single value.
     # A skipped rule would let these packets fall through to the SOCKS5 rule.
     {
         printf 'strict: false\n'
         sed "s/^rules: \[/rules: ['DSCP,8-15,REJECT', /" app-profile.yaml
-    } > go-only-rule.yaml
-    grep -Fq 'DSCP,8-15,REJECT' go-only-rule.yaml
+    } > dscp-range-rule.yaml
+    grep -Fq 'DSCP,8-15,REJECT' dscp-range-rule.yaml
     controller_before=$(cat "$trial_data/core.pid")
-    if reload_profile go-only-rule.yaml >reload.log; then echo 'Rust hot reload skipped a Go-only rule'; exit 1; fi
+    if reload_profile dscp-range-rule.yaml >reload.log; then echo 'Rust hot reload skipped an unparsable rule'; exit 1; fi
     grep -q 'MINCLASH_LIVE_UNCHANGED_REJECTED' reload.log
     [ "$(cat "$trial_data/core.pid")" = "$controller_before" ]
     cmp saved-profile.yaml "$trial_data/config.yaml"
@@ -578,7 +505,7 @@ if [ -n "$control" ]; then
     check_proxy
     ./rust_root_tun_dns
     echo 'PASS: dual-stack traffic, proxy and DNS after both default routes return'
-    if [ "$no_go" = 1 ] && [ "$revision" -ge 39 ]; then
+    if [ "$revision" -ge 39 ]; then
         # Only the two synthetic links in this namespace are changed. Keep
         # IPv4 live and measure the full supervisor path, including shell cost.
         wait_capture() {
@@ -612,7 +539,7 @@ if [ -n "$control" ]; then
         [ "$(cat "$trial_data/core.pid")" = "$original" ]
         echo 'PASS: IPv6 loss and recovery preserved IPv4 proxy and the original TUN session'
     fi
-    if [ "$mode" = early ] && [ "$no_go" = 1 ]; then
+    if [ "$mode" = early ]; then
         # A third namespace is a tethered client, with no access to either uplink.
         unshare -n sleep 60 &
         client_pid=$!
@@ -752,9 +679,7 @@ if ip link show dev "$iface" >/dev/null 2>&1; then
 fi
 echo "PASS: Android Root TUN, TCP/UDP DNS hijack, default-route switch and teardown ($mode)"
 if [ -n "$control" ]; then
-    if [ "$no_go" = 1 ]; then exit 0; fi
-    # The Go monitor expects Android's default policy when two physical paths
-    # stay present. For rollback, keep one unambiguous uplink in this sandbox.
+    # Restart with one unambiguous uplink in this sandbox.
     ip link set patha down
     if [ "$mode" = warm ]; then
         start_rust
@@ -785,49 +710,4 @@ if [ -n "$control" ]; then
         echo 'PASS: Rust activates TCP keepalive at the next start and retains it through profile reload'
         echo 'PASS: Rust WebRTC rules block only the selected app on both address families, including STUN on a reused UDP flow'
     fi
-    if [ "$mode" = warm ] && [ -f "${control%/*}/rust-default" ]; then
-        cp go-only-rule.yaml "$trial_data/config.yaml"
-        sh "$control" start
-        i=0
-        until started; do
-            if [ "$i" -ge 150 ]; then cat "$log"; exit 1; fi
-            i=$((i+1)); sleep 0.05
-        done
-        sh "$control" status | grep -qx 'core_backend=go'
-        grep -Fq "rules: failed to parse 'DSCP,8-15,REJECT' (strict mode)" "$log"
-        cmp go-only-rule.yaml "$trial_data/config.yaml"
-        check_proxy || { cat "$log" peer-proxy.log; exit 1; }
-        sh "$control" stop
-        cp saved-profile.yaml "$trial_data/config.yaml"
-        echo 'PASS: normal startup picked Go for a rule Rust cannot parse'
-
-        simulate_rust_start_failure
-        sh "$control" start-rust
-        i=0
-        until [ "$(cat "$trial_data/state")" = retrying ]; do
-            if [ "$i" -ge 100 ]; then cat "$log"; exit 1; fi
-            i=$((i+1)); sleep 0.05
-        done
-        sh "$control" status | grep -qx 'core_backend=rust'
-        grep -qx 'Simulated Rust startup failure' "$log"
-        sh "$control" stop
-        sh "$control" start
-        wait_for_go_fallback
-        check_proxy || { cat "$log" peer-proxy.log; exit 1; }
-        cmp saved-profile.yaml "$trial_data/config.yaml"
-        sh "$control" stop
-        restore_rust_core
-        echo 'PASS: automatic startup falls back to Go after Rust exits, and explicit Rust startup retries Rust'
-    fi
-    sh "$control" start-go
-    i=0
-    until started; do
-        if [ "$i" -ge 150 ]; then cat "$log"; exit 1; fi
-        i=$((i+1)); sleep 0.05
-    done
-    sh "$control" status | grep -q '^app_traffic=1$'
-    sh "$control" status | grep -q '^core_backend=go$'
-    check_proxy || { cat "$log" peer-proxy.log; exit 1; }
-    sh "$control" stop
-    echo 'PASS: Go compatibility start preserved the profile'
 fi

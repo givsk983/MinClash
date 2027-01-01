@@ -149,11 +149,14 @@ if tun_ready_for_uplink '-6 wlan0 default'; then echo 'Missing IPv4 TUN route re
     [ "$(cat "$DATA/webrtc-apps")" = org.example.other ]
     printf '%s\n' org.example.live | set_webrtc_apps
     if webrtc_status 1 | grep -qx 'webrtc_pending=1'; then exit 1; fi
-    CORE=mock_core PROFILE=unused SOCKET="$DATA/test.sock" LOG="$DATA/core.log"
+    PROFILE=unused SOCKET="$DATA/test.sock" LOG="$DATA/core.log" MINCLASH_TCP_KEEPALIVE=off
     events="$DATA/supervisor-events"
     state= clock=0 launches=0 fast_samples=0
     route_check_failure=0 controller_check_failure=0
-    mock_core() { :; }
+    rust_trial_allowed() { :; }
+    rust_refresh_profile() { :; }
+    rust_trial_routes() { :; }
+    protection_has_state() { return 1; }
     fail() { echo "$*" >&2; exit 1; }
     log() { :; }
     trim_log() { :; }
@@ -328,30 +331,6 @@ launch 3'
         run_supervisor
         [ "$delays" = ' 1 2 4 8 16 32 60 60' ] || fail "Unexpected crash backoff:$delays"
     )
-
-    # A live Rust process with no ready TUN falls back once the startup deadline expires.
-    : > "$events"
-    state= clock=0 launches=0
-    MODDIR=$DATA CORE=$DATA/mock-go MINCLASH_TCP_KEEPALIVE=off
-    printf '#!%s\nexit 0\n' "$(if [ -x /system/bin/sh ]; then echo /system/bin/sh; else command -v sh; fi)" > "$CORE"
-    cp "$CORE" "$MODDIR/rust-trial.sh"
-    chmod 700 "$CORE" "$MODDIR/rust-trial.sh"
-    rust_trial_allowed() { :; }
-    rust_refresh_profile() { :; }
-    rust_trial_routes() { return 1; }
-    enabled() { [ "$launches" -lt 2 ]; }
-    read_pid() { [ "$1" = core ] && [ "$launches" = 1 ]; }
-    save_pid() {
-        if [ "$1" = daemon ]; then
-            printf 'backend %s %s\n' "$3" "$clock" >> "$events"
-        else
-            launches=$((launches + 1))
-        fi
-    }
-    supervisor_sleep() { [ "$clock" -lt 45 ] || fail 'Rust startup exceeded its deadline.'; sleep "$1"; }
-    wait_retry_uplink() { fail 'Go fallback entered retry backoff.'; }
-    run_supervisor manual rust-auto
-    [ "$(grep '^backend ' "$events")" = "$(printf 'backend rust 0\nbackend go 45')" ]
 )
 
 notification_user() { printf '0\n'; }
@@ -386,4 +365,4 @@ printf 'running\n' > "$DATA/state"
 printf 'old-boot 99999\n' > "$DATA/notification-heartbeat"
 sync_notification
 [ "$(wc -l < "$DATA/launches")" -eq 3 ]
-echo 'PASS: in-place handoffs, route recovery, network-aware crash backoff, Rust startup fallback, offline recovery and notification leases.'
+echo 'PASS: in-place handoffs, route recovery, network-aware crash backoff, offline recovery and notification leases.'
