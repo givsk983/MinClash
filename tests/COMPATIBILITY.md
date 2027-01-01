@@ -87,6 +87,22 @@ meow fork 固定到 [`30529ff4`](https://github.com/givsk983/meow-rs/commit/3052
 
 未覆盖：其他机型与网络；只在 App 内更新运行组件（开机早期阻断仍用引导里的旧规则）；经界面复测。
 
+<a id="cleanup-470-test9"></a>
+### test9：按审查调整 HOLD 插入顺序（P08）
+
+2027-01-01，本地测试包 test9，未发布，版本号不变。Neon 审查 test8 后，HOLD 改为先补齐缺失的普通拒绝、再补重置，都按倒序插到链首（[P08](../KNOWN_ISSUES.md)）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `f4163821c6452acf`，分离包 `643e47de284466a6`，APK `5c81d57962a6d718`（证书 `8c7b06c0539fc7ca`）。相比 test8 只换了 `protection`（`5b753e97f9a21af9`，运行组件与引导两份相同）及校验文件 |
+| 主机测试 | protection crate 11/11。新增的模拟 iptables 用例覆盖 HOLD 加启用全流程、旧版 HOLD 升级、重置装不上时的兜底，后两项对 test8 的实现失败 |
+| 真机升级 | 自 test8：`adb install -r` 装 App，`ksud module install` 分离包并重启，开机后 running、`update_phase=confirmed`，两份 `protection` 均为 test9 哈希 |
+| P08 复测 | 保护一个测试应用，运行规则顺序同 test8。停 TUN 后 IPv4、IPv6 地址均约 0.8 毫秒被拒；域名 5.11～5.13 秒，余下是系统 DNS 等 IPv6 服务器超时，Root 解析同样约 5.2 秒。TUN 运行和重新启动后受保护应用经代理正常 |
+| 开机早期阻断 | 只保护应用时重启：开机 6.8 秒即可观察，IPv4、IPv6 的 HOLD 均为重置在前、普通拒绝在后，其间受保护应用 0.6 毫秒被拒；15.8 秒装好运行规则，16.5 秒撤下 HOLD，18.3 秒 running。启动时 HOLD 短暂重新挂上，28 秒时已撤下，受保护应用经代理 204 |
+| 严格 DNS | 运行规则 6 条，顺序同 test8，保护就绪三项均为真。TCP 853 的 IPv4、IPv6 连接 0.7～1.0 毫秒被拒，受保护应用经代理 204，新域名解析为 fake-ip。未在严格 DNS 下重启（[P09](../KNOWN_ISSUES.md)） |
+| 真机隔离套件 | test9 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，无残留规则，临时文件已删除 |
+
 <a id="p08-probe"></a>
 ### P08：停 TUN 后受保护应用失败偏慢
 
