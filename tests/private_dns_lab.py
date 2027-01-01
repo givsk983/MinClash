@@ -7,15 +7,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from build_rust_core import BUILD, COMMIT, DOWNLOADS, extract_source
-from meow_patches import apply
+from build_rust_core import BUILD, prepare_source
 
 
 client = Path("crates/meow-dns/src/client.rs")
 with TemporaryDirectory(dir=BUILD) as d:
-    tmp = Path(d)
-    extract_source(DOWNLOADS / f"meow-{COMMIT}.tar.gz", tmp, f"meow-rs-{COMMIT}/")
-    apply(tmp)
+    tmp = prepare_source(Path(d).resolve())
     code = (tmp / client).read_text(encoding="utf8")
     root = tmp
     original = (root / client).read_bytes()
@@ -33,7 +30,7 @@ with TemporaryDirectory(dir=BUILD) as d:
         }
 """ + proxy[proxy.index("        async fn dial_udp"):]
     proxy = proxy.replace("struct LoopProxy {", "struct LoopProxy { expected: &'static str,")
-    scope = Path("meow-patches/dns_scope.rs").read_text(encoding="utf8")
+    scope = (tmp / "crates/meow-listener/src/tun/dns_scope.rs").read_text(encoding="utf8")
     code = code[:start] + proxy + scope + Path("tests/private_dns_lab.rs").read_text(encoding="utf8") + code[start:]
     openssl = os.getenv("OPENSSL", "openssl")
     subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=lab",

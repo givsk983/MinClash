@@ -3,8 +3,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from build_rust_core import BUILD, COMMIT, DOWNLOADS, extract_source
-from meow_patches import apply
+from build_rust_core import BUILD, prepare_source, upstream_source
 
 
 def scheduler(path):
@@ -36,13 +35,11 @@ mod vnet {
 }
 """
 
-with TemporaryDirectory(dir=BUILD) as tmp:
-    root = Path(tmp)
-    extract_source(DOWNLOADS / f"meow-{COMMIT}.tar.gz", root, f"meow-rs-{COMMIT}/")
+with TemporaryDirectory(dir=BUILD) as tmp, TemporaryDirectory(dir=BUILD) as upstream:
+    baseline = scheduler(upstream_source(Path(upstream).resolve()) / "crates/meow-common/src/socket_protect.rs")
+    root = prepare_source(Path(tmp).resolve())
     common = root / "crates/meow-common/src"
     tun = root / "crates/meow-listener/src/tun"
-    baseline = scheduler(common / "socket_protect.rs")
-    apply(root)
     updated = scheduler(common / "socket_protect.rs").replace('#[cfg(target_os = "android")]', '')
     updated = updated.replace("fn connect_candidates_before", "fn updated")
     overlay = (common / "android_direct.rs").read_text(encoding="utf8")

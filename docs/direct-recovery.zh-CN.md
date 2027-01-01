@@ -1,6 +1,6 @@
 # Rust 1.3.4 直连恢复验证
 
-适用范围为 Android Root TUN 直接选中 DIRECT 的 TCP 拨号。上游 meow-rs 固定在 8e4e948464656380f46f3a98cb168fc35d7708db。build_rust_core.py 校验并解包，meow_patches.py 注入 meow-patches/android_direct.rs 和调用点。重新生成 build 不会丢失修复。
+适用范围为 Android Root TUN 直接选中 DIRECT 的 TCP 拨号。上游 meow-rs 固定在 8e4e948464656380f46f3a98cb168fc35d7708db，Android 移植以提交形式维护在 [MinClash fork](https://github.com/givsk983/meow-rs/compare/8e4e948464656380f46f3a98cb168fc35d7708db...a84f56c61c24e4ca245e19e88b3f349451f400f4)。build_rust_core.py 下载 fork 的固定提交并校验摘要，修复位于 fork 的 [android_direct.rs](https://github.com/givsk983/meow-rs/blob/a84f56c61c24e4ca245e19e88b3f349451f400f4/crates/meow-common/src/android_direct.rs) 和调用点。重新生成 build 不会丢失修复。
 
 ## 握手前的不可达反馈（syn2 测试包）
 

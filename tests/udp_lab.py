@@ -5,22 +5,15 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from build_rust_core import BUILD, COMMIT, DOWNLOADS, SOURCE_SHA256, extract_source, ndk_clang, sha256
-from meow_patches import apply
+from build_rust_core import BUILD, ndk_clang, prepare_source
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--android", action="store_true", help="Cross-compile the native test only")
 options = parser.parse_args()
-archive = DOWNLOADS / f"meow-{COMMIT}.tar.gz"
-if sha256(archive) != SOURCE_SHA256:
-    raise ValueError("unexpected upstream source")
-
 lab = BUILD / "udp-lab"
 lab.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=lab) as tmp:
-    root = Path(tmp)
-    extract_source(archive, root, f"meow-rs-{COMMIT}/")
-    apply(root)
+    root = prepare_source(Path(tmp).resolve(), offline=True)
     (lab / "Cargo.lock").write_bytes((root / "Cargo.lock").read_bytes())
     proxy = root / "crates/meow-proxy/src"
     direct = (proxy / "direct.rs").read_text(encoding="utf8")

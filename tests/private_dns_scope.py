@@ -3,11 +3,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import subprocess
 import os
+import sys
 
 root = Path(__file__).resolve().parents[1]
-source = (root / "meow-patches/private_dns.rs").read_text(encoding="utf8")
+sys.path.insert(0, str(root))
+from build_rust_core import source_tree  # noqa: E402
+
+tun = source_tree() / "crates/meow-listener/src/tun"
+source = (tun / "private_dns.rs").read_text(encoding="utf8")
 route = source[source.index("pub(super) fn route("):source.index("pub(super) async fn answer(")]
-scope = (root / "meow-patches/dns_scope.rs").read_text(encoding="utf8")
+scope = (tun / "dns_scope.rs").read_text(encoding="utf8")
 program = """
 use std::collections::HashMap;
 enum TunnelMode { Rule, Global }

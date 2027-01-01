@@ -1,12 +1,9 @@
 """Verify generated Android ingress before any common DNS cache."""
-from build_rust_core import BUILD, COMMIT, DOWNLOADS, extract_source
-from meow_patches import apply
+from build_rust_core import BUILD, prepare_source
 from tempfile import TemporaryDirectory
 from pathlib import Path
 with TemporaryDirectory(dir=BUILD) as tmp:
-    root = Path(tmp)
-    extract_source(DOWNLOADS / f"meow-{COMMIT}.tar.gz", root, f"meow-rs-{COMMIT}/")
-    apply(root)
+    root = prepare_source(Path(tmp).resolve())
     tun = root / "crates/meow-listener/src/tun"
     udp = (tun / "udp.rs").read_text(encoding="utf8")
     assert udp.index("checked.flatten()") < udp.index("private_dns::route")
