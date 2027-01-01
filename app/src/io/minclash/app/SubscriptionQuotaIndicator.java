@@ -82,11 +82,33 @@ final class SubscriptionQuotaIndicator extends View {
         arcAnimator.start();
     }
 
+    /** Two gentle pulses that point first-time users at the ring; skipped when animations are off. */
+    void pulse() {
+        if (!ValueAnimator.areAnimatorsEnabled() || getWidth() == 0) return;
+        animate().cancel();
+        setScaleX(1f);
+        setScaleY(1f);
+        setPivotX(getWidth() / 2f);
+        setPivotY(23f * density);
+        pulse(2);
+    }
+
+    private void pulse(int remaining) {
+        if (remaining <= 0) return;
+        animate().scaleX(1.14f).scaleY(1.14f).setDuration(200).setInterpolator(new DecelerateInterpolator())
+            .withEndAction(() -> animate().scaleX(1f).scaleY(1f).setDuration(260)
+                .setInterpolator(new DecelerateInterpolator()).withEndAction(() -> pulse(remaining - 1)).start())
+            .start();
+    }
+
     @Override protected void onDetachedFromWindow() {
         if (arcAnimator != null) {
             arcAnimator.cancel();
             arcAnimator = null;
         }
+        animate().cancel();
+        setScaleX(1f);
+        setScaleY(1f);
         super.onDetachedFromWindow();
     }
 
