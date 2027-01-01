@@ -20,6 +20,8 @@ DOWNLOADS = BUILD / "downloads"
 DIST = ROOT / "dist"
 SNAKEYAML = "2.5"
 YAML_JAR = f"snakeyaml-{SNAKEYAML}.jar"
+YAML_URL = f"https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/{SNAKEYAML}/{YAML_JAR}"
+YAML_SHA256 = "e6682acf1ace77508ef13649cbf4f8d09d2cf5457bdb61d25ffb6ac0233d78dd"
 RELEASE_CERT_SHA256 = "8c7b06c0539fc7cab859a13f82836465de2359d2a4dd45ccac5804c35e5f5ef1"
 
 
@@ -461,8 +463,7 @@ def assemble(options):
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
     output = DIST / "rust-only" if options.rust_only_apk else DIST
     output.mkdir(parents=True, exist_ok=True)
-    yaml_jar = download(YAML_JAR, f"https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/{SNAKEYAML}/{YAML_JAR}",
-                        "e6682acf1ace77508ef13649cbf4f8d09d2cf5457bdb61d25ffb6ac0233d78dd")
+    yaml_jar = download(YAML_JAR, YAML_URL, YAML_SHA256)
     apache_license = download("apache-2.0-LICENSE", "https://www.apache.org/licenses/LICENSE-2.0.txt",
                               "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30")
     module_path = None
