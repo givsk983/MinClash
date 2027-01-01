@@ -89,7 +89,7 @@ final class Module {
                          boolean notificationRecovery, boolean notificationEnabled, String hotspotReason,
                          long hotspotSent, long hotspotReceived, boolean trafficSummary, boolean protectionDegraded,
                          String coreSession, boolean notificationHeartbeat, boolean appTraffic, boolean compactOverview,
-                         boolean rustStandalone, boolean dualCore) {}
+                         boolean rustStandalone) {}
 
     /** Only runtimes that report the setting support it. Never infer it from a revision. */
     record HotspotGuard(boolean available, boolean configured, String state) {}
@@ -193,20 +193,13 @@ final class Module {
             return tcp && rtc ? "TCP 保活、WebRTC" : tcp ? "TCP 保活" : rtc ? "WebRTC" : "";
         }
 
-        boolean supportsBypass() { return installed() && split == null && !runtime.rustStandalone(); }
         boolean supportsPrivateDns() {
-            return mixed && split != null && split.privateDns() && !split.repair()
-                && functionalRevision() >= 46 && dnsBackend() == Profile.DnsBackend.RUST;
+            return mixed && split != null && split.privateDns() && !split.repair() && functionalRevision() >= 46;
         }
         boolean requiresProtectionCheck() {
             return protection || split != null && split.production() && split.firstUse();
         }
         boolean supportsProtection() { return installed() && protection && functionalRevision() >= 9; }
-
-        Profile.DnsBackend dnsBackend() {
-            if (split != null || runtime.rustStandalone()) return Profile.DnsBackend.RUST;
-            return runtime.dualCore() ? Profile.DnsBackend.DUAL : Profile.DnsBackend.MIHOMO;
-        }
 
         boolean protectionBlockingHotspot() {
             return protectionArmed || runtime.protectionDegraded();
@@ -419,7 +412,7 @@ final class Module {
         boolean guardAvailable = false, guardConfigured = false;
         String guardState = "off";
         boolean health = false, core = false, tun4 = false, tun6 = false, tun6Required = false, controller = false;
-        boolean rustStandalone = false, dualCore = false;
+        boolean rustStandalone = false;
         boolean trafficSummary = false, appTraffic = false, compactOverview = false, protectionDegraded = false;
         boolean notificationRecovery = false, notificationEnabled = false, notificationHeartbeat = false;
         String coreSession = "";
@@ -452,7 +445,6 @@ final class Module {
             if (line.equals("traffic_summary=1")) trafficSummary = true;
             if (line.equals("app_traffic=1")) appTraffic = true;
             if (line.equals("rust_standalone=1")) rustStandalone = true;
-            if (line.equals("dual_core=1")) dualCore = true;
             if (line.equals("compact_overview=1")) compactOverview = true;
             if (line.equals("hotspot=1")) hotspot = true;
             if (line.equals("hotspot_enabled=1")) hotspotEnabled = true;
@@ -510,7 +502,7 @@ final class Module {
             new RuntimeStatus(health, core, tun4, tun6, tun6Required, controller,
                 notificationRecovery, notificationEnabled, hotspotReason, hotspotSent, hotspotReceived, trafficSummary, protectionDegraded,
                 core ? coreSession : "", notificationRecovery && notificationHeartbeat, trafficSummary && appTraffic,
-                core && compactOverview, rustStandalone, dualCore),
+                core && compactOverview, rustStandalone),
             TcpKeepAlive.parse(output), new WebRtcStatus(webRtcAvailable || webRtcRules, webRtcRules,
                 (webRtcAvailable || webRtcRules) && webRtcConfigured,
                 (webRtcAvailable || webRtcRules) && core && webRtcActive, core && webRtcPending,
@@ -637,8 +629,7 @@ final class Module {
                 + "grep -E '^(version|revision|layout|bootstrapApi)=' $ACTIVE_PROP 2>/dev/null; "
                 + "if [ -f $MODDIR/.app-managed ] && [ -f $MODDIR/runtime.prop ]; then "
                 + "sed -n 's/^capabilities=/runtime_capabilities=/p' $MODDIR/runtime.prop; fi; "
-                + "if [ -f $MODDIR/rust-standalone ]; then echo rust_standalone=1; "
-                + "elif [ -f $MODDIR/rust-trial.sh ] && [ -x $MODDIR/bin/mihomo ]; then echo dual_core=1; fi; "
+                + "if [ -f $MODDIR/rust-standalone ]; then echo rust_standalone=1; fi; "
                 + "if [ ! -f " + script + " ]; then if grep -q '^layout=' $MODDIR/module.prop 2>/dev/null; then echo state=stopped; echo update_phase=repair; else echo state=missing; fi; exit 0; fi; "
             : "if [ ! -f " + script + " ]; then echo MINCLASH_NO_MODULE; exit 72; fi; ";
         String action = MODULE_DIR + metadata
@@ -801,9 +792,6 @@ final class Module {
                     return new ProfileFailure("当前系统和 Root 管理器均缺少 timeout 命令，无法安全校验配置。");
                 case "MINCLASH_PROFILE_REPLACE_STALE", "MINCLASH_PROFILE_REPLACE_STATE":
                     return new ProfileUnchanged();
-                case "Mihomo rejected the profile or validation timed out. Check logs.":
-                    return log.isEmpty() ? new ProfileFailure("配置校验失败或超时。请查看内核日志。")
-                        : new ProfileFailure(false, ProfileDiagnostics.diagnose(log, false));
             }
         }
         // Published runtimes keep their original signed-off manifests.

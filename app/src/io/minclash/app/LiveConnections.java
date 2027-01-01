@@ -50,7 +50,7 @@ final class LiveConnections {
     static View read(String packageName, PackageManager packages) throws Exception {
         Module.Status status = Module.status();
         if (!status.enabled || !status.control || !status.state.equals("running")) {
-            return new View("TUN 和内核控制接口就绪后，可查看此应用当前经过 Mihomo 的连接。", false);
+            return new View("TUN 和内核控制接口就绪后，可查看此应用当前经过内核的连接。", false);
         }
         String details = describe(Controller.connections(), packageName, identity(packages, packageName));
         return new View(details, !Controller.identifiesAllProcesses());
@@ -327,7 +327,7 @@ final class LiveConnections {
         String match = rule.isEmpty() ? "内核未报告" : rule + (payload.isEmpty() ? "" : " · " + payload);
         JSONArray chains = connection.optJSONArray("chains");
         List<String> route = new ArrayList<>();
-        // Mihomo reports the leaf adapter first and appends its enclosing groups.
+        // The core reports the leaf adapter first and appends its enclosing groups.
         for (int i = chains == null ? -1 : chains.length() - 1; i >= 0; i--) {
             String adapter = chains.optString(i);
             if (!adapter.isEmpty()) route.add(Controller.outletLabel(adapter));

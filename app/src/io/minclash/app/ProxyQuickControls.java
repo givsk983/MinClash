@@ -204,7 +204,7 @@ final class ProxyQuickControls extends Dialog {
             AppHaptics.confirm(row);
             String option = options.get(position).value();
             if (rule != null) {
-                AppRouting.Choice choice = new AppRouting.Choice(option, false);
+                AppRouting.Choice choice = new AppRouting.Choice(option);
                 if (choice.equals(rule.current())) dismiss();
                 else saveAppRule(choice, false);
                 return;

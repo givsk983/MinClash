@@ -60,35 +60,35 @@ public final class AndroidRoutingCheck {
 
         byte[] savedSubscriptions = store.snapshot();
         RoutingStore.State local = new RoutingStore.State(source, Collections.singletonMap("com.anthropic.claude", "DIRECT"), "",
-            Collections.emptyList(), Collections.emptySet(), "first-local", "First YAML");
+            Collections.emptyList(), "first-local", "First YAML");
         save.invoke(store, local);
         save.invoke(store, new RoutingStore.State(source, Collections.emptyMap(), "",
-            Collections.emptyList(), Collections.emptySet(), "second-local", "Second YAML"));
+            Collections.emptyList(), "second-local", "Second YAML"));
         require(store.localProfileEntries().size() == 2 && store.localProfileEntries().get(0).active(), "both local configurations are listed");
         require(store.forLocalProfile("first-local").applications().equals(local.applications()) && store.load().applications().isEmpty(),
             "local rules remain isolated from other YAML files");
         RoutingStore.SavedProfile firstLocal = store.savedProfile("first-local", false);
         RoutingStore.SavedProfile firstSubscription = store.savedProfile(LEGACY_SUBSCRIPTION, true);
         require(!firstLocal.active() && !firstSubscription.active(), "rule editor can address either saved profile while it is inactive");
-        store.saveAppRouting(firstLocal, Map.of("com.anthropic.claude", new AppRouting.Choice("US", false)), false);
-        store.saveAppRouting(firstSubscription, Map.of("com.example.browser", new AppRouting.Choice("DIRECT", false)), false);
+        store.saveAppRouting(firstLocal, Map.of("com.anthropic.claude", new AppRouting.Choice("US")), false);
+        store.saveAppRouting(firstSubscription, Map.of("com.example.browser", new AppRouting.Choice("DIRECT")), false);
         require(store.forLocalProfile("first-local").applications().equals(Map.of("com.anthropic.claude", "US"))
             && store.forSubscription(LEGACY_SUBSCRIPTION).applications().equals(Map.of("com.anthropic.claude", "US", "com.example.browser", "DIRECT"))
             && store.load().localId().equals("second-local") && store.load().applications().isEmpty(),
             "saving an inactive profile merges app rules in that profile and leaves the active profile alone");
         try {
-            store.saveAppRouting(firstLocal, Map.of("com.anthropic.claude", new AppRouting.Choice("missing", false)), false);
+            store.saveAppRouting(firstLocal, Map.of("com.anthropic.claude", new AppRouting.Choice("missing")), false);
             throw new AssertionError("an inactive profile cannot save a missing target");
         } catch (Profile.MissingRoutingTarget expected) {
             require(store.forLocalProfile("first-local").applications().equals(Map.of("com.anthropic.claude", "US")),
                 "failed validation leaves the saved profile intact");
         }
-        store.saveAppRouting(firstSubscription, Map.of("com.example.browser", new AppRouting.Choice("", false)), false);
+        store.saveAppRouting(firstSubscription, Map.of("com.example.browser", new AppRouting.Choice("")), false);
         save.invoke(store, store.forSubscription(LEGACY_SUBSCRIPTION));
         require(store.load().applications().equals(original.applications()) && store.localProfileEntries().stream().noneMatch(RoutingStore.LocalProfile::active),
             "switching back restores rules and archives the active local configuration");
         try {
-            store.saveAppRouting(firstSubscription, Map.of("com.example.browser", new AppRouting.Choice("DIRECT", false)), false);
+            store.saveAppRouting(firstSubscription, Map.of("com.example.browser", new AppRouting.Choice("DIRECT")), false);
             throw new AssertionError("an inactive edit must be reopened when the target becomes active");
         } catch (IOException expected) {
             require(expected.getMessage().contains("配置已变化"), "reject stale editor before applying to the live profile");

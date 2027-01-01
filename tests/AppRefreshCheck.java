@@ -17,8 +17,8 @@ public final class AppRefreshCheck {
         var state = new RoutingStore.State(new byte[0], Map.of("a.test", "DIRECT"), "https://example.invalid/profile");
         var original = new RoutingStore.SavedProfile(state, -1);
         var draft = new AppRouting.Draft(original);
-        draft.stage("a.test", new AppRouting.Choice("", false));
-        draft.stage("b.test", new AppRouting.Choice("Group", false));
+        draft.stage("a.test", new AppRouting.Choice(""));
+        draft.stage("b.test", new AppRouting.Choice("Group"));
         var targets = List.of("DIRECT", "Group");
         require(draft.dirty() && draft.compatible(original, targets), "permission round trip");
         require(draft.includeMissing(List.of()).size() == 2, "invisible apps can still be edited");
@@ -30,11 +30,9 @@ public final class AppRefreshCheck {
         require(!draft.compatible(new RoutingStore.SavedProfile(state, 0), targets), "active profile changed");
         require(!draft.compatible(new RoutingStore.SavedProfile(state.withSource(new byte[0], "other"), -1), targets),
             "different subscription");
-        draft.stage("a.test", new AppRouting.Choice("DIRECT", false));
-        draft.stage("b.test", new AppRouting.Choice("", false));
+        draft.stage("a.test", new AppRouting.Choice("DIRECT"));
+        draft.stage("b.test", new AppRouting.Choice(""));
         require(!draft.dirty(), "revert edits");
-        draft.reapply = true;
-        require(draft.dirty(), "explicit bypass reapplication is retained");
     }
 
     private static void networkEvents() {

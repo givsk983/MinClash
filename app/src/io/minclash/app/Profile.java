@@ -63,7 +63,6 @@ final class Profile {
         tun:
           enable: true
           device: minclash0
-          stack: %s
           mtu: %s
           auto-route: true
           auto-detect-interface: true
@@ -73,7 +72,7 @@ final class Profile {
           iproute2-table-index: 20882
           iproute2-rule-index: 8800
           dns-hijack: ['any:53', 'tcp://any:53']
-        """, TunSettings.DEFAULT.stack(), TunSettings.DEFAULT.mtu());
+        """, TunSettings.DEFAULT.mtu());
 
     static final class TooLarge extends IOException {
         TooLarge() { super("配置文件最大为 2 MiB。"); }
@@ -157,17 +156,14 @@ final class Profile {
         return change;
     }
 
-    enum DnsBackend { MIHOMO, DUAL, RUST }
-
-    static byte[] renderState(RoutingStore.State state, TunSettings tun, DnsBackend backend) throws IOException {
-        if (backend == DnsBackend.RUST) RustCompatibility.checkOverrides(state);
+    static byte[] renderState(RoutingStore.State state, TunSettings tun) throws IOException {
+        RustCompatibility.checkOverrides(state);
         if ((!state.privateNodes().isEmpty() || state.privateNodesEnabled())
             && (state.subscription() == null || state.subscription().isEmpty())) {
             throw new IOException("私人节点需保存到一份订阅。");
         }
         byte[] source = SubscriptionMix.combine(state);
         if (source.length > MAX_BYTES) throw new TooLarge();
-        TunBypass.validate(state.bypassedApps(), state.applications());
         String yamlText = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source)).toString();
         if (yamlText.startsWith("\uFEFF")) yamlText = yamlText.substring(1);
         Yaml yaml = new Yaml(routingOptions());
@@ -178,13 +174,13 @@ final class Profile {
             applyPrivateNodes(root, yaml, state.privateNodes(), state.privateNodesEnabled());
             normalizeRoot(root, yaml, false);
             repairDnsNode(root, yaml);
-            applyPersonalRules(root, yaml, state.applications(), state.rules(), state.bypassedApps());
+            applyPersonalRules(root, yaml, state.applications(), state.rules());
             if (!state.proxyDnsTarget().isEmpty() && state.dnsSettings().hasResolverOverrides()) {
                 throw new ProxyDnsConflict("请先将「DNS 查询出口」改为跟随原配置，再保存自定义 DNS 上游或按域名解析设置。");
             }
-            applyAdvancedDns(root, yaml, state.dnsSettings(), !state.bypassedApps().isEmpty());
-            if (backend == DnsBackend.RUST) RustCompatibility.inspect(root);
-            if (!state.proxyDnsTarget().isEmpty()) applyProxyDns(root, yaml, state.proxyDnsTarget(), backend);
+            applyAdvancedDns(root, yaml, state.dnsSettings());
+            RustCompatibility.inspect(root);
+            if (!state.proxyDnsTarget().isEmpty()) applyProxyDns(root, yaml, state.proxyDnsTarget());
             if (field(root, "dns") instanceof MappingNode dns) {
                 String key = "minclash-private-apps";
                 dns.getValue().removeIf(tuple -> key.equals(keyOf(tuple)));
@@ -223,21 +219,11 @@ final class Profile {
         return resolvers.getValue().stream().anyMatch(Profile::isLoopbackDns);
     }
 
-    static boolean hasTunBypass(byte[] content) throws IOException {
-        return field(routingRoot(content), "tun") instanceof MappingNode tun && hasTunBypass(tun);
-    }
-
-    private static boolean hasTunBypass(MappingNode tun) {
-        return field(tun, "exclude-package") instanceof SequenceNode packages && !packages.getValue().isEmpty();
-    }
-
     // Check the profile that will be loaded on boot, including staged TUN settings.
+    // Profiles written for the retired Go module may still exclude apps from TUN or pick another stack.
     static void checkRustOnlyTun(byte[] content) throws IOException {
         if (!(field(routingRoot(content), "tun") instanceof MappingNode tun)) {
             throw new IOException("当前配置缺少 TUN 设置，请先重新应用配置。");
-        }
-        if (hasTunBypass(tun)) {
-            throw new IOException("当前配置有应用绕过 TUN，无法使用 Rust 单内核版。请先取消绕过，或使用双内核版。");
         }
         // The managed loader rejects even empty package selectors. Do not
         // silently drop routing constraints when upgrading a staged profile.
@@ -246,15 +232,15 @@ final class Profile {
             // meow treats null optional UID fields as absent. Package keys
             // belong to its extra fields and are rejected even when null.
             if (selector != null && !(key.endsWith("-uid") && Tag.NULL.equals(selector.getTag()))) {
-                throw new IOException("当前 TUN 配置含有 Rust 单内核版不支持的 " + key
-                    + "。请先确认应用分流设置并重新应用配置，或继续使用双内核版。");
+                throw new IOException("当前配置含有旧版的 TUN 应用排除（" + key
+                    + "），新内核无法加载。请先在 App 中重新应用一次配置，例如更新订阅。");
             }
         }
+        // meow runs a single stack. The module accepts the old default name, nothing else.
         Node configuredStack = field(tun, "stack");
         if (configuredStack != null && !Tag.NULL.equals(configuredStack.getTag())
-                && (!(configuredStack instanceof ScalarNode stack)
-                || !TunSettings.DEFAULT.stack().equals(stack.getValue()))) {
-            throw new IOException("Rust 单内核版仅支持默认协议栈。请在「TUN 高级设置」恢复默认协议栈，或使用双内核版。");
+                && (!(configuredStack instanceof ScalarNode stack) || !"mips".equals(stack.getValue()))) {
+            throw new IOException("当前配置指定了旧版的 TUN 协议栈，新内核无法加载。请先在 App 中重新应用一次配置，例如更新订阅。");
         }
     }
 
@@ -292,26 +278,15 @@ final class Profile {
 
     private static void applyTunSettings(MappingNode root, Yaml yaml, TunSettings settings) throws IOException {
         if (!(field(root, "tun") instanceof MappingNode tun)) throw new IOException("生成的配置缺少 TUN 设置。");
-        setField(tun, yaml, "stack", yaml.represent(settings.stack()));
+        // A staged profile from an older App may still name a stack. meow has only one.
+        tun.getValue().removeIf(tuple -> "stack".equals(keyOf(tuple)));
         setField(tun, yaml, "mtu", yaml.represent(settings.mtu()));
     }
 
-    static byte[] withAdvancedDns(byte[] content, DnsSettings settings, boolean bypass) throws IOException {
-        if (settings.equals(DnsSettings.DEFAULT)) return content;
-        MappingNode root = routingRoot(content);
-        Yaml yaml = new Yaml();
-        applyAdvancedDns(root, yaml, settings, bypass);
-        StringWriter output = new StringWriter();
-        yaml.serialize(root, output);
-        byte[] configured = output.toString().getBytes(StandardCharsets.UTF_8);
-        if (configured.length > MAX_BYTES) throw new TooLarge();
-        return configured;
-    }
-
-    private static void applyAdvancedDns(MappingNode root, Yaml yaml, DnsSettings settings, boolean bypass) throws IOException {
+    private static void applyAdvancedDns(MappingNode root, Yaml yaml, DnsSettings settings) throws IOException {
         if (settings.equals(DnsSettings.DEFAULT)) return;
         if (!(field(root, "dns") instanceof MappingNode dns)) throw new IOException("生成的配置缺少 DNS 设置。");
-        if (!bypass && settings.mode() != DnsSettings.Mode.FOLLOW) {
+        if (settings.mode() != DnsSettings.Mode.FOLLOW) {
             setField(dns, yaml, "enhanced-mode", yaml.represent(settings.mode().value));
         }
         if (settings.ipv6() != DnsSettings.Choice.FOLLOW) {
@@ -383,10 +358,10 @@ final class Profile {
         return true;
     }
 
-    static List<String> availableProxyDnsTargets(byte[] content, DnsBackend backend) throws IOException {
+    static List<String> availableProxyDnsTargets(byte[] content) throws IOException {
         if (content.length > MAX_BYTES) throw new TooLarge();
         MappingNode root = routingRoot(content);
-        return canUseProxyDns(field(root, "dns")) ? proxyDnsTargets(root, backend) : List.of();
+        return canUseProxyDns(field(root, "dns")) ? proxyDnsTargets(root) : List.of();
     }
 
     // Apply to the effective configuration. The subscription remains the source of truth.
@@ -394,7 +369,7 @@ final class Profile {
         if (content.length > MAX_BYTES) throw new TooLarge();
         MappingNode root = routingRoot(content);
         Yaml yaml = new Yaml();
-        applyProxyDns(root, yaml, target, DnsBackend.MIHOMO);
+        applyProxyDns(root, yaml, target);
         StringWriter output = new StringWriter();
         yaml.serialize(root, output);
         byte[] updated = output.toString().getBytes(StandardCharsets.UTF_8);
@@ -402,25 +377,18 @@ final class Profile {
         return updated;
     }
 
-    private static void applyProxyDns(MappingNode root, Yaml yaml, String target, DnsBackend backend) throws IOException {
+    private static void applyProxyDns(MappingNode root, Yaml yaml, String target) throws IOException {
         Node configured = field(root, "dns");
         if (!canUseProxyDns(configured)) throw new ProxyDnsConflict("当前配置已指定 DNS 上游或解析规则，不能开启 DNS 经代理。");
-        if (!safeProxyDnsName(target) || !proxyDnsTargets(root, backend).contains(target)) {
+        if (!safeProxyDnsName(target) || !proxyDnsTargets(root).contains(target)) {
             throw new ProxyDnsConflict("DNS 代理出口已不可用，请重新选择有效的代理节点或组。");
         }
         MappingNode dns = configured instanceof MappingNode mapping
             ? new MappingNode(Tag.MAP, new ArrayList<>(mapping.getValue()), mapping.getFlowStyle())
             : (MappingNode) yaml.represent(new LinkedHashMap<>());
-        // Encode one value, never the whole URL. Rust treats '+' literally and '#' as TLS SNI.
+        // Encode one value, never the whole URL. meow treats '+' literally and '#' as TLS SNI.
         String encoded = URLEncoder.encode(target, StandardCharsets.UTF_8.name()).replace("+", "%20");
-        String suffix = switch (backend) {
-            case RUST -> "?proxy=" + encoded;
-            case MIHOMO -> "#" + encoded;
-            // Mihomo reads both fragment fields. Rust rejects the parameter, so the dual
-            // supervisor falls back to Go instead of accepting the proxy name as SNI.
-            case DUAL -> "#" + encoded + "&h3=false";
-        };
-        List<String> resolver = List.of(CLOUDFLARE_DOH + suffix);
+        List<String> resolver = List.of(CLOUDFLARE_DOH + "?proxy=" + encoded);
         setField(dns, yaml, "enable", yaml.represent(true));
         setField(dns, yaml, "prefer-h3", yaml.represent(false));
         setField(dns, yaml, "nameserver", yaml.represent(resolver));
@@ -428,6 +396,58 @@ final class Profile {
         setField(dns, yaml, "default-nameserver", yaml.represent(DIRECT_DNS));
         setField(dns, yaml, "proxy-server-nameserver", yaml.represent(DIRECT_DNS));
         setField(root, yaml, "dns", dns);
+    }
+
+    /** Whether an installed profile is exactly what the App generated, also when an older App wrote it. */
+    static boolean generatedMatches(byte[] installed, byte[] expected) throws IOException {
+        if (installed == null) return false;
+        if (Arrays.equals(installed, expected)) return true;
+        // Apps before 4.7.0 also wrote the old default "stack: mips". meow reads it as its only stack.
+        byte[] current = withoutLegacyStack(installed);
+        return current != installed && Arrays.equals(current, expected);
+    }
+
+    private static byte[] withoutLegacyStack(byte[] content) {
+        MappingNode root;
+        try { root = routingRoot(content); }
+        catch (IOException invalid) { return content; }
+        if (!(field(root, "tun") instanceof MappingNode tun) || !(field(tun, "stack") instanceof ScalarNode stack)
+            || !"mips".equals(stack.getValue())) return content;
+        tun.getValue().removeIf(tuple -> "stack".equals(keyOf(tuple)));
+        StringWriter output = new StringWriter();
+        new Yaml().serialize(root, output);
+        return output.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Rewrite a DNS outlet that Apps before 4.7.0 generated for the Go core into meow's form. */
+    static byte[] withoutLegacyProxyDns(byte[] content, String target) throws IOException {
+        if (content == null || !safeProxyDnsName(target)) return content;
+        MappingNode root = routingRoot(content);
+        if (!(field(root, "dns") instanceof MappingNode dns)) return content;
+        String encoded = URLEncoder.encode(target, StandardCharsets.UTF_8.name()).replace("+", "%20");
+        List<String> go = List.of(CLOUDFLARE_DOH + "#" + encoded);
+        List<String> dual = List.of(CLOUDFLARE_DOH + "#" + encoded + "&h3=false");
+        List<String> nameservers = scalarList(field(dns, "nameserver"));
+        if (!(go.equals(nameservers) || dual.equals(nameservers)) || !nameservers.equals(scalarList(field(dns, "direct-nameserver")))) {
+            return content;
+        }
+        Yaml yaml = new Yaml();
+        List<String> resolver = List.of(CLOUDFLARE_DOH + "?proxy=" + encoded);
+        setField(dns, yaml, "nameserver", yaml.represent(resolver));
+        setField(dns, yaml, "direct-nameserver", yaml.represent(resolver));
+        StringWriter output = new StringWriter();
+        yaml.serialize(root, output);
+        return output.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static List<String> scalarList(Node node) {
+        if (!(node instanceof SequenceNode sequence)) return List.of();
+        List<String> values = new ArrayList<>();
+        for (Node item : sequence.getValue()) {
+            if (!(item instanceof ScalarNode scalar)) return List.of();
+            values.add(scalar.getValue());
+        }
+        return values;
     }
 
     static byte[] repairDns(byte[] content) throws IOException {
@@ -656,10 +676,10 @@ final class Profile {
 
     static List<String> proxyDnsTargets(byte[] content) throws IOException {
         if (content.length > MAX_BYTES) throw new TooLarge();
-        return proxyDnsTargets(routingRoot(content), DnsBackend.MIHOMO);
+        return proxyDnsTargets(routingRoot(content));
     }
 
-    private static List<String> proxyDnsTargets(MappingNode root, DnsBackend backend) {
+    private static List<String> proxyDnsTargets(MappingNode root) {
         Map<String, MappingNode> groups = namedEntries(field(root, "proxy-groups"));
         Map<String, MappingNode> nodes = namedEntries(field(root, "proxies"));
         Set<String> providers = providerNames(field(root, "proxy-providers"));
@@ -667,7 +687,7 @@ final class Profile {
         Set<String> rejects = new HashSet<>(List.of("REJECT", "REJECT-DROP"));
         Set<String> skipped = new HashSet<>();
         nodes.forEach((name, node) -> {
-            if (backend == DnsBackend.RUST && !RustCompatibility.unsupported(node).isEmpty()) skipped.add(name);
+            if (!RustCompatibility.unsupported(node).isEmpty()) skipped.add(name);
             else if (isProxyNode(node)) remoteNodes.add(name);
             if ("reject".equalsIgnoreCase(text(field(node, "type")))) rejects.add(name);
         });
@@ -1063,17 +1083,11 @@ final class Profile {
     }
 
     static byte[] withPersonalRules(byte[] source, Map<String, String> applications, List<PersonalRules.Rule> personal) throws IOException {
-        return withPersonalRules(source, applications, personal, Collections.emptySet());
-    }
-
-    static byte[] withPersonalRules(byte[] source, Map<String, String> applications, List<PersonalRules.Rule> personal,
-                                    Set<String> bypassedApps) throws IOException {
-        TunBypass.validate(bypassedApps, applications);
         byte[] base = repairDns(normalize(source));
-        if (applications.isEmpty() && personal.isEmpty() && bypassedApps.isEmpty()) return base;
+        if (applications.isEmpty() && personal.isEmpty()) return base;
         Yaml yaml = new Yaml();
         MappingNode root = routingRoot(base);
-        applyPersonalRules(root, yaml, applications, personal, bypassedApps);
+        applyPersonalRules(root, yaml, applications, personal);
         StringWriter output = new StringWriter();
         yaml.serialize(root, output);
         byte[] result = output.toString().getBytes(StandardCharsets.UTF_8);
@@ -1082,16 +1096,8 @@ final class Profile {
     }
 
     private static void applyPersonalRules(MappingNode root, Yaml yaml, Map<String, String> applications,
-                                           List<PersonalRules.Rule> personal, Set<String> bypassedApps) throws IOException {
-        if (applications.isEmpty() && personal.isEmpty() && bypassedApps.isEmpty()) return;
-        if (!bypassedApps.isEmpty()) {
-            MappingNode tun = (MappingNode) field(root, "tun");
-            tun.getValue().add(new NodeTuple(yaml.represent("exclude-package"), yaml.represent(new ArrayList<>(new java.util.TreeSet<>(bypassedApps)))));
-            // Android's shared resolver can otherwise give excluded games unreachable Fake-IPs.
-            MappingNode dns = (MappingNode) field(root, "dns");
-            dns.getValue().removeIf(tuple -> keyOf(tuple).equals("enhanced-mode"));
-            dns.getValue().add(new NodeTuple(yaml.represent("enhanced-mode"), yaml.represent("redir-host")));
-        }
+                                           List<PersonalRules.Rule> personal) throws IOException {
+        if (applications.isEmpty() && personal.isEmpty()) return;
         Set<String> targets = new HashSet<>(routingTargets(root));
         List<String> lost = new ArrayList<>();
         applications.forEach((app,target) -> {

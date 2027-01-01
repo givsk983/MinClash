@@ -116,7 +116,7 @@ final class Controller {
             read -r pid stamp boot < /data/adb/minclash/core.pid || exit 1
             case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
             case "$(readlink /proc/$pid/exe)" in
-                "$RUNDIR/bin/mihomo"|"$RUNDIR/bin/meow") ;;
+                "$RUNDIR/bin/meow") ;;
                 *) exit 1 ;;
             esac
             [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || exit 1
@@ -167,7 +167,7 @@ final class Controller {
     }
 
     static List<Group> parseGroups(JSONObject response) throws JSONException {
-        // Go Mihomo returns an array. Rust meow returns the same groups keyed by name.
+        // meow returns the groups keyed by name. Accept the array form of the Clash API as well.
         JSONArray proxies = response.optJSONArray("proxies");
         if (proxies == null) {
             JSONObject byName = response.getJSONObject("proxies");

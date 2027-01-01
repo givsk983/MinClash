@@ -125,7 +125,7 @@ final class ShareProfile {
     }
 
     static RoutingStore.State fileState(byte[] content, String name) throws IOException {
-        return new RoutingStore.State(Profile.prepareLocalYaml(content).source(), Map.of(), "", List.of(), Set.of(), "share-file", name);
+        return new RoutingStore.State(Profile.prepareLocalYaml(content).source(), Map.of(), "", List.of(), "share-file", name);
     }
 
     /** False when the server still has what the clients already use. */

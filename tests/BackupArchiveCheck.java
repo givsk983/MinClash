@@ -84,11 +84,9 @@ public final class BackupArchiveCheck {
 
     private static void profiles(BackupArchive.Data base, char[] password) throws Exception {
         byte[] source = base.state().source();
-        RoutingStore.State first = new RoutingStore.State(source, Map.of("com.example.local", "DIRECT"), "", List.of(),
-            Set.of(), "first", "本地一.yaml").withProxyDns("US");
+        RoutingStore.State first = new RoutingStore.State(source, Map.of("com.example.local", "DIRECT"), "", List.of(), "first", "本地一.yaml").withProxyDns("US");
         RoutingStore.State subscription = base.state().withProxyDns("US");
-        RoutingStore.State second = new RoutingStore.State(source, Map.of(), "", List.of(PersonalRules.create("DOMAIN", "example.test", "US")),
-            Set.of("com.example.bypassed"), "second", "本地二.yaml");
+        RoutingStore.State second = new RoutingStore.State(source, Map.of(), "", List.of(PersonalRules.create("DOMAIN", "example.test", "US")), "second", "本地二.yaml");
         BackupArchive.Data multiple = new BackupArchive.Data(first, base.subscriptions(), base.preferences(), 1, "0.1.7",
             List.of(subscription, second));
         BackupArchive.Data restored = BackupArchive.decode(BackupArchive.encode(multiple, password), password);
@@ -102,8 +100,8 @@ public final class BackupArchiveCheck {
         require(restoredSubscription.proxyDnsTarget().equals("US") && restoredLocal.proxyDnsTarget().isEmpty(),
             "inactive profiles retain their own DNS preference");
         require(restoredLocal.localId().equals(second.localId()) && restoredLocal.localName().equals(second.localName())
-            && restoredLocal.rules().equals(second.rules()) && restoredLocal.bypassedApps().equals(second.bypassedApps()),
-            "inactive local profile retains its own name, rules and exclusions");
+            && restoredLocal.rules().equals(second.rules()),
+            "inactive local profile retains its own name and rules");
         rejectData(new BackupArchive.Data(first, base.subscriptions(), base.preferences(), 1, "0.1.7", List.of(first)), "duplicate active local identity");
         rejectData(new BackupArchive.Data(first, List.of(), base.preferences(), 1, "0.1.7", List.of(base.state())), "inactive subscription absent from catalog");
         rejectData(new BackupArchive.Data(first, base.subscriptions(), base.preferences(), 1, "0.1.7",
@@ -115,6 +113,8 @@ public final class BackupArchiveCheck {
             var object = BackupArchive.json(base).put("version", version);
             object.remove("inactiveProfiles");
             if (version < 3) object.remove("bypassedApps");
+            // Backups from Apps before 4.7.0 may list apps that bypassed TUN. Restore ignores them.
+            else object.put("bypassedApps", new org.json.JSONArray(java.util.List.of("com.example.game")));
             if (version == 1) object.remove("personalRules");
             byte[] payload = object.toString().getBytes(StandardCharsets.UTF_8);
             ByteArrayOutputStream archive = new ByteArrayOutputStream();

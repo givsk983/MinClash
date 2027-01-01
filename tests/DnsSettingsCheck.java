@@ -45,8 +45,6 @@ public final class DnsSettingsCheck {
         Map<?, ?> sniffer = (Map<?, ?>) root.get("sniffer");
         require(sniffer.get("enable").equals(true) && sniffer.get("override-destination").equals(false)
             && ((Map<?, ?>) sniffer.get("sniff")).keySet().equals(Set.of("HTTP", "TLS", "QUIC")), "safe defaults for sniffing");
-        require(((Map<?, ?>) yaml(RoutingStore.render(state.withBypassedApps(Set.of("com.example.game")))).get("dns"))
-            .get("enhanced-mode").equals("redir-host"), "TUN bypass still forces real IP");
         require(Arrays.equals(RoutingStore.render(normal), RoutingStore.render(state.withDnsSettings(DnsSettings.DEFAULT))), "default restores source values");
         require(state.withSource(source, ADDRESS).withApplications(Map.of()).dnsSettings().equals(advanced)
             && RoutingStore.decodeState(RoutingStore.encodeState(state)).dnsSettings().equals(advanced), "refresh and profile storage keep the settings");

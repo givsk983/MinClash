@@ -40,7 +40,7 @@ public final class PrivateNodesCheck {
             reopened.withPrivateDns(true).withApplications(Map.of("com.example.app", OUTLET, "com.example.other", "DIRECT"))));
         require(!reopened.privateDns() && following.privateDns() && following.withSource(updated, ADDRESS).privateDns()
             && !following.withSource(updated, "https://other.example/config").privateDns(), "DNS scope follows subscription");
-        var routed = (Map<?, ?>) new Yaml().load(text(Profile.renderState(following, TunSettings.DEFAULT, Profile.DnsBackend.RUST)));
+        var routed = (Map<?, ?>) new Yaml().load(text(Profile.renderState(following, TunSettings.DEFAULT)));
         require(((Map<?, ?>) routed.get("dns")).get("minclash-private-apps").equals(List.of("com.example.app")),
             "ordinary app excluded from private DNS");
         require(!text(RoutingStore.render(reopened)).contains("minclash-private-apps"), "disabled baseline");
@@ -112,7 +112,7 @@ public final class PrivateNodesCheck {
         require(paused.withPrivateNodesEnabled(true).selectableRoutingTargets().contains(OUTLET), "reenabling restores the policy choice");
         require(!paused.withSource(updated, ADDRESS).privateNodesEnabled(), "refresh retains the disabled setting");
         var batch = new java.util.TreeMap<String, AppRouting.Choice>();
-        for (int i = 0; i < 20; i++) batch.put("com.example.client" + i, new AppRouting.Choice(OUTLET, false));
+        for (int i = 0; i < 20; i++) batch.put("com.example.client" + i, new AppRouting.Choice(OUTLET));
         var originalProfile = new RoutingStore.SavedProfile(reopened, -1);
         var edited = RoutingStore.mergeAppEdits(originalProfile, reopened, batch);
         require(edited.applications().size() == 21 && edited.applications().values().stream().allMatch(OUTLET::equals),

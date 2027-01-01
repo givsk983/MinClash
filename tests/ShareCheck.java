@@ -105,7 +105,7 @@ public final class ShareCheck {
             rules: ['DOMAIN,direct.example,DIRECT', 'MATCH,Proxies']
             """;
         RoutingStore.State state = new RoutingStore.State(source.getBytes(StandardCharsets.UTF_8),
-            Map.of("app.example", "Proxies"), "https://example.com/a", List.of(), Set.of());
+            Map.of("app.example", "Proxies"), "https://example.com/a", List.of());
         Module.Status status = Module.parseStatus("version=1.3.12\nrevision=54\nrust_standalone=1\nstate=stopped\nenabled=1\n");
         String phone = new String(RoutingStore.render(state, TunSettings.DEFAULT, status), StandardCharsets.UTF_8);
         byte[] rendered = RoutingStore.renderShare(state, status);

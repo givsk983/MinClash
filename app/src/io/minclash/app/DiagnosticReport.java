@@ -172,7 +172,7 @@ record DiagnosticReport(String text) {
         if (facts != null && (!facts.contains(Fact.IFACE) || !facts.contains(Fact.ROUTE4))) {
             return "TUN_ROUTE_MISSING · 检查 TUN 接口与 IPv4 路由";
         }
-        if (mode == null) return "CONTROL_UNAVAILABLE · 检查 Mihomo 控制接口";
+        if (mode == null) return "CONTROL_UNAVAILABLE · 检查内核控制接口";
         if (facts != null && facts.contains(Fact.APP_REJECT_RULE)) {
             return "APP_REJECT_RULE_FOUND · 核对系统是否允许 MinClash 使用 Wi-Fi／移动数据";
         }

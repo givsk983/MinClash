@@ -43,7 +43,7 @@ final class RoutingAdapter extends BaseAdapter {
         for (AppRouting.Entry original : apps) {
             AppRouting.Choice edit = pending.get(original.packageName());
             AppRouting.Entry app = edit == null ? original : new AppRouting.Entry(original.label(), original.packageName(),
-                edit.target(), original.installed(), original.system(), original.launchable(), edit.bypassed());
+                edit.target(), original.installed(), original.system(), original.launchable());
             if (staged ? edit == null : !category.includes(app)) continue;
             if (!emptyQuery && !(app.label() + " " + app.packageName()).toLowerCase(Locale.ROOT).contains(query)) continue;
             entries.add(app);
@@ -140,9 +140,9 @@ final class RoutingAdapter extends BaseAdapter {
         holder.name().setText(name);
         holder.packageName().setText(!app.installed() ? "未在应用列表中找到 · " + app.packageName()
             : denied ? "图标读取无权限 · " + app.packageName() : app.packageName());
-        holder.policy().setText(app.bypassed() ? "绕过 TUN" : app.target().isEmpty() ? "跟随规则" : app.target().equals("DIRECT") ? "直连" : SubscriptionMix.targetLabel(app.target()));
-        int policyColor = app.bypassed() ? AMBER : app.assigned() ? MINT : MUTED;
-        int policyBg = app.bypassed() ? AMBER_SOFT : app.assigned() ? ACCENT_SOFT : SURFACE_ELEVATED;
+        holder.policy().setText(app.target().isEmpty() ? "跟随规则" : app.target().equals("DIRECT") ? "直连" : SubscriptionMix.targetLabel(app.target()));
+        int policyColor = app.assigned() ? MINT : MUTED;
+        int policyBg = app.assigned() ? ACCENT_SOFT : SURFACE_ELEVATED;
         holder.policy().setTextColor(policyColor);
         holder.policy().setBackground(ui.surface(policyBg, 100));
         return row;

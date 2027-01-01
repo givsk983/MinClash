@@ -16,8 +16,7 @@ public final class ModuleStatusCheck {
         Module.Status broken = Module.parseStatus(split + "state=stopped\n");
         require(broken.installed() && broken.split.repair() && broken.functionalRevision() == 0
             && !broken.updateAvailable(46), "missing runtime never suggests reflashing bootstrap");
-        require(!broken.supportsBypass() && !broken.hotspotSummary().contains("重启"),
-            "missing runtime cannot imply Go support or a reboot");
+        require(!broken.hotspotSummary().contains("重启"), "missing runtime cannot imply a reboot");
         String prepared = "state=stopped\nupdate_phase=prepared\ncandidate_revision=44\ntransaction_id="
             + "a".repeat(64) + "\n";
         Module.Status initial = Module.parseStatus(split + prepared);

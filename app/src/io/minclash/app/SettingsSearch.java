@@ -40,8 +40,8 @@ final class SettingsSearch {
         return value.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "").replace('　', ' ');
     }
 
-    static String experimentalKeywords(boolean bypass, boolean protection) {
-        return (bypass ? "|绕过 TUN|游戏直连" : "") + (protection ? "|应用防泄漏保护|域名查询保护|严格 DNS" : "");
+    static String experimentalKeywords(boolean protection) {
+        return protection ? "|应用防泄漏保护|域名查询保护|严格 DNS" : "";
     }
 
     private static String keywords(String id) {
@@ -54,7 +54,7 @@ final class SettingsSearch {
             case "protection" -> "严格 DNS|域名查询保护|保护出口";
             case "connection" -> "开机自动启动|个人热点共享代理|代理中断时阻止热点直连|热点阻断|游戏加速兼容|系统路由|VPN 服务|加速器";
             case "share" -> "热点设备|热点单独配置|热点节点|双内核|共享失效阻断|热点导入 YAML 文件|共享配置自动更新";
-            case "tun-settings" -> "协议栈|MTU";
+            case "tun-settings" -> "MTU";
             case "webrtc" -> "限制 WebRTC 连接|应用规则|直播上传|P2P";
             case "keepalive" -> "TCP 长连接|保活强度（保守、均衡、激进）";
             case "background-guide" -> "省电限制|小米自启动管理|锁屏消息延迟|冻结与后台清理|诊断报告";

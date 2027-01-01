@@ -198,8 +198,8 @@ final class SettingsNavigation {
         return body;
     }
 
-    void experimentalFeatures(boolean bypass, boolean protection) {
-        String next = SettingsSearch.experimentalKeywords(bypass, protection);
+    void experimentalFeatures(boolean protection) {
+        String next = SettingsSearch.experimentalKeywords(protection);
         if (next.equals(experimentalKeywords)) return;
         experimentalKeywords = next;
         filterRows();

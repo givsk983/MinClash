@@ -36,7 +36,6 @@ public final class ProtectionActivity extends ThemedActivity {
         final ProtectionInventory inventory = new ProtectionInventory();
         RoutingStore.ProtectionTargets targets = new RoutingStore.ProtectionTargets(List.of(), List.of());
         boolean busy, inventoryChanged, advanced;
-        java.util.Set<String> bypassed = java.util.Set.of();
         long lastRead;
         String error = "", readError = "", inventoryError = "";
         ProtectionActivity activity;
@@ -356,7 +355,7 @@ public final class ProtectionActivity extends ThemedActivity {
         ui.add(advCard, advHeader, 0);
 
         if (model.advanced) {
-            note(advCard, "可选设置，会影响手机上其他应用的域名查询。" + (model.status.supportsBypass() ? "不能与绕过 TUN 同时使用。" : ""), 8);
+            note(advCard, "可选设置，会影响手机上其他应用的域名查询。", 8);
             toggle(advCard, "保护域名查询（严格 DNS）", model.draft.strictDns, on -> {
                 model.draft.strictDns = on;
                 if (!on) model.draft.bootstrap = false;
@@ -457,8 +456,7 @@ public final class ProtectionActivity extends ThemedActivity {
                 if (!existing.contains(app.packageName()) && (app.name() + " " + app.packageName()).toLowerCase(java.util.Locale.ROOT).contains(query)) {
                     filtered.add(app);
                     rows.add(new AppUi.Summary(app.name(), app.packageName(),
-                        model.bypassed.contains(app.packageName()) ? "已绕过 TUN"
-                            : selected.containsKey(app.packageName()) ? "已选" : "选择",
+                        selected.containsKey(app.packageName()) ? "已选" : "选择",
                         filtered.size() - 1));
                 }
             }
@@ -477,10 +475,6 @@ public final class ProtectionActivity extends ThemedActivity {
         list.setOnItemClickListener((p, v, pos, id) -> {
             if (pos >= filtered.size()) return;
             ProtectionInventory.App app = filtered.get(pos);
-            if (model.bypassed.contains(app.packageName())) {
-                message("此应用已绕过 TUN。请先在应用分流中取消绕过并保存，再添加保护。");
-                return;
-            }
             if (selected.containsKey(app.packageName())) selected.remove(app.packageName());
             else selected.put(app.packageName(), app);
             filter.run();
@@ -513,7 +507,7 @@ public final class ProtectionActivity extends ThemedActivity {
 
     private void showHelp() {
         AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle("使用说明与联网排查")
-            .setMessage("选择应用 → 选择代理 → 开启保护。添加、移除或更换出口都先暂存，最后统一保存。已选应用可以单独设置不同代理。\n\n代理不可用或 TUN 停止时，受保护应用会暂停联网。需要恢复普通联网时，点击「关闭全部保护」。页面状态核对规则，不代表代理已连通。\n\n" + (model.status != null && model.status.supportsBypass() ? "绕过 TUN 的应用不能同时受保护，请先在应用分流中取消绕过并保存。" : "") + "启用保护前需关闭热点共享代理。\n\n应用卸载重装后，请移除再重新添加。共用 UID 的应用必须使用同一代理；无法识别来源的连接也可能暂停。\n\n保护仅针对选定应用直接发起的连接，不保证覆盖分身、工作资料或系统代发请求。它不会隐藏定位、SIM 卡地区、设备或账号身份。手机开机、模块禁用或规则被其他 Root 工具改变时，保护可能尚未生效。\n\n设置仅保存在本机，不随订阅或备份迁移。高级域名查询保护不覆盖其他应用自行发起的加密 DNS。")
+            .setMessage("选择应用 → 选择代理 → 开启保护。添加、移除或更换出口都先暂存，最后统一保存。已选应用可以单独设置不同代理。\n\n代理不可用或 TUN 停止时，受保护应用会暂停联网。需要恢复普通联网时，点击「关闭全部保护」。页面状态核对规则，不代表代理已连通。\n\n" + "启用保护前需关闭热点共享代理。\n\n应用卸载重装后，请移除再重新添加。共用 UID 的应用必须使用同一代理；无法识别来源的连接也可能暂停。\n\n保护仅针对选定应用直接发起的连接，不保证覆盖分身、工作资料或系统代发请求。它不会隐藏定位、SIM 卡地区、设备或账号身份。手机开机、模块禁用或规则被其他 Root 工具改变时，保护可能尚未生效。\n\n设置仅保存在本机，不随订阅或备份迁移。高级域名查询保护不覆盖其他应用自行发起的加密 DNS。")
             .setNeutralButton("后台连接恢复指南", (d, w) -> startActivity(new Intent(this, MainActivity.class).putExtra("background_connection_guide", true)))
             .setPositiveButton("知道了", null).show());
         BottomSheetHelper.styleAlert(dialog);
@@ -594,7 +588,6 @@ public final class ProtectionActivity extends ThemedActivity {
                 if (attempted.strictDns && routing.privateDns())
                     throw new java.io.IOException("请先关闭「私人节点」中的 DNS 跟随私人出口。");
                 attempted.validate(routing.protectionTargets().configured());
-                TunBypass.checkCurrent(context, routing.bypassedApps(), attempted);
             }
         }
         Module.run(off ? Module.Command.PROTECTION_OFF : Module.Command.PROTECTION_SET, request);
@@ -636,7 +629,6 @@ public final class ProtectionActivity extends ThemedActivity {
                     try {
                         if (status.profile) {
                             RoutingStore.State routing = new RoutingStore(context).load();
-                            m.main.post(() -> m.bypassed = routing.bypassedApps());
                             targets = routing.protectionTargets();
                         }
                     } catch (Exception e) { inventoryError = "代理出口暂时无法读取，请刷新后再添加保护；已有保护设置仍可查看或关闭。"; }

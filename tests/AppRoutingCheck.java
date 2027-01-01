@@ -23,10 +23,10 @@ public final class AppRoutingCheck {
         var mixed = AppRouting.Effect.classify(Controller.Mode.RULE, List.of(ordinary, game, guarded), protection, ids, games);
         require(mixed.ordinary().equals(List.of(ordinary)) && mixed.feedback().contains("防泄漏")
             && mixed.feedback().contains("系统路由"), "mixed saves exclude overridden apps from disconnect");
-        var bypass = ordinary.withChoice(new AppRouting.Choice("", true));
-        require(AppRouting.Effect.classify(Controller.Mode.RULE, List.of(bypass), List.of(), Map.of(), Set.of())
-            .feedback().contains("绕过 TUN"), "use the saved choice, not the original bypass flag");
-        var direct = new AppRouting.Choice("DIRECT", false);
+        var following = ordinary.withChoice(new AppRouting.Choice(""));
+        require(AppRouting.Effect.classify(Controller.Mode.RULE, List.of(following), List.of(), Map.of(), Set.of())
+            .ordinary().equals(List.of(following)), "an app following the rules stays an ordinary app");
+        var direct = new AppRouting.Choice("DIRECT");
         for (var app : List.of(guarded, game)) {
             var effect = AppRouting.Effect.classify(Controller.Mode.RULE, List.of(app), protection, ids, games);
             var result = new AppRouting.QuickResult(direct, RoutingStore.ApplyMethod.RELOADED, effect.mode(), effect.notice());
@@ -195,7 +195,8 @@ public final class AppRoutingCheck {
         URI endpoint = URI.create(upstream.get(0).toString());
         require(upstream.size() == 1 && upstream.equals(dns.get("direct-nameserver"))
             && "https".equals(endpoint.getScheme()) && "1.1.1.1".equals(endpoint.getHost())
-            && target.equals(endpoint.getFragment()), "all app DNS uses the exact Unicode proxy name over DoH");
+            && ("proxy=" + target).equals(endpoint.getQuery()) && endpoint.getFragment() == null,
+            "all app DNS uses the exact Unicode proxy name over DoH");
         require(dns.get("proxy-server-nameserver").equals(dns.get("default-nameserver"))
             && dns.get("proxy-server-nameserver").equals(List.of("https://223.5.5.5/dns-query#DIRECT", "https://1.1.1.1/dns-query#DIRECT")),
             "node resolution has independent encrypted bootstrap");
@@ -415,9 +416,9 @@ public final class AppRoutingCheck {
         RoutingStore.State state = new RoutingStore.State(base, personal, "subscription");
         RoutingStore.SavedProfile active = new RoutingStore.SavedProfile(state, -1);
         AppRouting.QuickRule rule = AppRouting.QuickRule.open(app, state);
-        require(rule.choices().equals(AppRouting.choices(Profile.routingTargets(base), false))
+        require(rule.choices().equals(AppRouting.choices(Profile.routingTargets(base)))
             && rule.current().target().equals("US"), "overlay uses the active app's choices and saved group");
-        var direct = new AppRouting.Choice("DIRECT", false);
+        var direct = new AppRouting.Choice("DIRECT");
         for (var method : RoutingStore.ApplyMethod.values()) {
             for (var mode : Controller.Mode.values()) {
                 var saved = new AppRouting.QuickResult(direct, method, mode);
@@ -432,7 +433,7 @@ public final class AppRoutingCheck {
         require(ruleMode.feedback().contains("已保存 · 直连") && ruleMode.feedback().contains("仅对新连接"),
             "overlay distinguishes saved target from existing connections");
         for (var mode : List.of(Controller.Mode.GLOBAL, Controller.Mode.DIRECT)) {
-            var inactive = new AppRouting.QuickResult(new AppRouting.Choice("", false), reloaded, mode);
+            var inactive = new AppRouting.QuickResult(new AppRouting.Choice(""), reloaded, mode);
             require(inactive.feedback().contains("跟随订阅规则") && inactive.feedback().contains(mode.label + "模式")
                 && inactive.feedback().contains("未生效"), "non-rule mode must not claim active app routing");
         }
@@ -455,22 +456,18 @@ public final class AppRoutingCheck {
         var offline = new AppRouting.QuickResult(direct, RoutingStore.ApplyMethod.SAVED, null);
         require(offline.autoDismiss() && offline.feedback().contains("下次启动"), "offline save waits for startup");
         checkRoutingEffect();
-        var change = rule.edit(new AppRouting.Choice("OpenAI", false));
+        var change = rule.edit(new AppRouting.Choice("OpenAI"));
         RoutingStore.State concurrent = state.withApplications(Map.of(pkg, "US", "com.example.other", "DIRECT"));
         RoutingStore.State result = RoutingStore.mergeAppEdits(active, concurrent, change);
         require(result.applications().equals(Map.of(pkg, "OpenAI", "com.example.other", "DIRECT")),
             "only the pinned app changes, retaining other concurrent edits");
-        require(RoutingStore.mergeAppEdits(active, state, rule.edit(new AppRouting.Choice("", false)))
+        require(RoutingStore.mergeAppEdits(active, state, rule.edit(new AppRouting.Choice("")))
             .applications().equals(Map.of("com.ss.android.ugc.aweme", "DIRECT")), "follow removes only this override");
-        require(RoutingStore.mergeAppEdits(active, state, rule.edit(new AppRouting.Choice("DIRECT", false)))
+        require(RoutingStore.mergeAppEdits(active, state, rule.edit(new AppRouting.Choice("DIRECT")))
             .applications().get(pkg).equals("DIRECT"), "direct is an explicit app rule");
         try {
-            RoutingStore.mergeAppEdits(active, result, rule.edit(new AppRouting.Choice("", false)));
+            RoutingStore.mergeAppEdits(active, result, rule.edit(new AppRouting.Choice("")));
             throw new AssertionError("stale overlay replaced a newer choice");
-        } catch (IOException expected) { }
-        try {
-            AppRouting.QuickRule.open(app, state.withApplications(Map.of()).withBypassedApps(Set.of(pkg)));
-            throw new AssertionError("overlay may not silently remove a TUN bypass");
         } catch (IOException expected) { }
     }
 

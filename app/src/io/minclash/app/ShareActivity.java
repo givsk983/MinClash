@@ -429,7 +429,7 @@ public final class ShareActivity extends ThemedActivity {
     private void chooseNode(Controller.Group group) {
         List<String> nodes = new ArrayList<>(group.options());
         String[] labels = nodes.stream().map(Controller::outletLabel).toArray(String[]::new);
-        OutletPickerDialog.show(this, ui, SubscriptionMix.label(group.name()), nodes, labels, nodes.indexOf(group.current()), -1, null,
+        OutletPickerDialog.show(this, ui, SubscriptionMix.label(group.name()), nodes, labels, nodes.indexOf(group.current()), null,
             index -> change("正在切换节点…", "已切换到「" + labels[index] + "」，对新连接生效。",
                 context -> ShareProfile.select(group.name(), nodes.get(index))), this::trackDialog);
     }

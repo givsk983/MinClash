@@ -205,8 +205,8 @@ public final class MainActivity extends ThemedActivity {
     private record ProfileAppRouting(ProfileRulesTarget target, RoutingStore.SavedProfile profile, AppRouting.Screen screen) {}
     private record ProxyDnsScreen(RoutingStore.State state, List<String> targets, boolean eligible, Module.Status installed) {}
     private record ProxyDnsSaved(RoutingStore.ApplyMethod method, Module.Status status) {}
-    private record DnsSettingsScreen(RoutingStore.State state, boolean strictDns, boolean running, boolean rust) {}
-    private record TunSettingsScreen(TunSettings configured, TunSettings active, boolean running, List<String> stacks) {}
+    private record DnsSettingsScreen(RoutingStore.State state, boolean strictDns, boolean running) {}
+    private record TunSettingsScreen(TunSettings configured, TunSettings active, boolean running) {}
     private record TunSettingsSaved(RoutingStore.ApplyMethod method, Module.Status status) {}
     private record AppRoutingSaved(RoutingStore.ApplyMethod method, boolean active, List<AppRouting.Entry> apps, java.time.Instant cutoff) {}
     private record DisconnectApps(List<LiveConnections.DisconnectApp> apps, java.time.Instant cutoff) {}
@@ -559,7 +559,7 @@ public final class MainActivity extends ThemedActivity {
             R.drawable.ic_tune, MINT, ACCENT_SOFT);
         settingsNavigation.action(connectionSettings, "share", "独立网络共享", "热点设备使用自己的配置和节点",
             R.drawable.ic_swap, INFO, INFO_SOFT, () -> startActivity(new Intent(this, ShareActivity.class)));
-        settingsNavigation.action(connectionSettings, "tun-settings", "TUN 高级设置", "查看协议栈，调整 MTU",
+        settingsNavigation.action(connectionSettings, "tun-settings", "TUN 高级设置", "调整 MTU",
             R.drawable.ic_speed, INFO, INFO_SOFT, this::openTunSettings);
         LinearLayout webRtcPage = settingsNavigation.page(connectionSettings, "webrtc", "WebRTC 管理", "按应用限制点对点连接",
             R.drawable.ic_webrtc, RED, RED_SOFT);
@@ -1311,7 +1311,7 @@ public final class MainActivity extends ThemedActivity {
             if (stop != current.active()) return current;
             if (!stop) {
                 if (RoutingMutations.recoverPending(appContext)) refreshSubscriptionCatalog();
-                current = ExperimentalFeatures.reconcile(appContext, Module.status());
+                current = Module.status();
                 if (new RoutingStore(appContext).reconcileDns(current)) throw new IOException("请先重新应用 DNS 查询出口。");
             }
             Module.run(stop ? Module.Command.STOP : Module.Command.START, null);
@@ -1450,7 +1450,6 @@ public final class MainActivity extends ThemedActivity {
             Module.Status current = Module.status();
             try {
                 if (RoutingMutations.recoverPending(appContext)) current = Module.status();
-                current = ExperimentalFeatures.reconcile(appContext, current);
                 if (new RoutingStore(appContext).reconcileDns(current)) main.post(() -> {
                     if (isDestroyed() || !visible) return;
                     BottomSheetHelper.styleAlert(trackDialog(new AlertDialog.Builder(this).setTitle("需要重新应用 DNS 查询出口")
@@ -2083,7 +2082,7 @@ public final class MainActivity extends ThemedActivity {
 
     private void chooseOutlet(String title, List<String> targets, String[] labels, int current,
                               Runnable connections, java.util.function.IntConsumer choose) {
-        OutletPickerDialog.show(this, ui, title, targets, labels, current, -1, connections, choose, this::trackDialog);
+        OutletPickerDialog.show(this, ui, title, targets, labels, current, connections, choose, this::trackDialog);
     }
 
     private void showSubscriptionActions(SubscriptionCatalog.Entry entry) {
@@ -2579,22 +2578,13 @@ public final class MainActivity extends ThemedActivity {
         form.setPadding(dp(20), dp(8), dp(20), dp(12));
         if (!preview.compatibilityNotice().isEmpty()) add(form, label(preview.compatibilityNotice(), 13, AMBER, false), 0);
         if (!result.profileNotice().isEmpty()) add(form, label(result.profileNotice(), 13, TEXT, false), 0);
-        boolean oldBypass = preview.rustOnly() && !preview.rules().bypassedApps().isEmpty();
-        boolean oldSystem = preview.rustOnly() && preview.rules().dnsSettings().hasSystem();
-        if (oldBypass || oldSystem) {
-            add(form, label("Rust 单内核无法应用以下旧设置。清除仅修改本次预览，应用配置后才保存。", 13, AMBER, false), 8);
-            if (oldBypass) {
-                Button clear = button("清除旧绕过设置", false);
-                clear.setOnClickListener(v -> runPreviewEdit(result, () -> preview.withRules(preview.rules().withBypassedApps(Set.of())),
-                    null, error -> showMessage(error.getMessage())));
-                add(form, clear, 6);
-            }
-            if (oldSystem) {
-                Button clear = button("移除自定义 DNS 中的 system 项", false);
-                clear.setOnClickListener(v -> runPreviewEdit(result, () -> preview.withRules(
-                    preview.rules().withDnsSettings(preview.rules().dnsSettings().withoutSystem())), null, error -> showMessage(error.getMessage())));
-                add(form, clear, 6);
-            }
+        boolean oldSystem = preview.rules().dnsSettings().hasSystem();
+        if (oldSystem) {
+            add(form, label("当前内核无法应用以下旧设置。清除仅修改本次预览，应用配置后才保存。", 13, AMBER, false), 8);
+            Button clear = button("移除自定义 DNS 中的 system 项", false);
+            clear.setOnClickListener(v -> runPreviewEdit(result, () -> preview.withRules(
+                preview.rules().withDnsSettings(preview.rules().dnsSettings().withoutSystem())), null, error -> showMessage(error.getMessage())));
+            add(form, clear, 6);
         }
         if (result.copyFrom() != null) {
             boolean copied = background.copiedPreviewRules;
@@ -2648,7 +2638,7 @@ public final class MainActivity extends ThemedActivity {
         BottomSheetHelper.asBottomSheet(shown);
         backgroundDialog = shown;
         Button apply = shown.getButton(AlertDialog.BUTTON_POSITIVE);
-        apply.setEnabled(!oldBypass && !oldSystem && !preview.conflicts() && !preview.proxyDnsConflict() && missingProtection.isEmpty());
+        apply.setEnabled(!oldSystem && !preview.conflicts() && !preview.proxyDnsConflict() && missingProtection.isEmpty());
         apply.setOnClickListener(view -> {
             if (!canApplyProfile()) {
                 showMessage("TUN 正在切换状态，请稍后再应用。");
@@ -3106,13 +3096,11 @@ public final class MainActivity extends ThemedActivity {
             BackupArchive.Data data = preview.data();
             int applications = data.state().applications().size();
             int rules = data.state().rules().size();
-            int bypassed = data.state().bypassedApps().size();
             int systemProfiles = data.state().dnsSettings().hasSystem() ? 1 : 0;
             int locals = data.state().subscription().isEmpty() ? 1 : 0;
             for (RoutingStore.State saved : data.inactiveProfiles()) {
                 applications += saved.applications().size();
                 rules += saved.rules().size();
-                bypassed += saved.bypassedApps().size();
                 if (saved.dnsSettings().hasSystem()) systemProfiles++;
                 if (saved.subscription().isEmpty()) locals++;
             }
@@ -3121,16 +3109,14 @@ public final class MainActivity extends ThemedActivity {
             for (Object value : data.preferences().values()) if (value instanceof Set<?> set) favorites += set.size();
             try { categories = new org.json.JSONArray((String) data.preferences().getOrDefault("routing_categories", "[]")).length(); }
             catch (org.json.JSONException invalid) { /* Already validated by BackupArchive. */ }
-            boolean clean = status != null && status.runtime.rustStandalone() && (bypassed != 0 || systemProfiles != 0);
+            boolean clean = systemProfiles != 0;
             String summary = "自定义分流  " + rules + " 条\n备份版本  " + data.appVersion() + "\n备份时间  "
                 + java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(data.createdAt()))
                 + "\n订阅  " + data.subscriptions().size() + " 个\n本地配置  " + locals + " 份\n应用分流  " + applications
-                + " 项" + (bypassed == 0 ? "" : "\n绕过 TUN  " + bypassed + " 项")
+                + " 项"
                 + "\n自定义分类  " + categories + " 个\n节点收藏  " + favorites + " 项"
-                + (clean ? "\n\nRust 单内核不支持以下旧设置。选择「清除并恢复」将从恢复的全部配置中移除"
-                    + (bypassed == 0 ? "" : "应用绕过设置") + (bypassed != 0 && systemProfiles != 0 ? "和" : "")
-                    + (systemProfiles == 0 ? "" : systemProfiles + " 份配置的自定义 system 上游及策略")
-                    + "。保留原始 YAML 和备份文件。" : "")
+                + (clean ? "\n\n当前内核不支持以下旧设置。选择「清除并恢复」将从恢复的全部配置中移除"
+                    + systemProfiles + " 份配置的自定义 system 上游及策略。保留原始 YAML 和备份文件。" : "")
                 + "\n\n将替换全部配置及其个人规则、订阅列表、分类、收藏和订阅自动更新／节点列表偏好。"
                 + "\n\n请先停止 TUN。恢复后不会自动启动 TUN；通知、图标、系统授权、开机与热点设置保留本机选择。";
             AlertDialog dialog = textDialog("恢复备份 · 内容预览", "核对后替换当前配置", summary)
@@ -3163,7 +3149,6 @@ public final class MainActivity extends ThemedActivity {
                 Context context = getApplicationContext();
                 background.backup.start(worker, () -> RoutingMutations.run(context, () -> {
                     RoutingMutations.recoverPending(context);
-                    if (clean && !Module.status().runtime.rustStandalone()) throw new IOException("模块已变化，请重新预览备份。");
                     new BackupStore(context).restore(clean ? data.withoutRustConflicts() : data, preview.stamp());
                     SharedPreferences prefs = context.getSharedPreferences("MainActivity", MODE_PRIVATE);
                     String warning = "";
@@ -3732,7 +3717,7 @@ public final class MainActivity extends ThemedActivity {
     private AppRouting.Screen cachedAppRouting(boolean allowRoot) {
         RoutingSnapshot snapshot = routingSnapshot;
         if (snapshot == null || snapshot.screen().allowRoot() != allowRoot
-            || status == null || snapshot.screen().status().supportsBypass() != status.supportsBypass()
+            || status == null
             || snapshot.version() != RoutingStore.generation(this) || SystemClock.elapsedRealtime() - snapshot.time() >= 60000) return null;
         return snapshot.screen();
     }
@@ -3858,12 +3843,9 @@ public final class MainActivity extends ThemedActivity {
     private void showAppRouting(AppRouting.Screen screen, ProfileAppRouting scoped) {
         ProfileRulesTarget target = scoped == null ? null : scoped.target();
         boolean active = scoped == null || scoped.profile().active();
-        boolean bypass = screen.status().supportsBypass() && ExperimentalFeatures.enabled(this);
-        boolean cleanup = !bypass && !screen.state().bypassedApps().isEmpty();
         RoutingStore.SavedProfile expected = scoped == null ? new RoutingStore.SavedProfile(screen.state(), -1) : scoped.profile();
         AppRouting.Draft prior = background.routingDraft;
-        if (prior != null && prior.dirty() && (!prior.compatible(expected, screen.targets())
-            || !bypass && (prior.reapply || prior.edits.values().stream().anyMatch(AppRouting.Choice::bypassed)))) {
+        if (prior != null && prior.dirty() && !prior.compatible(expected, screen.targets())) {
             AlertDialog conflict = new AlertDialog.Builder(this).setTitle("分流草稿与当前配置冲突")
                 .setMessage("配置、已编辑应用的规则或可选出口已变化。保留草稿可返回原配置继续编辑。")
                 .setNegativeButton("保留草稿", null)
@@ -3874,7 +3856,7 @@ public final class MainActivity extends ThemedActivity {
             BottomSheetHelper.styleAlert(trackDialog(conflict));
             return;
         }
-        if (!cleanup && (prior == null || !prior.dirty()) && screen.systemInventoryEmpty() && !screen.rootInventory() && (scoped == null || screen.applications().isEmpty())) {
+        if ((prior == null || !prior.dirty()) && screen.systemInventoryEmpty() && !screen.rootInventory() && (scoped == null || screen.applications().isEmpty())) {
             String reason = !InstalledAppsAccess.supportsRequest(this)
                 ? "此系统没有可弹窗申请的应用列表权限；已声明的查询权限在安装时授予，但普通查询仍未返回其他应用。"
                 : InstalledAppsAccess.needsRequest(this) ? "读取应用列表权限尚未授予，普通查询未返回其他应用。"
@@ -3896,7 +3878,6 @@ public final class MainActivity extends ThemedActivity {
         AppRouting.Draft draft = new AppRouting.Draft(expected);
         if (prior != null && prior.dirty()) {
             draft.edits.putAll(prior.edits);
-            draft.reapply = prior.reapply;
             routingQuery = prior.query;
             routingFilter = prior.filter;
         }
@@ -3939,10 +3920,7 @@ public final class MainActivity extends ThemedActivity {
         info.setPadding(dp(12), dp(6), dp(12), dp(6));
         info.setOnClickListener(view -> {
             AlertDialog infoDialog = new AlertDialog.Builder(this).setTitle("应用分流说明")
-                .setMessage("• 个人选择优先于订阅规则，仅在规则模式下生效。\n\n"
-                    + (bypass ? "• “直连”仍经过 TUN；“绕过 TUN”让应用自己的 TCP／UDP 直接使用手机网络，在所有模式下生效。只能选择普通且独立 UID 的应用，同包名的其他 Android 资料也会一并绕过。\n\n"
-                    + "• 有绕过应用时，DNS 改为返回真实 IP，防止虚拟 IP 导致游戏断网；系统代发的 DNS 仍可能经过 TUN。不能同时启用域名查询保护，也不能绕过已受防泄漏保护的应用。\n\n"
-                    + "• 修改绕过设置会短暂重建 TUN，保存后请重新打开游戏；游戏卸载重装后，可在应用分流列表点击“重新应用绕过”，再保存并应用，或重启 TUN。\n\n" : "")
+                .setMessage("• 个人选择优先于订阅规则，仅在规则模式下生效。“直连”的流量仍经过 TUN。\n\n"
                     + "• 选择“跟随订阅规则”可移除个人设置。普通分流热更新后，现有连接继续使用原出口，规则模式下的新连接使用新规则。\n\n"
                     + "• “系统”包含系统应用和组件，“Google”按包名归类。自定义分类可包含任意应用，只用于筛选。\n\n"
                     + "• 图标按列表显示需要在后台加载，应用列表会短暂缓存；从系统设置返回后重新读取。\n\n"
@@ -3956,8 +3934,6 @@ public final class MainActivity extends ThemedActivity {
         TextView count = label("", 12, MUTED, false);
         add(content, count, 8);
         String notice = active ? "可连续修改多个应用，最后保存并应用。" : "保存后在切换到此配置时生效。";
-        if (active && bypass) notice += "绕过设置统一短暂重连一次。";
-        if (cleanup) notice += "当前不能使用旧绕过设置，请清除全部绕过或逐项选择其他出口后保存。";
         add(content, label(notice, 12, MUTED, false), 6);
         TextView iconHint = label("图标按需加载 · 点此查看权限与读取状态", 11, MUTED, false);
         iconHint.setOnClickListener(view -> showAppPermissions(screen, listDialog[0], target));
@@ -3990,8 +3966,7 @@ public final class MainActivity extends ThemedActivity {
             categoryButton.setText(category.name() + "  ▾");
             int matches = adapter.filter(applications, pending, category, query);
             count.setText("待应用 " + pending.size() + " 项 · " + matches + " 个应用 · 已指定 "
-                + (screen.state().applications().size() + screen.state().bypassedApps().size()) + " 个"
-                + (draft.reapply ? " · 已安排重新应用绕过" : ""));
+                + screen.state().applications().size() + " 个");
         };
         categoryButton.setOnClickListener(view -> {
             List<AppCategories.Category> categories = AppCategories.all(custom);
@@ -4016,8 +3991,7 @@ public final class MainActivity extends ThemedActivity {
         });
         AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(content)
             .setCancelable(false).setAdapter(adapter, null).setNegativeButton(target == null ? "关闭" : "返回", null)
-            .setPositiveButton(active ? "保存并应用" : "保存", null)
-            .setNeutralButton(cleanup ? "清除旧绕过" : "重新应用绕过", null).create();
+            .setPositiveButton(active ? "保存并应用" : "保存", null).create();
         listDialog[0] = dialog;
         routingIcons.observe(() -> {
             iconHint.setText(iconSummary(screen));
@@ -4025,12 +3999,10 @@ public final class MainActivity extends ThemedActivity {
         });
         filter.run();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(cleanup || active && bypass ? View.VISIBLE : View.GONE);
         class RoutingSave {
             void submit(boolean allowRestart) {
                 if (busy || !draft.dirty()) return;
                 Map<String, AppRouting.Choice> edits = new TreeMap<>(pending);
-                boolean recreateTun = draft.reapply;
                 List<AppRouting.Entry> changed = applications.stream()
                     .filter(app -> edits.containsKey(app.packageName()))
                     .map(app -> app.withChoice(edits.get(app.packageName())))
@@ -4039,7 +4011,7 @@ public final class MainActivity extends ThemedActivity {
                 saveHint.setText(active ? "正在保存并应用，请稍候…" : "正在保存应用分流…");
                 saveHint.setTextColor(MUTED);
                 saveHint.setVisibility(View.VISIBLE);
-                for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
+                for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE})
                     dialog.getButton(which).setEnabled(false);
                 permission.setEnabled(false);
                 titleView.setEnabled(false);
@@ -4047,7 +4019,7 @@ public final class MainActivity extends ThemedActivity {
                 manageCategories.setEnabled(false);
                 mutate("", active, () -> {
                     java.time.Instant cutoff = java.time.Instant.now();
-                    var method = new RoutingStore(MainActivity.this).saveAppRouting(expected, edits, recreateTun, allowRestart);
+                    var method = new RoutingStore(MainActivity.this).saveAppRouting(expected, edits, allowRestart);
                     return new AppRoutingSaved(method, active, changed, cutoff);
                 }, error -> {
                     // A successful commit must not become a failed save because a later list refresh failed.
@@ -4065,7 +4037,7 @@ public final class MainActivity extends ThemedActivity {
                         saveHint.setTextColor(AMBER);
                         saveHint.announceForAccessibility(saveHint.getText());
                         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText(restart ? "保存并应用" : "重试保存");
-                        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
+                        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE})
                             dialog.getButton(which).setEnabled(true);
                         permission.setEnabled(true);
                         titleView.setEnabled(true);
@@ -4077,7 +4049,7 @@ public final class MainActivity extends ThemedActivity {
                                 .setMessage("此次修改无法热更新，所有应用的连接将短暂中断。取消后会保留当前修改。")
                                 .setNegativeButton("取消", null)
                                 .setPositiveButton("保存并重建", (d, which) -> {
-                                    if (dialog.isShowing() && edits.equals(pending) && recreateTun == draft.reapply) submit(true);
+                                    if (dialog.isShowing() && edits.equals(pending)) submit(true);
                                 }).show();
                             BottomSheetHelper.styleAlert(trackDialog(confirm));
                         }
@@ -4115,15 +4087,6 @@ public final class MainActivity extends ThemedActivity {
                 }
             };
         }
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-            if (busy) return;
-            if (cleanup) {
-                for (String name : screen.state().bypassedApps()) {
-                    if (!draft.edits.containsKey(name)) draft.stage(name, new AppRouting.Choice("", false));
-                }
-            } else draft.reapply = true;
-            filter.run();
-        });
         dialog.getListView().setDivider(null);
         dialog.getListView().setPadding(dp(12), dp(4), dp(12), dp(8));
         dialog.getListView().setClipToPadding(false);
@@ -4276,14 +4239,13 @@ public final class MainActivity extends ThemedActivity {
     }
 
     private void showAppTarget(AppRouting.Screen screen, AppRouting.Entry app, boolean active, java.util.function.Consumer<AppRouting.Choice> stage) {
-        boolean offersBypass = screen.status().supportsBypass() && ExperimentalFeatures.enabled(this) && (app.bypassed() || app.installed() && !app.system());
-        List<AppRouting.Choice> choices = AppRouting.choices(screen.targets(), offersBypass);
-        String[] labels = choices.stream().map(choice -> choice.label() + (choice.bypassed() ? " · 开发中" : "")).toArray(String[]::new);
-        OutletPickerDialog.show(this, ui, app.label(),choices.stream().map(AppRouting.Choice::target).collect(java.util.stream.Collectors.toList()),
-            labels,choices.indexOf(new AppRouting.Choice(app.target(),app.bypassed())),choices.indexOf(new AppRouting.Choice("",true)),active ? () -> showAppConnections(app) : null,
+        List<AppRouting.Choice> choices = AppRouting.choices(screen.targets());
+        String[] labels = choices.stream().map(AppRouting.Choice::label).toArray(String[]::new);
+        OutletPickerDialog.show(this, ui, app.label(), choices.stream().map(AppRouting.Choice::target).collect(java.util.stream.Collectors.toList()),
+            labels, choices.indexOf(new AppRouting.Choice(app.target())), active ? () -> showAppConnections(app) : null,
             index -> {
                 AppRouting.Choice choice = choices.get(index);
-                if (choice.bypassed()!=app.bypassed() || !choice.target().equals(app.target())) stage.accept(choice);
+                if (!choice.target().equals(app.target())) stage.accept(choice);
             }, this::trackDialog);
     }
 
@@ -4294,7 +4256,7 @@ public final class MainActivity extends ThemedActivity {
             RoutingStore.State current = new RoutingStore(this).load();
             boolean eligible = !current.dnsSettings().hasResolverOverrides() && Profile.canUseProxyDns(current.source());
             Module.Status installed = Module.status();
-            return new ProxyDnsScreen(current, eligible ? Profile.availableProxyDnsTargets(current.source(), installed.dnsBackend())
+            return new ProxyDnsScreen(current, eligible ? Profile.availableProxyDnsTargets(current.source())
                 : List.of(), eligible, installed);
         }));
     }
@@ -4322,8 +4284,7 @@ public final class MainActivity extends ThemedActivity {
             add(heading, label(detail, 13, MUTED, false), 6);
         } else {
             add(heading, label("常规 DNS 查询通过所选代理。节点域名可通过直连加密 DNS 解析。"
-                + (screen.installed().supportsProtection() ? "开启严格 DNS 时以严格 DNS 为准。" : "")
-                + (screen.installed().runtime.dualCore() ? "双内核模块将使用 Go 处理此配置。" : ""),
+                + (screen.installed().supportsProtection() ? "开启严格 DNS 时以严格 DNS 为准。" : ""),
                 12, MUTED, false), 6);
         }
         AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(heading)
@@ -4354,12 +4315,12 @@ public final class MainActivity extends ThemedActivity {
             RoutingMutations.recoverPending(this);
             RoutingStore store = new RoutingStore(this);
             Module.Status current = Module.status();
-            return new DnsSettingsScreen(store.load(), store.strictDnsEnabled(current), current.running(), current.runtime.rustStandalone());
+            return new DnsSettingsScreen(store.load(), store.strictDnsEnabled(current), current.running());
         }));
     }
 
     private void showDnsSettings(DnsSettingsScreen screen) {
-        trackManagement(new DnsSettingsDialog(this).show(screen.state(), screen.strictDns(), screen.running(), screen.rust(), (selected, complete) -> {
+        trackManagement(new DnsSettingsDialog(this).show(screen.state(), screen.strictDns(), screen.running(), (selected, complete) -> {
             if (!canApplyProfile()) { complete.accept(new IOException("TUN 正在切换状态，请稍后再应用。")); return; }
             mutate("", screen.running(), () -> {
                 RoutingStore.ApplyMethod method = new RoutingStore(this).setDnsSettings(screen.state(), selected);
@@ -4959,7 +4920,7 @@ public final class MainActivity extends ThemedActivity {
         };
         identify.setOnClickListener(view -> {
             AlertDialog confirmIdentify = trackDialog(new AlertDialog.Builder(this).setTitle("临时识别应用")
-                .setMessage("在本次 TUN 运行期间，Mihomo 会尝试识别新连接来自哪个应用。开启后请让该应用重新产生流量，再刷新查看。")
+                .setMessage("在本次 TUN 运行期间，内核会尝试识别新连接来自哪个应用。开启后请让该应用重新产生流量，再刷新查看。")
                 .setNegativeButton("取消", null).setPositiveButton("开启", (confirm, which) -> {
                     identify.setEnabled(false);
                     refresh.setEnabled(false);
@@ -5004,12 +4965,12 @@ public final class MainActivity extends ThemedActivity {
                 try { active = Controller.tunSettings(); }
                 catch (Exception unavailable) { /* The dialog can show the saved values while the API recovers. */ }
             }
-            return new TunSettingsScreen(store.tunSettings(), active, current.running(), TunSettings.stacksFor(current));
+            return new TunSettingsScreen(store.tunSettings(), active, current.running());
         });
     }
 
     private void showTunSettings(TunSettingsScreen screen) {
-        trackManagement(TunSettingsDialog.show(this, screen.configured(), screen.active(), screen.running(), screen.stacks(), (selected, nextStart, complete) -> {
+        trackManagement(TunSettingsDialog.show(this, screen.configured(), screen.active(), screen.running(), (selected, nextStart, complete) -> {
             if (busy) { complete.accept(new IOException("另一项操作正在进行，请稍后重试。")); return; }
             mutate("", screen.running() && !nextStart, () -> {
                 RoutingStore.ApplyMethod method = new RoutingStore(this).setTunSettings(screen.configured(), selected, screen.running(), nextStart);
@@ -5622,19 +5583,17 @@ public final class MainActivity extends ThemedActivity {
         boolean moduleUpdate = pending ? pendingUpdate
             : bundledModule.offersUpdate(status);
         boolean experimental = ExperimentalFeatures.enabled(this);
-        boolean bypass = installed && status.supportsBypass();
         boolean protection = installed && status.supportsProtection();
         settingsNavigation.visible("protection", experimental && protection);
-        settingsNavigation.visible("experimental", protection || bypass);
-        settingsNavigation.experimentalFeatures(bypass, protection);
-        String features = protection && bypass ? "应用防泄漏、严格 DNS 和绕过 TUN"
-            : protection ? "应用防泄漏和严格 DNS" : bypass ? "绕过 TUN" : "";
+        settingsNavigation.visible("experimental", protection);
+        settingsNavigation.experimentalFeatures(protection);
+        String features = protection ? "应用防泄漏和严格 DNS" : "";
         settingsNavigation.summary("experimental", (experimental ? "已开启 · " : "已关闭 · ") + features);
         experimentalSummary.setText("开启后可设置" + features + "。");
-        experimentalOff.setText("关闭会清除" + features + "设置。应用恢复按普通分流联网，TUN 可能短暂重连。");
+        experimentalOff.setText("关闭会清除" + features + "设置。应用恢复按普通分流联网，TUN 保持运行。");
         updatingSwitch = true;
         experimentalSwitch.setChecked(experimental);
-        experimentalSwitch.setEnabled(!busy && (protection || bypass));
+        experimentalSwitch.setEnabled(!busy && protection);
         boolean privateEnabled = privateNodesSettings != null && privateNodesSettings.enabled();
         privateNodesSwitch.setChecked(privateEnabled);
         boolean follow = privateNodesSettings != null && privateNodesSettings.privateDns();
@@ -5829,9 +5788,7 @@ public final class MainActivity extends ThemedActivity {
         settingsNavigation.summary("share", !installed || !status.share.available() ? "热点设备使用自己的配置和节点"
             : status.share.enabled() ? "已开启 · " + status.share.title() : "未开启 · 热点设备可用自己的配置和节点");
         settingsNavigation.summary("connection", installed ? "开机自启" + (status.boot ? "开" : "关") + " · 热点共享" + (status.hotspotEnabled ? "开" : "关") : "开机自启与热点共享 · 模块未就绪");
-        settingsNavigation.summary("tun-settings", !installed ? "查看协议栈，调整 MTU"
-            : status.runtime.rustStandalone() ? "协议栈固定为 mips，可调整 MTU"
-            : "MTU 与协议栈 · " + String.join(" / ", TunSettings.stacksFor(status)));
+        settingsNavigation.summary("tun-settings", "调整 MTU");
         settingsNavigation.summary("keepalive", !keepAliveAvailable ? "当前模块暂不可用"
             : running && status.keepAlive.support() == TcpKeepAlive.Support.UNSUPPORTED ? "设备不支持 · 沿用默认行为"
             : status.keepAlive.needsRestart(running) ? "有更改待应用 · 下次启动生效"
@@ -5839,17 +5796,7 @@ public final class MainActivity extends ThemedActivity {
             : running ? "已开启 · " + status.keepAlive.configured().label : "已选择" + status.keepAlive.configured().label + " · 下次启动生效");
     }
 
-    private String aboutCoreLabel() {
-        if (status != null && status.installed()) {
-            return switch (status.dnsBackend()) {
-                case RUST -> "Rust 内核";
-                case DUAL -> "Rust / Mihomo 双内核";
-                case MIHOMO -> "Mihomo 内核";
-            };
-        }
-        if (bundledModule.valid() && (bundledModule.rustOnly() || bundledModule.split())) return "Rust 内核";
-        return "兼容 Clash / Mihomo";
-    }
+    private String aboutCoreLabel() { return "Rust 内核 · meow-rs"; }
 
     private void renderAbout() {
         if (refreshButton == null || selectedPage != 3) return;

@@ -18,9 +18,6 @@ final class RustCompatibility {
     }
 
     static void checkOverrides(RoutingStore.State state) throws IOException {
-        if (!state.bypassedApps().isEmpty()) {
-            throw new Conflict("Rust 单内核不支持绕过 TUN。请在应用分流中清除旧绕过设置，普通直连仍可使用。");
-        }
         state.dnsSettings().checkRustResolvers();
     }
 
