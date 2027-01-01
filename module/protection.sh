@@ -20,6 +20,25 @@ protection_command() {
     fi
 }
 
+# Vendor firewalls still insert OUTPUT jumps early in boot. One that lands
+# while activation runs fails the priority check, and TUN then stayed off for
+# the whole boot (P09). Every attempt puts HOLD back on top first, so the
+# protected apps stay blocked between attempts.
+boot_protection() {
+    local attempt=1 error
+    while ! error=$({ protection_command hold && protection_command activate; } 2>&1 >/dev/null); do
+        if [ "$attempt" -ge 10 ]; then
+            log "Could not restore the application protection at boot: $error"
+            printf '%s\n' "$error" >&2
+            return 1
+        fi
+        log "Retrying the application protection at boot (attempt $attempt): $error"
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+    if [ "$attempt" -gt 1 ]; then log "Restored the application protection at boot on attempt $attempt."; fi
+}
+
 set_protection() {
     local was_running=0
     read_pid daemon >/dev/null && was_running=1

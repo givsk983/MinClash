@@ -1060,7 +1060,7 @@ case "${1:-}" in
         [ ! -f "$MODDIR/.app-managed" ] || fail '独立模式没有开机早期防护服务，无法启用防泄漏。'
         set_protection set ;;
     protection-off) set_protection off ;;
-    boot) protection_command hold && protection_command activate || fail '无法恢复防泄漏规则。'; with_hotspot_lock 20 guard_hotspot || :; share_resume; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
+    boot) boot_protection || fail '无法恢复防泄漏规则。'; with_hotspot_lock 20 guard_hotspot || :; share_resume; if [ ! -e "$DATA/boot-off" ] && [ -s "$PROFILE" ]; then start boot prepared; fi ;;
     start) share_resume; start ;;
     stop) share_pause_for_update; stop ;;
     clear-profile)

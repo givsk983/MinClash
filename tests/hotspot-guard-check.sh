@@ -22,6 +22,7 @@ tun_ready() { return 1; }
 tun6_ready() { return 1; }
 protection_available() { return 1; }
 protection_command() { :; }
+boot_protection() { :; }
 webrtc_status() { :; }
 keepalive_status() { :; }
 status_processes() { state=stopped core_session=- status_backend=- hotspot_enabled= sent= received= controller_ready=; }
