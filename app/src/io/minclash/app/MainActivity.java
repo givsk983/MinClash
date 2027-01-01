@@ -143,6 +143,7 @@ public final class MainActivity extends ThemedActivity {
     private final Runnable dismissMessage = () -> showMessage("");
     private final Runnable quotaHint = this::showQuotaHintIfDue;
     private boolean quotaHintPending;
+    private boolean quotaHintAwaitingScroll;
     private Button importButton;
     private Button localProfilesButton;
     private String pendingLocalReplacement;
@@ -328,12 +329,20 @@ public final class MainActivity extends ThemedActivity {
         FrameLayout content = new FrameLayout(this);
         root.addView(content, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout overview = page(content, 0);
+        // A hint skipped because the ring was scrolled away asks again once it scrolls back.
+        pages[0].setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (quotaHintAwaitingScroll && y < oldY) {
+                quotaHintAwaitingScroll = false;
+                requestQuotaHint();
+            }
+        });
         LinearLayout overviewHeader = new LinearLayout(this);
         overviewHeader.setGravity(Gravity.CENTER_VERTICAL);
         overviewHeader.setMinimumHeight(dp(64));
         // The first-run pulse scales the ring and its badge past the header.
         overviewHeader.setClipChildren(false);
         overview.setClipChildren(false);
+        overview.setClipToPadding(false);
         View brandMark = ui.iconBadge(R.drawable.ic_launcher_mark, MINT, ACCENT_SOFT, 32, 20);
         LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(dp(32), dp(32));
         brandParams.setMarginEnd(dp(10));
@@ -6026,6 +6035,8 @@ public final class MainActivity extends ThemedActivity {
 
     /** Frequent overview renders must not keep pushing the first attempt back. */
     private void requestQuotaHint() {
+        // Late message animations and other tabs must not arm a stale timer.
+        if (isFinishing() || isDestroyed() || !resumed || selectedPage != 0) return;
         if (quotaHintPending || appPreferences().getBoolean(SubscriptionPreferences.QUOTA_HINT_SHOWN, false)) return;
         quotaHintPending = true;
         main.postDelayed(quotaHint, 1_200);
@@ -6054,7 +6065,10 @@ public final class MainActivity extends ThemedActivity {
         // The whole ring must be on screen, not scrolled away.
         android.graphics.Rect visible = new android.graphics.Rect();
         if (!subscriptionIndicator.isShown() || !subscriptionIndicator.getLocalVisibleRect(visible)
-            || visible.width() < subscriptionIndicator.getWidth() || visible.height() < subscriptionIndicator.getHeight()) return;
+            || visible.width() < subscriptionIndicator.getWidth() || visible.height() < subscriptionIndicator.getHeight()) {
+            quotaHintAwaitingScroll = true;
+            return;
+        }
         markQuotaHintShown();
         showMessage(SubscriptionPreferences.QUOTA_HINT, MessageTone.NEUTRAL);
         subscriptionIndicator.pulse();
