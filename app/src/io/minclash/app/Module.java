@@ -45,7 +45,13 @@ final class Module {
             [ "$(grep '^layout=' "$ACTIVE_PROP")" = layout=split-v1 ] || exit 1
             if [ -f "$MODDIR/split-only-test" ] || [ -f "$MODDIR/split-production" ]; then
                 exec 4</data/adb/minclash/runtime/update.lock || exit 1
-                flock -s -n 0 <&4 || exit 1
+                # Watchdog checks and session starts hold the lock for a moment (M23).
+                lock_tries=25
+                until flock -s -n 0 <&4; do
+                    lock_tries=$((lock_tries - 1))
+                    [ "$lock_tries" -gt 0 ] || { echo MINCLASH_BUSY; exit 1; }
+                    sleep 0.1
+                done
             fi
             RUNDIR=$(/system/bin/sh "$MODDIR/control.sh" runtime-dir) || exit 1
             key=${RUNDIR#/data/adb/minclash/runtime/versions/}
@@ -775,7 +781,8 @@ final class Module {
                 return new IOException("阻断规则未能完全撤除，热点设备可能仍然断网。请重试，或关闭热点共享代理。");
         }
         if (status.equals("MINCLASH_BUSY")) {
-            return new IOException("另一项模块操作仍在进行，TUN 暂未启动。请稍后重试。");
+            return new IOException(command == Command.START
+                ? "另一项模块操作仍在进行，TUN 暂未启动。请稍后重试。" : "另一项模块操作仍在进行，请稍后重试。");
         }
         if (command == Command.START && status.equals(ProfileDiagnostics.RUST_START)) {
             return new ProfileFailure(true, ProfileDiagnostics.diagnose(log, true));

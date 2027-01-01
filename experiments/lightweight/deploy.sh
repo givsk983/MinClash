@@ -38,7 +38,19 @@ exec 8>"$rt/update.lock"
 # tasks keep failing fast and report busy through their receipt.
 tries=1
 case "$1" in start|boot|watch) [ "${0##*/}" = task.sh ] || tries=80 ;; esac
+# The watchdog found no supervisor. A protection change restarts it while the
+# bootstrap holds a shared lock, and the new one runs before that lock is
+# released. Taking the exclusive lock anyway failed the App's next command (M23).
+supervisor_alive() (
+    [ -f "$data/daemon.pid" ] && read -r pid stamp started backend < "$data/daemon.pid" || exit 1
+    case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+    read -r boot_now < /proc/sys/kernel/random/boot_id && [ "$started" = "$boot_now" ] &&
+        read -r info 2>/dev/null < "/proc/$pid/stat" || exit 1
+    set -- ${info##*) }
+    [ "$#" -ge 20 ] && [ "$1" != Z ] && [ "${20}" = "$stamp" ]
+)
 until flock -n 0 <&8; do
+    if [ "$1" = watch ] && supervisor_alive; then exit 0; fi
     tries=$((tries-1))
     if [ "$tries" -le 0 ]; then
         task_error=busy
@@ -47,6 +59,8 @@ until flock -n 0 <&8; do
     fi
     sleep 0.1
 done
+# The restart may have finished just before the lock was released.
+if [ "$1" = watch ] && supervisor_alive; then exit 0; fi
 if [ "${0##*/}" = task.sh ]; then
     # The job lock protects this private scratch directory across attempts.
     mkdir "$job/work"

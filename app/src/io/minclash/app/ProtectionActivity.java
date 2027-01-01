@@ -600,10 +600,20 @@ public final class ProtectionActivity extends ThemedActivity {
                 }
                 Thread.sleep(500);
             }
-            Controller.restoreSelections(selections);
-            return "";
         } catch (Exception error) {
             return error.getMessage() == null ? "请检查当前代理状态和节点选择。" : error.getMessage();
+        }
+        try {
+            try { Controller.restoreSelections(selections); }
+            catch (Exception first) {
+                // The module watchdog can check the new session right after the restart (M23).
+                Thread.sleep(1000);
+                Controller.restoreSelections(selections);
+            }
+            return "";
+        } catch (Exception error) {
+            return "之前选择的节点未能恢复" + (error.getMessage() == null ? "。" : "：" + error.getMessage())
+                + "\n请到代理页检查节点选择。";
         }
     }
 

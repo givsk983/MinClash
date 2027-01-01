@@ -32,7 +32,15 @@ if [ -f "$boot/split-only-test" ] && [ -f "$data/.split-lab" ]; then
         notification-heartbeat|notification-on|notification-off) ;;
         *)
             exec 4<"$data/runtime/update.lock"
-            flock -s -n 0 <&4 || exit 1
+            # Watchdog checks and session starts hold the update lock for a
+            # moment. Wait briefly, then report busy instead of failing
+            # without a message (M23).
+            tries=25
+            until flock -s -n 0 <&4; do
+                tries=$((tries-1))
+                if [ "$tries" -le 0 ]; then echo MINCLASH_BUSY >&2; exit 1; fi
+                sleep 0.1
+            done
             locked=1 ;;
     esac
 fi
@@ -69,7 +77,8 @@ case "$phase" in
         case "$1" in
             status|status-notification|stop) ;;
             protection-watch) exec /system/bin/sh "$boot/control.sh" protection-early ;;
-            *) exit 1 ;;
+            # An update is switching or verifying the runtime.
+            *) echo MINCLASH_BUSY >&2; exit 1 ;;
         esac ;;
     *) repair "$1" ;;
 esac
