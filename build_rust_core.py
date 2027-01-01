@@ -18,8 +18,8 @@ from build_core import extract_source
 
 # Branch minclash/v0.34.2: upstream v0.34.2 (UPSTREAM_COMMIT) plus the Android port.
 REPOSITORY = "givsk983/meow-rs"
-COMMIT = "2a71d428d8c321261aed73cc8f1564fc8759f17d"
-SOURCE_SHA256 = "bdc48a0a7452d730cf16ff2dcf683032ac478b96b34cee3f9fd0f25d4f20c883"
+COMMIT = "57aa17329d4788586a0d2357b53874ffac6dcc4a"
+SOURCE_SHA256 = "c50e5424fa3714b2db8cbee047eb8593beb0b21f3901892a5a68ca59092d8b5c"
 UPSTREAM_COMMIT = "387a890e4ebf69fec304ca4bda21c833f37a811b"
 UPSTREAM_SHA256 = "e26d2d4762b59e28e78b5763a55bbba474253e0e2aa0c94dc28f119cc15148ca"
 RUST_BUILD = BUILD / "rust-mihomo"
