@@ -142,6 +142,39 @@ meow fork 固定到 [`30529ff4`](https://github.com/givsk983/meow-rs/commit/3052
 
 未覆盖：刷包后首次开机撞上竞态（这次没撞上，只有主机测试）；其他机型的厂商防火墙；经界面复测。
 
+<a id="cleanup-470-test12"></a>
+### test12：开机失败写入模块日志
+
+2027-01-01，本地测试包 test12，未发布，版本号不变。引导 `service.sh` 把开机的 `run takeover`、第二次开机早期阻断和 `run boot` 包在 `step` 里：失败时把命令、退出码和错误输出的最后 20 行写入模块日志，成功时不写，开机流程不变（[P09](../KNOWN_ISSUES.md) 剩余风险）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包与 test11 逐字节相同（`7a1d0b001e196fa3`），分离包 `391d90194b02dac5`，APK `3f38ff848579f2ed`（证书 `8c7b06c0539fc7ca`）。只改了引导 `service.sh` 及校验文件 |
+| 主机测试 | 新增 split-service-check.sh（CI 用 bash）：成功不写日志、标准输出不变；失败记下命令、退出码和错误末尾，退出码原样返回；长错误只留最后 20 行；`set -e` 下失败仍会停。不写日志、吞掉退出码、不截断这 3 种错误改法都会让它失败 |
+| 正常开机 | 原策略下刷入重启：18.9 秒 running，`phase=confirmed`，模块日志无「Boot step」行，临时错误文件已删 |
+| 开机失败 | 严格 DNS 加保护一个测试应用，并打开系统私人 DNS（`private_dns_mode` 改为自动）后重启：模块日志记下「Could not restore the application protection: 严格 DNS 需要先在系统设置中关闭私人 DNS。」和「Boot step "run boot" failed (exit 1): 严格 DNS 需要先在系统设置中关闭私人 DNS。 无法恢复防泄漏规则。」，只试一次；TUN 未启动，HOLD 6 条，受保护应用 0.8 毫秒被拒。先试的 `private_dns_default_mode` 开机时被系统改回关闭，没有造成冲突，那次开机撞上竞态、第 2 次成功 |
+| 恢复 | 删除 `private_dns_mode`（回到未设置），启动 TUN，恢复原策略 |
+
+删除私人 DNS 设置后立即启动，第一次报「操作进行中」，记为 [M24](../KNOWN_ISSUES.md)，见 [test13](#cleanup-470-test13)。
+
+<a id="cleanup-470-test13"></a>
+### test13：启动等锁（M24）
+
+2027-01-01，本地测试包 test13，未发布，版本号不变。运行组件的 `start` 与 `boot`、`stop` 一样，模块动作锁被占时最多等约 3 秒（[M24](../KNOWN_ISSUES.md)）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `82664a9fd092625c`，分离包 `bd114367c6e53f9e`，APK `50329bf2c2a6a697`（证书 `8c7b06c0539fc7ca`）。运行包相比 test12 只改了 `control.sh` 及校验文件，引导 `service.sh` 与 test12 相同 |
+| 主机测试 | hotspot-guard-check.sh 新增：`start` 等锁，锁一直被占时报原提示、不启动；对 test12 的 control.sh 失败。control.sh 的 7 个主机套件在 dash、bash 下通过，split-service 通过 |
+| 复现（test12） | 严格 DNS 加保护一个测试应用，TUN 停止时打开私人 DNS，8 秒后保护降级；删除设置后立即以 Root 启动：第一次「Another MinClash operation is in progress or flock is unavailable.」，1 秒后第二次成功 |
+| 复测（test13） | 同样步骤 3 轮，第一次启动均成功，随后 running |
+| 刷包后首次开机 | 保持严格 DNS 加保护刷入 test13：23.1 秒 running，`phase=confirmed`，运行组件为 test13 |
+| 关闭保护重启 | 恢复原策略后 1 次：18.3 秒 running，无保护规则 |
+| 真机隔离套件 | test13 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，私人 DNS 设置与测试前相同（未设置，默认关闭），无残留规则，临时文件已删除 |
+
+未覆盖：经 App 界面复测；看门狗修复超过 3 秒的情况。
+
 <a id="p09-diag"></a>
 ### P09：开启保护后重启，TUN 没有自动启动
 
