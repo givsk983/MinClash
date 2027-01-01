@@ -331,6 +331,9 @@ public final class MainActivity extends ThemedActivity {
         LinearLayout overviewHeader = new LinearLayout(this);
         overviewHeader.setGravity(Gravity.CENTER_VERTICAL);
         overviewHeader.setMinimumHeight(dp(64));
+        // The first-run pulse scales the ring and its badge past the header.
+        overviewHeader.setClipChildren(false);
+        overview.setClipChildren(false);
         View brandMark = ui.iconBadge(R.drawable.ic_launcher_mark, MINT, ACCENT_SOFT, 32, 20);
         LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(dp(32), dp(32));
         brandParams.setMarginEnd(dp(10));
@@ -338,8 +341,11 @@ public final class MainActivity extends ThemedActivity {
         TextView overviewTitle = ui.title("MinClash", 28);
         overviewTitle.setAccessibilityHeading(true);
         overviewHeader.addView(overviewTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        subscriptionIndicator = new SubscriptionQuotaIndicator(this,
-            () -> { if (subscriptions != null && subscriptions.active() != null) showUsage(subscriptions.active()); });
+        subscriptionIndicator = new SubscriptionQuotaIndicator(this, () -> {
+            // A user who found the ring needs no hint.
+            markQuotaHintShown();
+            if (subscriptions != null && subscriptions.active() != null) showUsage(subscriptions.active());
+        });
         subscriptionIndicator.setVisibility(View.GONE);
         overviewHeader.addView(subscriptionIndicator, new LinearLayout.LayoutParams(dp(56), dp(64)));
         add(overview, overviewHeader, 0);
@@ -5967,6 +5973,7 @@ public final class MainActivity extends ThemedActivity {
                 messagePanel.setVisibility(View.GONE);
                 messagePanel.setAlpha(1f);
                 messagePanel.setTranslationY(0f);
+                requestQuotaHintIfDue();
             }).start();
             return;
         }
@@ -6014,29 +6021,54 @@ public final class MainActivity extends ThemedActivity {
     private void updateSubscriptionIndicator(SubscriptionCatalog.Entry active, SubscriptionUsage usage) {
         subscriptionIndicator.setVisibility(selectedPage == 0 && active != null ? View.VISIBLE : View.GONE);
         if (active != null && usage != null) subscriptionIndicator.bind(active, usage, System.currentTimeMillis());
-        // Frequent overview renders must not keep pushing the first attempt back.
-        if (!quotaHintPending && active != null && SubscriptionPreferences.quotaHintDue(appPreferences(), usage)) {
-            quotaHintPending = true;
-            main.postDelayed(quotaHint, 1_200);
-        }
+        if (active != null && SubscriptionPreferences.quotaHintDue(appPreferences(), usage)) requestQuotaHint();
     }
 
-    /** Explain the quota ring once, the first time it shows real provider data. */
+    /** Frequent overview renders must not keep pushing the first attempt back. */
+    private void requestQuotaHint() {
+        if (quotaHintPending || appPreferences().getBoolean(SubscriptionPreferences.QUOTA_HINT_SHOWN, false)) return;
+        quotaHintPending = true;
+        main.postDelayed(quotaHint, 1_200);
+    }
+
+    private void markQuotaHintShown() {
+        main.removeCallbacks(quotaHint);
+        quotaHintPending = false;
+        appPreferences().edit().putBoolean(SubscriptionPreferences.QUOTA_HINT_SHOWN, true).apply();
+    }
+
+    /**
+     * Explain the quota ring once, the first time it shows real provider data.
+     * A blocked attempt does not poll: the next overview render, regained
+     * window focus or a dismissed message asks again.
+     */
     private void showQuotaHintIfDue() {
         quotaHintPending = false;
-        SharedPreferences prefs = appPreferences();
-        if (prefs.getBoolean(SubscriptionPreferences.QUOTA_HINT_SHOWN, false)) return;
-        // Otherwise the next overview render schedules it again.
-        if (!resumed || selectedPage != 0 || !subscriptionIndicator.isShown()) return;
+        if (isFinishing() || isDestroyed() || !resumed || busy || selectedPage != 0) return;
+        // The active subscription may have changed since the render that asked.
+        SubscriptionCatalog.Entry active = subscriptions == null ? null : subscriptions.active();
+        SubscriptionUsage usage = active == null ? null : SubscriptionUsage.load(appPreferences(), active.address());
+        if (!SubscriptionPreferences.quotaHintDue(appPreferences(), usage)) return;
         // Do not cover another message or hide the hint behind a dialog.
-        if (!hasWindowFocus() || messagePanel.getVisibility() == View.VISIBLE) {
-            quotaHintPending = true;
-            main.postDelayed(quotaHint, 2_000);
-            return;
-        }
-        prefs.edit().putBoolean(SubscriptionPreferences.QUOTA_HINT_SHOWN, true).apply();
+        if (!hasWindowFocus() || messagePanel.getVisibility() == View.VISIBLE) return;
+        // The whole ring must be on screen, not scrolled away.
+        android.graphics.Rect visible = new android.graphics.Rect();
+        if (!subscriptionIndicator.isShown() || !subscriptionIndicator.getLocalVisibleRect(visible)
+            || visible.width() < subscriptionIndicator.getWidth() || visible.height() < subscriptionIndicator.getHeight()) return;
+        markQuotaHintShown();
         showMessage(SubscriptionPreferences.QUOTA_HINT, MessageTone.NEUTRAL);
         subscriptionIndicator.pulse();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) requestQuotaHintIfDue();
+    }
+
+    private void requestQuotaHintIfDue() {
+        SubscriptionCatalog.Entry active = subscriptions == null ? null : subscriptions.active();
+        SubscriptionUsage usage = active == null ? null : SubscriptionUsage.load(appPreferences(), active.address());
+        if (SubscriptionPreferences.quotaHintDue(appPreferences(), usage)) requestQuotaHint();
     }
 
     private void showProfileFailure(Module.ProfileFailure failure) {

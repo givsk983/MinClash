@@ -55,8 +55,9 @@ public final class SubscriptionReminderCheck {
         require(SubscriptionPreferences.days(preferences).equals(Set.of(2, 10)), "invalid saved thresholds are ignored");
         SubscriptionUsage reported = new SubscriptionUsage(10, 20, 100, -1, now);
         require(!SubscriptionPreferences.quotaHintDue(preferences, null)
-            && !SubscriptionPreferences.quotaHintDue(preferences, new SubscriptionUsage(-1, -1, -1, -1, now)),
-            "quota hint waits until the provider reports usage or expiry");
+            && !SubscriptionPreferences.quotaHintDue(preferences, new SubscriptionUsage(-1, -1, -1, -1, now))
+            && !SubscriptionPreferences.quotaHintDue(preferences, new SubscriptionUsage(10, 20, -1, -1, now)),
+            "quota hint waits until the ring can draw remaining quota or expiry");
         require(SubscriptionPreferences.quotaHintDue(preferences, reported)
             && SubscriptionPreferences.quotaHintDue(preferences, new SubscriptionUsage(-1, -1, -1, now / 1000 + 86400, now)),
             "quota hint is due once usage or expiry is known");

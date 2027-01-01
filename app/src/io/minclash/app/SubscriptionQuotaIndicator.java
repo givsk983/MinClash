@@ -84,8 +84,10 @@ final class SubscriptionQuotaIndicator extends View {
 
     /** Two gentle pulses that point first-time users at the ring; skipped when animations are off. */
     void pulse() {
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        if (!ValueAnimator.areAnimatorsEnabled() || getWidth() == 0) return;
         animate().cancel();
+        setScaleX(1f);
+        setScaleY(1f);
         setPivotX(getWidth() / 2f);
         setPivotY(23f * density);
         pulse(2);

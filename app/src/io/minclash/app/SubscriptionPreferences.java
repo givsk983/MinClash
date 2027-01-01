@@ -21,7 +21,9 @@ final class SubscriptionPreferences {
     }
     /** The ring is worth explaining only once the provider has reported usage or expiry. */
     static boolean quotaHintDue(SharedPreferences preferences, SubscriptionUsage usage) {
-        return usage != null && usage.hasMetadata() && !preferences.getBoolean(QUOTA_HINT_SHOWN, false);
+        // Only data the ring can draw: remaining quota or an expiry date.
+        return usage != null && (usage.remainingRatio() >= 0 || usage.expire() >= 0)
+            && !preferences.getBoolean(QUOTA_HINT_SHOWN, false);
     }
     static boolean enabled(SharedPreferences preferences) { return preferences.getBoolean(REMINDERS, true); }
     static Set<Integer> days(SharedPreferences preferences) {
