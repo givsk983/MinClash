@@ -1,5 +1,28 @@
 # 兼容性回归矩阵
 
+<a id="cleanup-470"></a>
+## 4.7.0 清理候选（只对齐 meow）
+
+2027-01-01，本地测试包 test5，未发布。App 4.7.0（112），模块 1.4.0（67，r57，与未发布的 1.3.15 同一待发布修订号）。改动见[更新记录](../CHANGELOG.md)。删除 Go 内核、双内核回退、应用级绕过 TUN（R08）和协议栈选择（C07），DNS 出口只写 `?proxy=`（C06）。网络共享的手机与共享两个 meow 实例、游戏加速兼容（按 UID 走系统路由）和旧 Rust 模块用的 LiveProfile Shell 回退保留。冻结的 1.3.2 恢复入口 `experiments/lightweight/legacy/control.sh` 有哈希固定，按设计保留其中的 Go 处理。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | `python3 build.py` 通过。运行包 `a2331459f803cf03`，分离包 `7eb731514a592bd8`，APK 用发布密钥签名（证书 `8c7b06c0539fc7ca`），`b9431e4a14e50ba6`。`bin/meow`（`9bc08af7c14cfe8b`）、`socket-request`、`protection` 与 1.3.15 test4 逐字节相同，`live-profile` 改为 `eab2b984feab0e7d`。运行包内无 `bin/mihomo` |
+| 旧配置识别 | 用改动前（`2341641`）编译的 App 类，为 4 个订阅名（含中文、空格和 YAML 特殊字符）各生成 Rust、Go、双内核和 MTU 1360 四种旧输出。新代码把 Rust 旧输出（含 `stack: mips`）认作 App 生成，可热重载、无需 DNS 迁移；Go 与双内核旧输出的 `#` 片段出口判为需要迁移并能改写成 `?proxy=`；MTU 保留 |
+| JVM | 本机与 CI 均 48/48。TunSettingsCheck 改为只测 MTU：旧备份与旧状态中的 `stack` 被忽略，重新生成时去掉，`Controller.tunSettings` 不读 `stack`。TunBypassCheck 随功能删除 |
+| Python 与 Shell | test_build、test_split、test_dual_core_memory、test_leak_check、test_share_guard、test_share_probe 通过，CI 81 项，跳过 13 项（需要本地已发布 ZIP 的发布包与迁移对照），本机同组只跳过 2 项。manager-receipt、manager-status 通过。control.sh 的 7 个主机套件在 dash、bash 下各自通过；split-dispatch、split-session 在 CI（Linux）通过，macOS 因 BSD sed 和缺少 `/usr/bin/sh` 无法运行 |
+| Rust 助手 | 本机 supervisor 69/69、socket-request 3/3；CI live-profile 69/69、supervisor 69/69、socket-request 9/9、protection 7/7 |
+| 真机隔离套件 | NX769J 上用 android-supervisor-isolated.py（无 su，私有临时目录和网络命名空间）运行 test5 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，resident-loop 的 disconnect、resume、restart、stop 四个场景均通过。首轮两项失败，都是测试脚本问题：resident-loop 改走 Rust 分支后读取 `FIRST_RULE`、`LAST_RULE`，测试未定义；real-core 的临时配置关闭了 DNS，而 fork 提交 `82dedd64` 起模块试运行要求 `dns.enable: true`（1.3.15 候选已如此，上轮未跑此套件）。临时配置改为只回答 `rcode://refused` 的本地 DNS，并去掉 `stack` |
+| CI | [PR #5](https://github.com/givsk983/MinClash/pull/5) 首次运行时 hotspot-guard 在 Ubuntu 的 dash 下失败（该 dash 不设置 `LINENO`，`set -u` 下中止），改为缺省时显示 `?` 后 5 项任务全部通过 |
+| 真机升级 | 测试前 App 4.6.12 与运行组件 1.3.15 r57 test4，配置由旧 App 生成并含 `stack: mips`。隔离检查：`rust-profile-compat.sh` 通过，当前真实配置 `-t` 通过。`adb install -r` 装 4.7.0 后数据保留，App 与模块同为 r57，不提示更新。旧配置无外部修改提示，增删一条应用分流两次热重载（`core.pid` 不变），保存后 `stack` 行消失。`ksud module install` 分离包并重启，引导与运行组件均为 1.4.0 r57，`GET /version` 为 v0.34.2，无 `bin/mihomo`，只有一个 meow 进程 |
+| 真机界面 | TUN 设置只剩 MTU：1400、1500 均重启 TUN 生效（约 4～6 秒），`GET /configs` 报告相同 MTU，1000、9001 被拒。分流界面、开发中功能和设置搜索没有绕过或协议栈入口，搜索 MTU 能找到 TUN 设置。模块更新说明含 1.4.0 两条。游戏加速兼容入口保留 |
+| 真机功能 | 0 panic、0 ERROR，无墓碑。cdnjs、百度各 5/5 HTTP 200，代理与直连域名均解析到 fake-ip。重载复用 4 个阶段均 200 且复用连接（原脚本未改）。增删分流期间 30/30 请求成功、0 次断连。Wi-Fi 关开 5/5 轮、30/30 探针成功，路由就绪后 0.22～0.41 秒恢复。空闲 930 秒 `core.pid` 不变，RSS 43.7→36.6 MB。重启后约 11.2 秒 running，11.5 秒首个请求成功。额度圆环首次提示正常。订阅更新因服务商返回 HTTP 400 未测 |
+| 真机补测 | 防泄漏：受保护应用（以其 UID 加 inet 组发请求）运行中 6/6 成功，停 TUN 后立即被拒而 Root 直连正常，启动 TUN 4.2 秒恢复；重启后约 6.6 秒即由早期阻断拦截，TUN 就绪后恢复。首次开启保护时页面误报「模块命令执行失败」（[M23](../KNOWN_ISSUES.md)）。严格 DNS：对 8.8.8.8 的 UDP、TCP 53 查询均被接管返回 fake-ip；但域名节点在「允许先查询代理服务器地址」开启后仍无法解析，原因是引导只用 Cloudflare DoH，而该网络直连不到（[P07](../KNOWN_ISSUES.md)）。热点（无客户端）：共享代理开启后状态 `active_ipv4`，Wi-Fi 未断开，规则增加并在关热点后还原，0.54 秒恢复本机请求；独立网络共享拉起第二个 meow（`minclash1`），关热点后退出并清理规则。所有设置已恢复原值 |
+
+方案与原始报告在本地 `build/device-test-1.4.0/`（未入库），由 Gemini Neon 执行，两个问题已复核。
+
+未覆盖：订阅更新应用（服务商拒绝刷新）、严格 DNS 的正常解析路径（见 P07）、蜂窝切换（测试卡只有 IMS，没有可上网的蜂窝网络）、私人出口 DNS（节点全部使用域名地址，私人节点为空）、热点客户端的实际流量（没有第二台设备）、0.x 与双内核模块用户刷入 1.4.0 完整包的真机路径（测试机已是 Rust 分离包）、KernelSU 以外的管理器和其他机型。
+
 <a id="release-4612"></a>
 ## 4.6.12 发布包复核
 
@@ -470,19 +493,21 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 
 ### 持续集成（CI）
 
-[.github/workflows/ci.yml](../.github/workflows/ci.yml) 在推送 main、PR 和手动触发时运行，只做主机检查，不编译 APK、不编译 meow-rs，也不连接设备。
+[.github/workflows/ci.yml](../.github/workflows/ci.yml) 在推送 main、PR 和手动触发时运行，只做主机检查，不打包 APK、不编译 meow-rs，也不连接设备。
 
 | 任务 | 内容 |
 |---|---|
 | meow-rs fork source | [ci_meow_source_check.py](ci_meow_source_check.py) 按 `build_rust_core.py` 的固定提交和摘要下载 fork 源码，核对与模块共享的保护策略文件，再用 `rustc --test` 运行读取 fork 文件的 socket_table、udp_burst、udp_ingress。2027-01-01 起替代原补丁套用检查。 |
 | Rust helpers unit tests | 在 Linux 上用 `rustc --edition=2024 --test` 编译运行 `socket-request`、`live-profile`、`supervisor`，再对 `protection` 执行 `cargo test --locked`。 |
-| Module shell scripts | `module/*.sh` 与 `module.prop` 不得含 CRLF，`module/*.sh` 须通过 `bash --posix -n`。 |
+| Module shell scripts | `module/*.sh`、`module.prop`、引导与试运行脚本不得含 CRLF；模块与引导脚本须通过 `bash --posix -n` 和 `dash -n`，`tests/*.sh` 须通过 `bash -n`。[ci_module_shell.sh](ci_module_shell.sh) 在 dash 与 bash 下各跑一遍 control.sh 的主机套件（配置替换、保护生命周期、TCP 保活、热点转发、游戏兼容、热点阻断、引导卸载），再用 bash 跑分离式引导的 split-dispatch 与 split-session。4.7.0 候选起。 |
+| App compile and JVM checks | 安装 Android Platform 36 与 Build Tools 36.0.0，按 build.py 用 aapt2 生成 R.java，javac 以 Java 17 编译全部 App 源码。[ci_jvm_checks.py](ci_jvm_checks.py) 逐个编译运行 48 个主机 JVM 检查，SnakeYAML 2.5 与 org.json 20240303 按 SHA-256 固定。需要设备的 Android*Check，以及依赖 experiments/ 源码或分离包产物的 4 个检查列为未运行。编译出的 App 导出 MANAGER_STATUS.sh，交给 manager-status-check.py。4.7.0 候选起。 |
+| Packaging and split runtime tests | test_build、test_split、test_dual_core_memory（手机与共享两个 meow 实例）、test_leak_check、test_share_guard、test_share_probe，以及安装回执检查 manager-receipt-check.py（M20）。4.7.0 候选起。 |
 
 2026-12-31 本机（macOS、rustc 1.100.0）预检：补丁脚本通过，人为改掉一处上游锚点后按预期报错。`socket-request` 3/3、`supervisor` 69/69、`protection` 7/7 通过。`live-profile` 依赖仅在 Linux 和 Android 启用的代码，本机只对 `aarch64-linux-android` 做了类型检查，三个入口均无错误。脚本换行和语法检查通过。
 
 2027-01-01 [PR #1](https://github.com/givsk983/MinClash/pull/1) 首次运行（ubuntu-latest x86_64，rustc 1.101.0），三项全部通过。`socket-request` 9/9（含 6 项仅在 Linux 启用的原生测试），`live-profile` 69/69，`supervisor` 69/69，`protection` 7/7。
 
-未覆盖：Java 检查、APK 构建、meow-rs 编译与单测、`tests/` 下需 Root、设备或网络命名空间的脚本，以及全部真机场景。
+4.7.0 候选前未覆盖 Java 检查和打包测试，见[4.7.0 清理](#cleanup-470)。仍未覆盖：APK 打包与签名、meow-rs 编译与单测、需要原生路由助手、Root、设备或网络命名空间的脚本（在真机上用 android-supervisor-isolated.py 运行），以及全部真机场景。
 
 ### meow-rs 改用 fork 构建
 

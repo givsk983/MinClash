@@ -67,7 +67,7 @@ Installing the APK over your existing app keeps the installed module and require
 
 **What should I check before switching to the Rust module?**
 
-The bundled release module uses only the Rust core, meow-rs. If a profile is incompatible or startup fails, there is no fallback to Go Mihomo. Keep your existing compatible module if you rely on per-app TUN bypass or a non-default network stack.
+The bundled release module uses only the Rust core, meow-rs. Starting with App 4.7.0 and module 1.4.0, the Go Mihomo module, per-app TUN bypass and the TUN stack choice are removed. If you still use a 0.x or dual-core module, flash the new module in your root manager and reboot.
 
 ## Documentation in Chinese
 
