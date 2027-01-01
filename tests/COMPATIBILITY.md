@@ -468,6 +468,20 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 
 ## 自动化检查
 
+### 持续集成（CI）
+
+[.github/workflows/ci.yml](../.github/workflows/ci.yml) 在推送 main、PR 和手动触发时运行，只做主机检查，不编译 APK、不编译 meow-rs，也不连接设备。
+
+| 任务 | 内容 |
+|---|---|
+| meow-rs patches apply | [ci_meow_patch_check.py](ci_meow_patch_check.py) 按 `build_rust_core.py` 的固定提交和摘要下载源码，执行 `meow_patches.apply`。锚点缺失、重复、乱序或叠加文件与上游冲突时失败。 |
+| Rust helpers unit tests | 在 Linux 上用 `rustc --edition=2024 --test` 编译运行 `socket-request`、`live-profile`、`supervisor`，再对 `protection` 执行 `cargo test --locked`。 |
+| Module shell scripts | `module/*.sh` 与 `module.prop` 不得含 CRLF，`module/*.sh` 须通过 `bash --posix -n`。 |
+
+2026-12-31 本机（macOS、rustc 1.100.0）预检：补丁脚本通过，人为改掉一处上游锚点后按预期报错。`socket-request` 3/3、`supervisor` 69/69、`protection` 7/7 通过。`live-profile` 依赖仅在 Linux 和 Android 启用的代码，本机只对 `aarch64-linux-android` 做了类型检查，三个入口均无错误。Linux 下启用的原生代码测试以首次 CI 运行为准。脚本换行和语法检查通过。
+
+未覆盖：Java 检查、APK 构建、meow-rs 编译与单测、`tests/` 下需 Root、设备或网络命名空间的脚本，以及全部真机场景。
+
 ### H10-02 提前请求与实际出口
 
 2026-12-28，NX769J，原 r52 测试包 `7343960dca5b`，当前工作区基于 `b3b3919`。上轮 4 次 curl 35 的原始记录只有 curl 和较慢的 ip 采样，没有逐条内核日志。以下结论依据同机复现。
