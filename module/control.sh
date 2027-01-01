@@ -1036,7 +1036,9 @@ exec 9>"$DATA/action.lock"
 case "${1:-}" in
     protection-watch)
         wait_lock_fd 9 20 || exit 1 ;;
-    boot|stop|protection-early|protection-restore|protection-off|hotspot-off|hotspot-guard-off|share-off|share-guard-off)
+    # A protection repair by the watchdog holds the lock for a second or two.
+    # A start right after the user fixes the cause must wait, not fail (M24).
+    boot|start|stop|protection-early|protection-restore|protection-off|hotspot-off|hotspot-guard-off|share-off|share-guard-off)
         wait_lock_fd 9 30 || fail 'Another MinClash operation is in progress or flock is unavailable.' ;;
     *)
         lock_fd 9 || fail 'Another MinClash operation is in progress or flock is unavailable.' ;;

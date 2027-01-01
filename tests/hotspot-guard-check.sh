@@ -28,7 +28,7 @@ webrtc_status() { :; }
 keepalive_status() { :; }
 status_processes() { state=stopped core_session=- status_backend=- hotspot_enabled= sent= received= controller_ready=; }
 lock_fd() { [ "$1" = 9 ]; }
-wait_lock_fd() { [ "$busy" = 0 ]; }
+wait_lock_fd() { echo "wait $*" >> "$DATA/locks"; [ "$busy" = 0 ]; }
 hotspot_preflight() { :; }
 hotspot_offload() { :; }
 hotspot_ensure_offload() { bpf_state=false; }
@@ -96,6 +96,14 @@ restore_reply=1
 if call boot 2>/dev/null; then echo 'Boot went on without the protection'; exit 1; fi
 expect 'restore;fail: 无法恢复防泄漏规则。;' "${LINENO:-?}"
 restore_reply=0
+# A start waits briefly for a protection repair by the watchdog instead of
+# failing at once (M24).
+: > "$DATA/locks"; call start; expect 'start;' "${LINENO:-?}"
+grep -qx 'wait 9 30' "$DATA/locks" || { echo 'start did not wait for the lock'; cat "$DATA/locks"; exit 1; }
+busy=1
+if call start 2>/dev/null; then echo 'start went on without the lock'; exit 1; fi
+expect 'fail: Another MinClash operation is in progress or flock is unavailable.;' "${LINENO:-?}"
+busy=0
 
 # Partial protection is kept and shown. A repeated failure is logged once.
 guard_reply=partial; clock=200
