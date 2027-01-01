@@ -603,18 +603,24 @@ public final class ProtectionActivity extends ThemedActivity {
         } catch (Exception error) {
             return error.getMessage() == null ? "请检查当前代理状态和节点选择。" : error.getMessage();
         }
-        try {
-            try { Controller.restoreSelections(selections); }
-            catch (Exception first) {
-                // The module watchdog can check the new session right after the restart (M23).
-                Thread.sleep(1000);
+        // The module watchdog can hold the module for about 1.5 s right after the
+        // restart, and bootstraps before 1.4.0 do not wait for it (M23).
+        Exception failure = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            try {
+                if (attempt > 0) Thread.sleep(1000);
                 Controller.restoreSelections(selections);
+                return "";
+            } catch (InterruptedException stop) {
+                Thread.currentThread().interrupt();
+                failure = stop;
+                break;
+            } catch (Exception error) {
+                failure = error;
             }
-            return "";
-        } catch (Exception error) {
-            return "之前选择的节点未能恢复" + (error.getMessage() == null ? "。" : "：" + error.getMessage())
-                + "\n请到代理页检查节点选择。";
         }
+        return "之前选择的节点未能恢复" + (failure.getMessage() == null ? "。" : "：" + failure.getMessage())
+            + "\n请到代理页检查节点选择。";
     }
 
     private void refresh(boolean replace) {

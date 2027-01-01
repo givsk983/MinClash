@@ -35,11 +35,11 @@ if [ -f "$boot/split-only-test" ] && [ -f "$data/.split-lab" ]; then
             # Watchdog checks and session starts hold the update lock for a
             # moment. Wait briefly, then report busy instead of failing
             # without a message (M23).
-            tries=25
+            tries=12
             until flock -s -n 0 <&4; do
                 tries=$((tries-1))
                 if [ "$tries" -le 0 ]; then echo MINCLASH_BUSY >&2; exit 1; fi
-                sleep 0.1
+                sleep 0.2
             done
             locked=1 ;;
     esac

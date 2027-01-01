@@ -23,6 +23,8 @@ old=\$active
 flock() { [ ! -e "\$data/busy" ]; }
 EOF
 : > "$mod/split-only-test"
+# Only the phase matters before the lock.
+echo phase=stable > "$data/runtime/state"
 echo test-boot > "$data/boot-id"
 echo '4242 777 test-boot rust' > "$data/daemon.pid"
 # Fields after "pid (comm) ": state, 18 more, then the start time (field 22).
@@ -56,3 +58,16 @@ echo 'PASS: watchdog that gets the lock after the restart exits at once'
 watch "Z $(seq -s ' ' 1 18) 777 0"
 [ "$code" != 0 ]
 echo 'PASS: a zombie supervisor does not count'
+
+rm "$data/proc-4242-stat"
+if bash "$mod/bootstrap/deploy.sh" watch 2> "$work/err"; then exit 1; fi
+echo 'PASS: a supervisor without a process record does not count'
+
+# An update trial runs with a live supervisor. The watchdog must go on to
+# resume or roll it back.
+for phase in verifying switching; do
+    echo "phase=$phase" > "$data/runtime/state"
+    watch "$alive"
+    [ "$code" != 0 ]
+done
+echo 'PASS: update trials still reach the session with a live supervisor'

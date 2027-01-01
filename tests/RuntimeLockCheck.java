@@ -61,7 +61,7 @@ public final class RuntimeLockCheck {
     }
 
     private static Process hold(Path lock, int seconds) throws Exception {
-        Process holder = new ProcessBuilder("flock", "-x", lock.toString(), "sleep", Integer.toString(seconds))
+        Process holder = new ProcessBuilder("flock", "-x", "-o", lock.toString(), "sleep", Integer.toString(seconds))
             .redirectErrorStream(true).start();
         // flock takes the lock before it starts sleep.
         Thread.sleep(300);

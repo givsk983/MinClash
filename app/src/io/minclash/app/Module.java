@@ -46,11 +46,11 @@ final class Module {
             if [ -f "$MODDIR/split-only-test" ] || [ -f "$MODDIR/split-production" ]; then
                 exec 4</data/adb/minclash/runtime/update.lock || exit 1
                 # Watchdog checks and session starts hold the lock for a moment (M23).
-                lock_tries=25
+                lock_tries=12
                 until flock -s -n 0 <&4; do
                     lock_tries=$((lock_tries - 1))
                     [ "$lock_tries" -gt 0 ] || { echo MINCLASH_BUSY; exit 1; }
-                    sleep 0.1
+                    sleep 0.2
                 done
             fi
             RUNDIR=$(/system/bin/sh "$MODDIR/control.sh" runtime-dir) || exit 1

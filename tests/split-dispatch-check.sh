@@ -72,21 +72,25 @@ write_state stable "$id"
 touch "$boot/split-only-test" "$data/.split-lab"
 lock=$data/runtime/update.lock
 : > "$lock"
-flock -x -o "$lock" sleep 1 &
-holder=$!
-sleep 0.3
+hold() {
+    rm -f "$tmp/held"
+    flock -x -o "$lock" sh -c ': > "$1"; sleep "$2"' hold "$tmp/held" "$1" &
+    holder=$!
+    until [ -e "$tmp/held" ]; do sleep 0.05; done
+}
+hold 1
 [ "$(run api)" = api ]
 wait "$holder"
-flock -x -o "$lock" sleep 5 &
-holder=$!
-sleep 0.3
+hold 5
 if run api 2> "$tmp/err"; then exit 1; fi
 grep -qx MINCLASH_BUSY "$tmp/err"
 kill "$holder"
 wait "$holder" || :
 write_state switching "$id" "$(printf '%064d' 2)" "$(printf '%064d' 3)"
-if run api 2> "$tmp/err"; then exit 1; fi
-grep -qx MINCLASH_BUSY "$tmp/err"
+for command in api runtime-dir; do
+    if run "$command" 2> "$tmp/err"; then exit 1; fi
+    grep -qx MINCLASH_BUSY "$tmp/err"
+done
 rm "$boot/split-only-test" "$data/.split-lab"
 echo "PASS: split commands wait for a short update lock and report busy"
 mv "$boot/bootstrap/state.sh" "$boot/bootstrap/missing"
