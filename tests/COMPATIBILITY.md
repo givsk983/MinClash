@@ -103,6 +103,38 @@ meow fork 固定到 [`30529ff4`](https://github.com/givsk983/meow-rs/commit/3052
 | 真机隔离套件 | test9 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
 | 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，无残留规则，临时文件已删除 |
 
+<a id="cleanup-470-test10"></a>
+### test10：开机恢复保护重试（P09）
+
+2027-01-01，本地测试包 test10，未发布，版本号不变。运行组件 `boot` 恢复防泄漏规则失败时重试，最多 10 次、间隔 1 秒，每次先重新挂上 HOLD；原因与取证见[下节](#p09-diag)和 [P09](../KNOWN_ISSUES.md)。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `04c38447cac9ff22`，分离包 `fbc7dfd321e8ef37`，APK `58e26e0873deeb49`（证书 `8c7b06c0539fc7ca`）。运行包相比 test9 只改了 `control.sh`、`protection.sh` 及校验文件，`protection` 与引导副本均不变（`5b753e97f9a21af9`）；引导 `service.sh` 与 test9 相同，不含诊断代码。模块更新说明在 test10 之后加了一句，只改 App 内文字 |
+| 主机测试 | protection-lifecycle-check.sh 在 dash、bash 下通过：一次成功不写日志；前两次失败、第三次成功并记日志；HOLD 或启用持续失败时重试 10 次、每次之间等待并报告原错误。hotspot-guard-check.sh 补上新函数的桩。control.sh 的 7 个主机套件在 dash、bash 下通过，Python 81 项通过（本机跳过 2 项）；split-dispatch、split-session、split-watch 在 macOS 上改动前后同样失败（BSD sed、`/usr/bin/sh`），在 CI（Linux）运行 |
+| 真机升级 | 自 test10-diag：`adb install -r` 装 App，`ksud module install` 分离包并重启，引导换回正式的 `service.sh` |
+| 严格 DNS 重启 | 严格 DNS 加保护一个测试应用，重启 4 次。安装后的第一次首次启用即成功；其余 3 次模块日志均为第 1 次「protection firewall has lost priority or is held」、约 2 秒后第 2 次成功。4 次都在开机 20.2～22.3 秒 running，`supervised-boot` 为本次开机，IPv4、IPv6 的 OUTPUT 均为保护锚点在最前、HOLD 已撤、运行规则 6 条，`protection-degraded` 不存在 |
+| 只保护应用重启 | 1 次：第 1 次同样失败、第 2 次成功，23.5 秒 running，运行规则 2 条 |
+| 关闭保护重启 | 恢复原策略（无受保护应用）后 1 次：17.6 秒 running，无保护规则 |
+| P08 | 严格 DNS 加保护时停 TUN，受保护应用的 IPv4、IPv6 地址 1.2～1.5 毫秒被拒，重新启动 4.6 秒 running |
+| 厂商链 | `zte_fw_o` 只跳到按应用限制联网的两条链（当时为空），`zte_fw_gms` 只有 RETURN，`oem_out` 只跳到一条空链，没有放行规则 |
+| 真机隔离套件 | test10 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，无残留规则，诊断文件与临时文件已删除 |
+
+未覆盖：其他机型的厂商防火墙；只在 App 内更新运行组件后重启（改动在运行组件，预期同样生效）；经界面复测。
+
+<a id="p09-diag"></a>
+### P09：开启保护后重启，TUN 没有自动启动
+
+2027-01-01，同一台手机。诊断包 test10-diag：运行包与 test9 相同（`f4163821c6452acf`），分离包 `547d1e1fa04ea289`、APK `f5fb2ef73376c889` 只在引导 `service.sh` 里加了记录，把开机 `run boot` 前后的状态、`protection-degraded`、私人 DNS 设置、OUTPUT 链前几条跳转、HOLD 与运行规则条数，以及 `run boot` 的错误输出和退出码写入单独的诊断文件，不改流程。测完刷入 test10 替换，诊断文件已删除。
+
+| 时点（开机后） | 记录 |
+|---|---|
+| 约 13.5 秒，`run boot` 前 | 状态 `waiting_network`（上次关机时写下），`protection-degraded` 存在，私人 DNS 关闭。OUTPUT：HOLD、`zte_fw_gms`、HOLD（HOLD 跳转出现两次）；HOLD 6 条，运行规则 0 条 |
+| `run boot` | 错误输出「protection firewall has lost priority or is held」「无法恢复防泄漏规则。」，退出码 1 |
+| 约 16.5 秒，`run boot` 后 | IPv4 OUTPUT：`zte_fw_o`、HOLD、保护锚点；IPv6 OUTPUT：`zte_fw_o`、保护锚点、HOLD。HOLD 与运行规则各 6 条，`supervised-boot` 为空，内核未启动 |
+| 对照：关闭保护重启 | `run boot` 退出码 0，15.4 秒进入启动 |
+
 <a id="p08-probe"></a>
 ### P08：停 TUN 后受保护应用失败偏慢
 
