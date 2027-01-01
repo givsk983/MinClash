@@ -141,6 +141,8 @@ public final class MainActivity extends ThemedActivity {
     private int messageToken;
     private boolean messageDismissing;
     private final Runnable dismissMessage = () -> showMessage("");
+    private final Runnable quotaHint = this::showQuotaHintIfDue;
+    private boolean quotaHintPending;
     private Button importButton;
     private Button localProfilesButton;
     private String pendingLocalReplacement;
@@ -1168,6 +1170,8 @@ public final class MainActivity extends ThemedActivity {
 
     @Override protected void onStop() {
         modulePromptShown = false;
+        main.removeCallbacks(quotaHint);
+        quotaHintPending = false;
         background.stopObserving();
         if (backgroundDialog != null) {
             backgroundDialog.dismiss();
@@ -6010,6 +6014,29 @@ public final class MainActivity extends ThemedActivity {
     private void updateSubscriptionIndicator(SubscriptionCatalog.Entry active, SubscriptionUsage usage) {
         subscriptionIndicator.setVisibility(selectedPage == 0 && active != null ? View.VISIBLE : View.GONE);
         if (active != null && usage != null) subscriptionIndicator.bind(active, usage, System.currentTimeMillis());
+        // Frequent overview renders must not keep pushing the first attempt back.
+        if (!quotaHintPending && active != null && SubscriptionPreferences.quotaHintDue(appPreferences(), usage)) {
+            quotaHintPending = true;
+            main.postDelayed(quotaHint, 1_200);
+        }
+    }
+
+    /** Explain the quota ring once, the first time it shows real provider data. */
+    private void showQuotaHintIfDue() {
+        quotaHintPending = false;
+        SharedPreferences prefs = appPreferences();
+        if (prefs.getBoolean(SubscriptionPreferences.QUOTA_HINT_SHOWN, false)) return;
+        // Otherwise the next overview render schedules it again.
+        if (!resumed || selectedPage != 0 || !subscriptionIndicator.isShown()) return;
+        // Do not cover another message or hide the hint behind a dialog.
+        if (!hasWindowFocus() || messagePanel.getVisibility() == View.VISIBLE) {
+            quotaHintPending = true;
+            main.postDelayed(quotaHint, 2_000);
+            return;
+        }
+        prefs.edit().putBoolean(SubscriptionPreferences.QUOTA_HINT_SHOWN, true).apply();
+        showMessage(SubscriptionPreferences.QUOTA_HINT, MessageTone.NEUTRAL);
+        subscriptionIndicator.pulse();
     }
 
     private void showProfileFailure(Module.ProfileFailure failure) {

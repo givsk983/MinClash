@@ -53,6 +53,15 @@ public final class SubscriptionReminderCheck {
         require(SubscriptionPreferences.style(preferences).equals("quota"), "unknown layout falls back safely");
         memory.put(SubscriptionPreferences.DAYS, Set.of("bad", "0", "31", "2", "10"));
         require(SubscriptionPreferences.days(preferences).equals(Set.of(2, 10)), "invalid saved thresholds are ignored");
+        SubscriptionUsage reported = new SubscriptionUsage(10, 20, 100, -1, now);
+        require(!SubscriptionPreferences.quotaHintDue(preferences, null)
+            && !SubscriptionPreferences.quotaHintDue(preferences, new SubscriptionUsage(-1, -1, -1, -1, now)),
+            "quota hint waits until the provider reports usage or expiry");
+        require(SubscriptionPreferences.quotaHintDue(preferences, reported)
+            && SubscriptionPreferences.quotaHintDue(preferences, new SubscriptionUsage(-1, -1, -1, now / 1000 + 86400, now)),
+            "quota hint is due once usage or expiry is known");
+        memory.put(SubscriptionPreferences.QUOTA_HINT_SHOWN, true);
+        require(!SubscriptionPreferences.quotaHintDue(preferences, reported), "quota hint is shown only once");
         require(SubscriptionPreferences.parseDays("7，3、1 01").equals(Set.of("7", "3", "1")), "localized input is normalized and deduplicated");
         require(SubscriptionPreferences.parseDays("  ").isEmpty(), "disabled reminder can retain empty thresholds");
         for (String input : new String[] {"0", "31", "-1", "1.5", "seven", "99999999999"}) {
