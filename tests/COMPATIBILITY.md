@@ -528,13 +528,29 @@ Neon 审查 test1 后追加的修复（test2）：
 
 | 检查 | 结果 |
 |---|---|
-| ARM64 构建 | test3：`python3 build.py` 通过，`bin/meow` SHA-256 前 16 位 `9bc08af7c14cfe8b`，16 KB 页对齐。运行包 `2d09b9a1fef47155`，分离包 `17f0faef84d46246`，APK 仅用调试证书签名（`d89bcdce22d79ffc`）。test2 为 `4807496ebf89067d`／`ecce30e52570fce6`／`1583ae604fe97b2a`／`1ed8df09dc402994`。test1 为 `68cd7de39bee8321`／`3b21ada816c46ab9`／`1598626c639fdb61`／`322bb11af1b5ff4b`。v0.30.0 基线用同一主机重建通过（本机已装 cmake） |
+| ARM64 构建 | test4（仅 `socket-request` 修 M22，meow 与 test3 相同）：运行包 `c1aed0884c8ed9a2`，分离包 `4b6ace9b5c5fb479`，APK 用发布密钥签名（`5970a4da9f7884de`），`socket-request` `57c579b5f8168439`。test3：`python3 build.py` 通过，`bin/meow` SHA-256 前 16 位 `9bc08af7c14cfe8b`，16 KB 页对齐。运行包 `2d09b9a1fef47155`，分离包 `17f0faef84d46246`，APK 误用构建脚本在缺少密钥时自动生成的密钥签名（`d89bcdce22d79ffc`，不能覆盖已装 App），真机测试改用发布密钥重新构建的 `76ab243fd41b13fd`；test1、test2 的 APK 同样误用该密钥。test2 为 `4807496ebf89067d`／`ecce30e52570fce6`／`1583ae604fe97b2a`／`1ed8df09dc402994`。test1 为 `68cd7de39bee8321`／`3b21ada816c46ab9`／`1598626c639fdb61`／`322bb11af1b5ff4b`。v0.30.0 基线用同一主机重建通过（本机已装 cmake） |
 | 源码一致 | GitHub 源码包与本地分支逐文件一致，共享保护策略文件一致 |
 | meow-rs 主机单测 | test2：meow-config 936（新增死域名覆盖用例）、meow-tunnel 382、meow-api 64、meow-listener、meow-common 全部通过。meow-config 集成测试 `dns_response_rules` 的一项在调试版默认 2 MiB 测试线程栈上溢出，原版 v0.34.2 不溢出、`2a71d428` 已溢出，说明来自 Android 移植提交；加大栈或 release 编译均通过，正式包不受影响，栈深来源待查。`relay_owned_tcp_phase2_idle_timeout_does_not_overshoot` 单独运行时在原版上同样失败，属本机环境。test1：meow-config 935、meow-tunnel 382、meow-api 64、meow-listener 139、meow-common 223、meow-proxy 1226（跳过 1 项）全部通过。meow-dns 430 通过、2 项失败，与跳过的 meow-proxy 用例一样在原版 v0.34.2 上同样失败或卡住，属本机系统解析环境 |
 | Android 类型检查 | `cargo check --target aarch64-linux-android -p meow-app` 通过，test2 另编译 meow-config 的 Android 单测（含 `module_trial` 新用例，无设备未运行）。警告与 v0.30.0 基线相同，另有上游 `filter_excluded` 未使用 1 项 |
 | MinClash 主机检查 | test3 复跑同一组检查全部通过（direct_lab 本次 16/16），meow-config、meow-api、meow-listener 主机单测与 Android 类型检查、Android 单测编译通过。test2 复跑：源码包校验、socket_table、udp_burst、udp_ingress、private_dns_lab、private_dns_order、private_dns_scope、dns_recovery_check（默认与 doh-h2）通过，udp_lab `--android` 交叉编译通过。direct_lab 16 项中 `recovery_starts_beyond_two_pending_and_survives_lag` 并行运行时偶发失败（1/15，单独运行 0/12），该实验用到的源文件与 test1 完全相同。test1：socket_table 8/8、udp_burst 6/6、udp_ingress 3/3、direct_lab 16/16、private_dns_lab、private_dns_order、private_dns_scope、dns_recovery_check（默认与 doh-h2）通过。test_build、test_split 46 项通过（2 项跳过）。udp_lab 结构检查随上游改为 3 处，pktinfo 仍因 macOS 无 `lo` 失败（改动前相同），`--android` 交叉编译通过 |
 
-未覆盖：真机上的 TUN、UDP、DNS、切网恢复、应用分流与防泄漏、严格 DNS、私人出口 DNS、热点共享，以及真实订阅的导入和启动（含 0.31 起的规则严格度变化、含 SSR 或 Hysteria 1 节点的订阅、含 Clash Premium `script:` 的旧订阅）。上游 0.31 至 0.34 的新功能（XHTTP、`fake-ip-filter-mode: rule` 等）未单独验证。
+<a id="meow-rs-v0342-device"></a>
+
+**真机验证（test3）**　2027-01-01，NX769J（RedMagicOS 11，Android 16，KernelSU），测试前为 App 4.6.12 与模块 1.3.10 r52，规则模式，订阅全部为 trojan 节点。方案与原始报告在本地 `build/device-test-1.3.15/`（未入库），由 Gemini Neon 执行，关键项已复核。
+
+| 项目 | 结果 |
+|---|---|
+| 隔离检查 | `unshare -n` 中：`module_trial` 单测 3/3，meow-config Android 单测全量 938/939（唯一失败 `ech_dns::tests::ipv6_named_zone_id_does_not_get_rejected` 依赖具名网卡，隔离环境只有 `lo`）；`rust-profile-compat.sh` 通过；新增 20 项配置检查（S13、S14、S15、tailscale、DNS）全部符合预期，Clash Premium `script:` 映射按已知情况报解析错误；手机当前真实订阅 `-t` 通过，0 个 ERROR |
+| 升级 | App 内「更新并生效」约 13.1 秒恢复 TUN 已连接，无需重启，运行组件 1.3.15 r57，`GET /version` 为 v0.34.2，重开 App 不再提示更新。引导部分仍为 1.3.10 r52 |
+| 日志与稳定 | 0 panic、0 ERROR，`meow` 无墓碑；空闲 953 秒 `core.pid` 不变，RSS 43.7→37.2 MB，平均 CPU 0.45% |
+| 流量与 DNS | cdnjs、百度各 5/5 HTTP 200，耗时与升级前同量级；代理和直连域名均解析到 fake-ip 并连通。配置关闭了 IPv6 DNS（`dns.ipv6: false`，无 `fake-ip-range6`），域名 AAAA 为空应答，`curl -6` 域名失败属配置预期；指定 IPv6 地址访问经代理 HTTP 200 |
+| 订阅与分流 | 更新当前订阅 4.2 秒出预览，应用不超过 5.2 秒，无 PROFILE_REJECTED；增删一条应用分流（保存约 6.8 秒）期间 45/45 个并发请求 HTTP 200、0 次断连 |
+| 重载复用（R01） | 修正后的 [android-reload-reuse.sh](android-reload-reuse.sh) 4 个阶段均 HTTP 200，重载后复用连接（`new=0`），重载应答 0.22～0.32 秒。原脚本传 `config.yaml`，被 v0.34 的路径限制拒绝（HTTP 400），且只认 `wlan0` |
+| Wi-Fi 切换 | [android-wifi-recovery.sh](android-wifi-recovery.sh) 5/5 轮通过，30/30 探针 HTTP 200，路由就绪后 0.20～0.42 秒恢复，`core.pid` 不变 |
+| 重启自启 | 设备可连后约 11.2 秒核心启动，13.6 秒 running，约 14 秒首个直连与代理请求 HTTP 200 |
+| M22 | 强制停止 App 时 `socket-request` 两次 SIGABRT（stderr Broken pipe），与 1.3.14 记录一致，`meow` 正常。test4 修复后在同机对照：让 stderr 管道读端先退出再访问不存在的套接字，test3 版中止并留下同样中止信息的墓碑，test4 版退出码 1、无墓碑。test4 未整体上机，运行中的仍是 test3 运行组件 |
+
+未覆盖：严格 DNS、私人出口 DNS、热点共享、受保护应用与防泄漏、蜂窝与双卡切换、QUIC/UDP 应用实测、KernelSU 以外的管理器和其他机型，以及含 SSR、Hysteria 1 节点或 Clash Premium `script:` 的真实订阅（仅在隔离检查中构造验证）。上游 0.31 至 0.34 的新功能（XHTTP、`fake-ip-filter-mode: rule` 等）未单独验证。
 
 ### H10-02 提前请求与实际出口
 

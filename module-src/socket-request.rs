@@ -177,11 +177,17 @@ mod native {
             [path] if path.starts_with('/') && path.len() < 108 => {
                 match relay(Path::new(path)) {
                     Ok(()) => Some(0),
-                    Err(e) => { eprintln!("socket-request: {e}"); None }
+                    Err(e) => { report(format_args!("socket-request: {e}")); None }
                 }
             }
-            _ => { eprintln!("Expected an absolute Unix socket path."); None }
+            _ => { report(format_args!("Expected an absolute Unix socket path.")); None }
         }
+    }
+
+    /// The caller may already have closed stderr (the App ends its su client
+    /// on cancel). `eprintln!` would then abort and leave a tombstone (M22).
+    fn report(message: std::fmt::Arguments) {
+        let _ = writeln!(io::stderr(), "{message}");
     }
 }
 
