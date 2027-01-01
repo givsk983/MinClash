@@ -370,7 +370,7 @@ public final class ProtectionActivity extends ThemedActivity {
                 note(advCard, "应用访问网站前，通常需要先查询网站的网络地址。开启后，这类查询会通过所选代理发送至 Cloudflare 加密服务；代理不可用时停止查询，不改为直接联网。此设置也会影响手机上其他应用的常规查询，可能改变访问速度，部分局域网服务也可能无法访问。请先关闭系统「私人 DNS」，避免设置冲突。", 8);
                 toggle(advCard, "允许先查询代理服务器地址", model.draft.bootstrap, on -> model.draft.bootstrap = on, 10);
                 note(advCard, model.draft.bootstrap
-                    ? "已允许启动所需的例外：连接代理前，可直接向 Cloudflare 查询代理服务器地址。Cloudflare 能看到你的真实网络地址和所查询的服务器名称；应用访问网站时的常规查询仍通过代理。"
+                    ? "已允许启动所需的例外：连接代理前，可直接查询代理服务器地址，使用 Cloudflare 和配置中以 IP 地址填写的加密 DNS。这些服务能看到你的真实网络地址和所查询的服务器名称；应用访问网站时的常规查询仍通过代理。"
                     : "默认关闭。如果节点只提供服务器名称，且未配置对应的网络地址，可能无法连接。遇到这种情况，可按需开启上方选项；未开启时会继续暂停联网。", 6);
                 if (!privateDnsConflict) action(advCard, "打开系统私人 DNS 设置", false, false, this::openPrivateDnsSettings, 10);
             }

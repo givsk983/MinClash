@@ -18,8 +18,8 @@ from build import BUILD, DOWNLOADS, ROOT, build_lock, download, ndk_clang, sha25
 
 # Branch minclash/v0.34.2: upstream v0.34.2 (UPSTREAM_COMMIT) plus the Android port.
 REPOSITORY = "givsk983/meow-rs"
-COMMIT = "51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6"
-SOURCE_SHA256 = "a32b4660ef06970068f50a907b09d7da53b159fc99d39c87bd6b37a928a970b1"
+COMMIT = "bd3dc5e8c3b7f098b80c8e900ed78cbd03b33a86"
+SOURCE_SHA256 = "4875eed694257061df25c4504a78ea6c016a1146a19c6c58e257a76accb9cc68"
 UPSTREAM_COMMIT = "387a890e4ebf69fec304ca4bda21c833f37a811b"
 UPSTREAM_SHA256 = "e26d2d4762b59e28e78b5763a55bbba474253e0e2aa0c94dc28f119cc15148ca"
 RUST_BUILD = BUILD / "rust-mihomo"
