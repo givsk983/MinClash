@@ -21,22 +21,29 @@ protection_command() {
 }
 
 # Vendor firewalls still insert OUTPUT jumps early in boot. One that lands
-# while activation runs fails the priority check, and TUN then stayed off for
-# the whole boot (P09). Every attempt puts HOLD back on top first, so the
-# protected apps stay blocked between attempts.
-boot_protection() {
+# while activation runs fails its priority check, and TUN then stayed off for
+# the whole boot (P09). Only that race is retried; any other error needs the
+# user and fails at once. A lost race can leave HOLD below the vendor jump or
+# already released, so HOLD goes back on top before the wait.
+restore_protection() {
     local attempt=1 error
     while ! error=$({ protection_command hold && protection_command activate; } 2>&1 >/dev/null); do
-        if [ "$attempt" -ge 10 ]; then
-            log "Could not restore the application protection at boot: $error"
-            printf '%s\n' "$error" >&2
-            return 1
-        fi
-        log "Retrying the application protection at boot (attempt $attempt): $error"
-        attempt=$((attempt + 1))
-        sleep 1
+        case "$error" in
+            *'has lost priority or is held'*|*'HOLD must precede activation'*|*'unexpected protection firewall rules'*)
+                protection_command hold >/dev/null 2>&1 || :
+                if [ "$attempt" -lt 10 ]; then
+                    log "Retrying the application protection (attempt $attempt): $error" || :
+                    attempt=$((attempt + 1))
+                    sleep 1
+                    continue
+                fi ;;
+        esac
+        log "Could not restore the application protection: $error" || :
+        printf '%s\n' "$error" >&2
+        return 1
     done
-    if [ "$attempt" -gt 1 ]; then log "Restored the application protection at boot on attempt $attempt."; fi
+    if [ "$attempt" -gt 1 ]; then log "Restored the application protection on attempt $attempt." || :; fi
+    return 0
 }
 
 set_protection() {

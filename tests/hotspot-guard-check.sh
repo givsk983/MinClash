@@ -22,7 +22,8 @@ tun_ready() { return 1; }
 tun6_ready() { return 1; }
 protection_available() { return 1; }
 protection_command() { :; }
-boot_protection() { :; }
+restore_reply=0
+restore_protection() { echo restore >> "$DATA/calls"; return "$restore_reply"; }
 webrtc_status() { :; }
 keepalive_status() { :; }
 status_processes() { state=stopped core_session=- status_backend=- hotspot_enabled= sent= received= controller_ready=; }
@@ -89,7 +90,12 @@ with_hotspot_lock 1 clean_hotspot; expect 'clean -;' "${LINENO:-?}"
 [ -f "$DATA/hotspot-guard-state" ]
 
 # Known names are restored at boot, even when TUN does not start by itself.
-unset hotspot_guard_checked; : > "$DATA/boot-off"; call boot; expect 'guard -;' "${LINENO:-?}"
+unset hotspot_guard_checked; : > "$DATA/boot-off"; call boot; expect 'restore;guard -;' "${LINENO:-?}"
+# Boot stops when the application protection cannot be restored (P09).
+restore_reply=1
+if call boot 2>/dev/null; then echo 'Boot went on without the protection'; exit 1; fi
+expect 'restore;fail: 无法恢复防泄漏规则。;' "${LINENO:-?}"
+restore_reply=0
 
 # Partial protection is kept and shown. A repeated failure is logged once.
 guard_reply=partial; clock=200
