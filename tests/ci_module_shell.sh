@@ -34,7 +34,7 @@ for shell in $shells; do
     check "uninstall-cleanup ($shell)" "$shell" tests/uninstall-cleanup-check.sh
 done
 # Split bootstrap dispatcher and session transitions (bash fixtures).
-for suite in split-dispatch split-session split-watch; do
+for suite in split-dispatch split-session split-watch split-service; do
     check "$suite (bash)" bash "tests/$suite-check.sh"
 done
 
