@@ -8,11 +8,11 @@
 - [对应源码](https://github.com/MetaCubeX/mihomo/tree/v1.19.33)
 - [源码归档](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.33.tar.gz)
 
-## meow-rs v0.30.0
+## meow-rs v0.34.2
 
-`build_rust_core.py` 从 MinClash 维护的 fork [givsk983/meow-rs](https://github.com/givsk983/meow-rs) 的固定提交构建 Android Root 模块的 Rust 内核。该提交基于上游固定提交 `8e4e948464656380f46f3a98cb168fc35d7708db`，Android 移植以独立提交保存。上游采用 MIT 许可，Root 模块内包含 `LICENSE-meow.txt`。
+`build_rust_core.py` 从 MinClash 维护的 fork [givsk983/meow-rs](https://github.com/givsk983/meow-rs) 的固定提交构建 Android Root 模块的 Rust 内核。该提交基于上游固定提交 `387a890e4ebf69fec304ca4bda21c833f37a811b`，Android 移植以独立提交保存。上游采用 MIT 许可，Root 模块内包含 `LICENSE-meow.txt`。
 
-- [上游源码](https://github.com/meow-rs/meow-rs/tree/8e4e948464656380f46f3a98cb168fc35d7708db)
+- [上游源码](https://github.com/meow-rs/meow-rs/tree/387a890e4ebf69fec304ca4bda21c833f37a811b)
 
 ## SnakeYAML 2.5
 

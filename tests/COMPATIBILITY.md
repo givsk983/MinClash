@@ -498,6 +498,31 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 
 未运行完整 ARM64 内核构建（主机缺 cmake）。源码与原管线逐字节一致，编译输入不变。修改内核时：提交到 fork 分支并推送，再更新 `build_rust_core.py` 的 `COMMIT` 与 `SOURCE_SHA256`。改动 `module-src/protection/src/policy.rs` 时须同步 fork，否则构建和 CI 报错。
 
+<a id="meow-rs-v0342"></a>
+
+### meow-rs 升级到 v0.34.2（运行组件 1.3.15 r57 候选）
+
+2027-01-01，本地测试包，未发布，未上真机。fork 新分支 `minclash/v0.34.2` 的固定提交 [`2a71d428`](https://github.com/givsk983/meow-rs/tree/2a71d428d8c321261aed73cc8f1564fc8759f17d)（源码包 SHA-256 前 16 位 `bdc48a0a7452d730`）把原 16 个 Android 提交变基到上游 v0.34.2（`387a890e`），[全部差异](https://github.com/givsk983/meow-rs/compare/387a890e4ebf69fec304ca4bda21c833f37a811b...2a71d428d8c321261aed73cc8f1564fc8759f17d)。旧分支 `minclash/v0.30.0` 保留不动。模块递增到 1.3.15（67，r57），能力列表不变。
+
+变基时按上游新结构改写的部分：
+
+| 内容 | 处理 |
+|---|---|
+| S13 死域名 | 上游 0.31.1 起未写 `strict` 时正向死域名只警告，取代原 `Trial` 分级。fork 提交 [`83ae51c4`](https://github.com/givsk983/meow-rs/commit/83ae51c488ef8fb9c2124a5a658598e3ab1a9c2c) 把 `NOT` 下的死域名归入空载荷一类继续拒绝。Android 模块下规则解析失败仍拒绝（`effective_rule_strict`），显式 `strict: true` 时死域名拒绝 |
+| 内联提供者 | 上游已原生支持 `type: inline`，删去原 Android 专用实现。`payload` 改为类型化字段，`module_trial.rs` 改读该字段，否则 App 生成的内联提供者会全部被拒。内联提供者载入失败在 Android 模块下仍视为错误 |
+| DIRECT UDP | 上游改为单地址和多候选两种套接字，绑定后的套接字不再 `connect()`。入口接口过滤覆盖三个建套接字处和三条收包路径。TUN 快速发送改为向固定地址 `try_send_to`，并执行上游的本机目标检查，多候选会话走异步发送 |
+| 其他 | 控制接口拆分后，延迟探测、配置重载、按应用保留连接移到 `routes/delay.rs`、`routes/config_reload.rs`。严格 DNS 的引导豁免改挂到上游新的代拨查询入口 |
+
+| 检查 | 结果 |
+|---|---|
+| ARM64 构建 | `python3 build.py` 通过，`bin/meow` SHA-256 前 16 位 `68cd7de39bee8321`，16 KB 页对齐。运行包 `3b21ada816c46ab9`，分离包 `1598626c639fdb61`，APK 仅用调试证书签名（`322bb11af1b5ff4b`）。v0.30.0 基线用同一主机重建通过（本机已装 cmake） |
+| 源码一致 | GitHub 源码包与本地分支逐文件一致，共享保护策略文件一致 |
+| meow-rs 主机单测 | meow-config 935、meow-tunnel 382、meow-api 64、meow-listener 139、meow-common 223、meow-proxy 1226（跳过 1 项）全部通过。meow-dns 430 通过、2 项失败，与跳过的 meow-proxy 用例一样在原版 v0.34.2 上同样失败或卡住，属本机系统解析环境 |
+| Android 类型检查 | `cargo check --target aarch64-linux-android -p meow-app` 通过。警告与 v0.30.0 基线相同，另有上游 `filter_excluded` 未使用 1 项 |
+| MinClash 主机检查 | socket_table 8/8、udp_burst 6/6、udp_ingress 3/3、direct_lab 16/16、private_dns_lab、private_dns_order、private_dns_scope、dns_recovery_check（默认与 doh-h2）通过。test_build、test_split 46 项通过（2 项跳过）。udp_lab 结构检查随上游改为 3 处，pktinfo 仍因 macOS 无 `lo` 失败（改动前相同），`--android` 交叉编译通过 |
+
+未覆盖：真机上的 TUN、UDP、DNS、切网恢复、应用分流与防泄漏、严格 DNS、私人出口 DNS、热点共享，以及真实订阅的导入和启动（含 0.31 起的规则严格度变化）。上游 0.31 至 0.34 的新功能（XHTTP、`fake-ip-filter-mode: rule` 等）未单独验证。
+
 ### H10-02 提前请求与实际出口
 
 2026-12-28，NX769J，原 r52 测试包 `7343960dca5b`，当前工作区基于 `b3b3919`。上轮 4 次 curl 35 的原始记录只有 curl 和较慢的 ip 采样，没有逐条内核日志。以下结论依据同机复现。
