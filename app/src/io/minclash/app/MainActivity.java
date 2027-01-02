@@ -3865,7 +3865,7 @@ public final class MainActivity extends ThemedActivity {
             return icon != null && icon.bitmap() == null;
         });
         AlertDialog permDialog = new AlertDialog.Builder(this).setTitle("应用列表与图标权限")
-            .setMessage("查询已安装应用：" + query + "\n\n系统动态权限：" + runtime + "\n\n应用图标：" + iconSummary(screen)
+            .setMessage("本次列表：" + inventorySource(screen, true) + "\n\n查询已安装应用：" + query + "\n\n系统动态权限：" + runtime + "\n\n应用图标：" + iconSummary(screen)
                 + "\n\n系统“应用权限”页主要展示可动态申请的权限，“未请求任何权限”不代表查询权限未声明。"
                 + "\n\n图标读取失败也可能是应用被隐藏、已卸载或资源不可用；这里会按实际结果提示。")
             .setNegativeButton("关闭", null)
@@ -3884,6 +3884,12 @@ public final class MainActivity extends ThemedActivity {
 
     private void showAppRouting(AppRouting.Screen screen) {
         showAppRouting(screen, null);
+    }
+
+    // Root is used only when the ordinary query returned no apps, even after the user allowed it.
+    private static String inventorySource(AppRouting.Screen screen, boolean detailed) {
+        if (!screen.rootInventory()) return detailed ? "普通读取（系统应用查询接口）" : "普通读取";
+        return detailed ? "Root 读取（普通查询未返回应用）" : "Root 读取";
     }
 
     private void showAppRouting(AppRouting.Screen screen, ProfileAppRouting scoped) {
@@ -4037,6 +4043,7 @@ public final class MainActivity extends ThemedActivity {
         });
         AlertDialog dialog = new AlertDialog.Builder(this).setCustomTitle(content)
             .setCancelable(false).setAdapter(adapter, null).setNegativeButton(target == null ? "关闭" : "返回", null)
+            .setNeutralButton(inventorySource(screen, false), null)
             .setPositiveButton(active ? "保存并应用" : "保存", null).create();
         listDialog[0] = dialog;
         routingIcons.observe(() -> {
@@ -4045,6 +4052,10 @@ public final class MainActivity extends ThemedActivity {
         });
         filter.run();
         dialog.show();
+        // Bottom left: how this list was read, not whether Root may be used.
+        Button source = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        source.setContentDescription("应用列表" + inventorySource(screen, true) + "，点按查看权限与读取状态");
+        source.setOnClickListener(view -> showAppPermissions(screen, dialog, target));
         class RoutingSave {
             void submit(boolean allowRestart) {
                 if (busy || !draft.dirty()) return;
@@ -4057,7 +4068,7 @@ public final class MainActivity extends ThemedActivity {
                 saveHint.setText(active ? "正在保存并应用，请稍候…" : "正在保存应用分流…");
                 saveHint.setTextColor(MUTED);
                 saveHint.setVisibility(View.VISIBLE);
-                for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE})
+                for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
                     dialog.getButton(which).setEnabled(false);
                 permission.setEnabled(false);
                 titleView.setEnabled(false);
@@ -4083,7 +4094,7 @@ public final class MainActivity extends ThemedActivity {
                         saveHint.setTextColor(AMBER);
                         saveHint.announceForAccessibility(saveHint.getText());
                         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText(restart ? "保存并应用" : "重试保存");
-                        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE})
+                        for (int which : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL})
                             dialog.getButton(which).setEnabled(true);
                         permission.setEnabled(true);
                         titleView.setEnabled(true);
