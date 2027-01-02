@@ -498,6 +498,60 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 
 未运行完整 ARM64 内核构建（主机缺 cmake）。源码与原管线逐字节一致，编译输入不变。修改内核时：提交到 fork 分支并推送，再更新 `build_rust_core.py` 的 `COMMIT` 与 `SOURCE_SHA256`。改动 `module-src/protection/src/policy.rs` 时须同步 fork，否则构建和 CI 报错。
 
+<a id="meow-rs-v0342"></a>
+
+### meow-rs 升级到 v0.34.2（运行组件 1.3.15 r57 候选）
+
+2027-01-01，本地测试包，未发布，未上真机。fork 新分支 `minclash/v0.34.2` 先把原 16 个 Android 提交变基到上游 v0.34.2（`387a890e`），得到 [`2a71d428`](https://github.com/givsk983/meow-rs/tree/2a71d428d8c321261aed73cc8f1564fc8759f17d)（test1）。第一轮审查后追加 5 个修复提交到 [`57aa1732`](https://github.com/givsk983/meow-rs/tree/57aa17329d4788586a0d2357b53874ffac6dcc4a)（test2），第二轮审查后再追加 2 个，当前固定提交 [`51f3bd6d`](https://github.com/givsk983/meow-rs/tree/51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6)（源码包 SHA-256 前 16 位 `a32b4660ef069700`，test3），[全部差异](https://github.com/givsk983/meow-rs/compare/387a890e4ebf69fec304ca4bda21c833f37a811b...51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6)。旧分支 `minclash/v0.30.0` 保留不动。模块递增到 1.3.15（67，r57），能力列表不变。
+
+变基时按上游新结构改写的部分：
+
+| 内容 | 处理 |
+|---|---|
+| S13 死域名 | 上游 0.31.1 起未写 `strict` 时正向死域名只警告，取代原 `Trial` 分级。fork 提交 [`83ae51c4`](https://github.com/givsk983/meow-rs/commit/83ae51c488ef8fb9c2124a5a658598e3ab1a9c2c) 把 `NOT` 下的死域名归入空载荷一类继续拒绝。Android 模块下规则解析失败仍拒绝（`effective_rule_strict`），显式 `strict: true` 时死域名拒绝 |
+| 内联提供者 | 上游已原生支持 `type: inline`，删去原 Android 专用实现。`payload` 改为类型化字段，`module_trial.rs` 改读该字段，否则 App 生成的内联提供者会全部被拒。内联提供者载入失败在 Android 模块下仍视为错误 |
+| DIRECT UDP | 上游改为单地址和多候选两种套接字，绑定后的套接字不再 `connect()`。入口接口过滤覆盖三个建套接字处和三条收包路径。TUN 快速发送改为向固定地址 `try_send_to`，并执行上游的本机目标检查，多候选会话走异步发送 |
+| 其他 | 控制接口拆分后，延迟探测、配置重载、按应用保留连接移到 `routes/delay.rs`、`routes/config_reload.rs`。严格 DNS 的引导豁免改挂到上游新的代拨查询入口 |
+
+Neon 审查 test1 后追加的修复（test2）：
+
+| 问题 | 处理 |
+|---|---|
+| `-t` 拒绝不支持的静态节点（[S14](../KNOWN_ISSUES.md)） | 上游 #1047 起 `-t` 对静态节点解析失败报错，App 导入的订阅常含 SSR、Hysteria 1、TUIC v4 等节点，整份订阅会校验失败。[`43766d4b`](https://github.com/givsk983/meow-rs/commit/43766d4b803eead9f78fa0197551a691c475c8a1) 在 Android 模块下与启动一致，保留不可用占位，`strict: true` 仍拒绝 |
+| 新顶层字段（[S15](../KNOWN_ISSUES.md)） | [`7be1b656`](https://github.com/givsk983/meow-rs/commit/7be1b65691248d38a9e8843b41a4c0e97255c09f) 拒绝非空的 `module`、`script`、`mitm`、`subscriptions`，以及开启 `inbound`、`advertise-exit-node` 或 `advertise-routes` 的 tailscale 节点。老式 Clash Premium `script:` 映射在上游解析阶段即报错，未处理。第二轮审查后 [`82dedd64`](https://github.com/givsk983/meow-rs/commit/82dedd64dbb472d796f2654640ad53bc73c81d5e) 补查内联提供者，远程提供者中的此类节点保留为不可用，`advertise-routes: null` 与空 `script` 不再误拒 |
+| `system` DNS 与关闭 DNS | 同一提交忽略 `system`、`system://`、`dhcp://system` 上游（Android 上 discover 为空，v0.30.0 对后两者直接报错、对 `system` 当作主机名），整组清空时用模块默认上游。未开启 DNS（缺少 `dns` 或 `enable` 不为 true）会退到经 TUN 查询的 Android 系统解析器，模块下拒绝，严格 DNS 自行替换时除外（[`82dedd64`](https://github.com/givsk983/meow-rs/commit/82dedd64dbb472d796f2654640ad53bc73c81d5e)）；App 总写 `enable: true` |
+| 强制重载的死域名判断（S13） | [`4bf451f2`](https://github.com/givsk983/meow-rs/commit/4bf451f2c5f3980c7c27554cdda5668933b18d18) 让 `RuleAdmissionOverride` 带上原配置的死域名判断，`strict: false` 不再因 Android 强制的规则严格度变成致命 |
+| 按应用重载与 TCP 换代（R01） | [`3d5b3012`](https://github.com/givsk983/meow-rs/commit/3d5b3012cb5866e3046da0a4817450c407c5fce3) 只在全量重载推进 `tcp_generation`，按应用重载只持写锁保证顺序，不作废其他应用正在建立的连接，与 v0.30.0 一致 |
+| 本机来源判断 | v0.34 新增外来来源检查，TUN 流量源地址不是 TUN 地址时拦截直连本机、链路本地等地址。[`57aa1732`](https://github.com/givsk983/meow-rs/commit/57aa17329d4788586a0d2357b53874ffac6dcc4a) 在查到所属 UID 时标为本机来源；第二轮审查指出 UDP 归属可能靠通配端口匹配到热点转发包，[`51f3bd6d`](https://github.com/givsk983/meow-rs/commit/51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6) 改为只认 TCP 四元组精确匹配，UDP 仍按 TUN 地址判断。默认 `find-process-mode` 会查归属 |
+| 关闭后的 UDP 快速发送 | 同一提交让 `CountedPacketConn::minclash_try_write` 在控制接口关闭连接后返回 ConnectionAborted，与异步和轮询发送一致 |
+| 未采纳 | 多候选直连 UDP 快速发送：只影响性能，硬加会绕开首包换地址逻辑。按路径重载加 2 MiB 上限：启动读同一文件无此上限，会造成能启动却不能重载 |
+
+| 检查 | 结果 |
+|---|---|
+| ARM64 构建 | test4（仅 `socket-request` 修 M22，meow 与 test3 相同）：运行包 `c1aed0884c8ed9a2`，分离包 `4b6ace9b5c5fb479`，APK 用发布密钥签名（`5970a4da9f7884de`），`socket-request` `57c579b5f8168439`。test3：`python3 build.py` 通过，`bin/meow` SHA-256 前 16 位 `9bc08af7c14cfe8b`，16 KB 页对齐。运行包 `2d09b9a1fef47155`，分离包 `17f0faef84d46246`，APK 误用构建脚本在缺少密钥时自动生成的密钥签名（`d89bcdce22d79ffc`，不能覆盖已装 App），真机测试改用发布密钥重新构建的 `76ab243fd41b13fd`；test1、test2 的 APK 同样误用该密钥。test2 为 `4807496ebf89067d`／`ecce30e52570fce6`／`1583ae604fe97b2a`／`1ed8df09dc402994`。test1 为 `68cd7de39bee8321`／`3b21ada816c46ab9`／`1598626c639fdb61`／`322bb11af1b5ff4b`。v0.30.0 基线用同一主机重建通过（本机已装 cmake） |
+| 源码一致 | GitHub 源码包与本地分支逐文件一致，共享保护策略文件一致 |
+| meow-rs 主机单测 | test2：meow-config 936（新增死域名覆盖用例）、meow-tunnel 382、meow-api 64、meow-listener、meow-common 全部通过。meow-config 集成测试 `dns_response_rules` 的一项在调试版默认 2 MiB 测试线程栈上溢出，原版 v0.34.2 不溢出、`2a71d428` 已溢出，说明来自 Android 移植提交；加大栈或 release 编译均通过，正式包不受影响，栈深来源待查。`relay_owned_tcp_phase2_idle_timeout_does_not_overshoot` 单独运行时在原版上同样失败，属本机环境。test1：meow-config 935、meow-tunnel 382、meow-api 64、meow-listener 139、meow-common 223、meow-proxy 1226（跳过 1 项）全部通过。meow-dns 430 通过、2 项失败，与跳过的 meow-proxy 用例一样在原版 v0.34.2 上同样失败或卡住，属本机系统解析环境 |
+| Android 类型检查 | `cargo check --target aarch64-linux-android -p meow-app` 通过，test2 另编译 meow-config 的 Android 单测（含 `module_trial` 新用例，无设备未运行）。警告与 v0.30.0 基线相同，另有上游 `filter_excluded` 未使用 1 项 |
+| MinClash 主机检查 | test3 复跑同一组检查全部通过（direct_lab 本次 16/16），meow-config、meow-api、meow-listener 主机单测与 Android 类型检查、Android 单测编译通过。test2 复跑：源码包校验、socket_table、udp_burst、udp_ingress、private_dns_lab、private_dns_order、private_dns_scope、dns_recovery_check（默认与 doh-h2）通过，udp_lab `--android` 交叉编译通过。direct_lab 16 项中 `recovery_starts_beyond_two_pending_and_survives_lag` 并行运行时偶发失败（1/15，单独运行 0/12），该实验用到的源文件与 test1 完全相同。test1：socket_table 8/8、udp_burst 6/6、udp_ingress 3/3、direct_lab 16/16、private_dns_lab、private_dns_order、private_dns_scope、dns_recovery_check（默认与 doh-h2）通过。test_build、test_split 46 项通过（2 项跳过）。udp_lab 结构检查随上游改为 3 处，pktinfo 仍因 macOS 无 `lo` 失败（改动前相同），`--android` 交叉编译通过 |
+
+<a id="meow-rs-v0342-device"></a>
+
+**真机验证（test3）**　2027-01-01，NX769J（RedMagicOS 11，Android 16，KernelSU），测试前为 App 4.6.12 与模块 1.3.10 r52，规则模式，订阅全部为 trojan 节点。方案与原始报告在本地 `build/device-test-1.3.15/`（未入库），由 Gemini Neon 执行，关键项已复核。
+
+| 项目 | 结果 |
+|---|---|
+| 隔离检查 | `unshare -n` 中：`module_trial` 单测 3/3，meow-config Android 单测全量 938/939（唯一失败 `ech_dns::tests::ipv6_named_zone_id_does_not_get_rejected` 依赖具名网卡，隔离环境只有 `lo`）；`rust-profile-compat.sh` 通过；新增 20 项配置检查（S13、S14、S15、tailscale、DNS）全部符合预期，Clash Premium `script:` 映射按已知情况报解析错误；手机当前真实订阅 `-t` 通过，0 个 ERROR |
+| 升级 | App 内「更新并生效」约 13.1 秒恢复 TUN 已连接，无需重启，运行组件 1.3.15 r57，`GET /version` 为 v0.34.2，重开 App 不再提示更新。引导部分仍为 1.3.10 r52 |
+| 日志与稳定 | 0 panic、0 ERROR，`meow` 无墓碑；空闲 953 秒 `core.pid` 不变，RSS 43.7→37.2 MB，平均 CPU 0.45% |
+| 流量与 DNS | cdnjs、百度各 5/5 HTTP 200，耗时与升级前同量级；代理和直连域名均解析到 fake-ip 并连通。配置关闭了 IPv6 DNS（`dns.ipv6: false`，无 `fake-ip-range6`），域名 AAAA 为空应答，`curl -6` 域名失败属配置预期；指定 IPv6 地址访问经代理 HTTP 200 |
+| 订阅与分流 | 更新当前订阅 4.2 秒出预览，应用不超过 5.2 秒，无 PROFILE_REJECTED；增删一条应用分流（保存约 6.8 秒）期间 45/45 个并发请求 HTTP 200、0 次断连 |
+| 重载复用（R01） | 修正后的 [android-reload-reuse.sh](android-reload-reuse.sh) 4 个阶段均 HTTP 200，重载后复用连接（`new=0`），重载应答 0.22～0.32 秒。原脚本传 `config.yaml`，被 v0.34 的路径限制拒绝（HTTP 400），且只认 `wlan0` |
+| Wi-Fi 切换 | [android-wifi-recovery.sh](android-wifi-recovery.sh) 5/5 轮通过，30/30 探针 HTTP 200，路由就绪后 0.20～0.42 秒恢复，`core.pid` 不变 |
+| 重启自启 | 设备可连后约 11.2 秒核心启动，13.6 秒 running，约 14 秒首个直连与代理请求 HTTP 200 |
+| M22 | 强制停止 App 时 `socket-request` 两次 SIGABRT（stderr Broken pipe），与 1.3.14 记录一致，`meow` 正常。test4 修复后在同机对照：让 stderr 管道读端先退出再访问不存在的套接字，test3 版中止并留下同样中止信息的墓碑，test4 版退出码 1、无墓碑。test4 未整体上机，运行中的仍是 test3 运行组件 |
+
+未覆盖：严格 DNS、私人出口 DNS、热点共享、受保护应用与防泄漏、蜂窝与双卡切换、QUIC/UDP 应用实测、KernelSU 以外的管理器和其他机型，以及含 SSR、Hysteria 1 节点或 Clash Premium `script:` 的真实订阅（仅在隔离检查中构造验证）。上游 0.31 至 0.34 的新功能（XHTTP、`fake-ip-filter-mode: rule` 等）未单独验证。
+
 ### H10-02 提前请求与实际出口
 
 2026-12-28，NX769J，原 r52 测试包 `7343960dca5b`，当前工作区基于 `b3b3919`。上轮 4 次 curl 35 的原始记录只有 curl 和较慢的 ip 采样，没有逐条内核日志。以下结论依据同机复现。

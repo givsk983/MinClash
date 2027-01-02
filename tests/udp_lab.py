@@ -17,8 +17,10 @@ with tempfile.TemporaryDirectory(dir=lab) as tmp:
     (lab / "Cargo.lock").write_bytes((root / "Cargo.lock").read_bytes())
     proxy = root / "crates/meow-proxy/src"
     direct = (proxy / "direct.rs").read_text(encoding="utf8")
-    if direct.count("android_recv::enable(") != 2 or direct.count("android_recv::poll_recv(") != 2:
-        raise ValueError("DIRECT connected/unconnected or async/poll path missing")
+    # meow 0.34: enable on the pinned, extra-candidate and literal sockets;
+    # poll_recv on Single async/poll reads and on the multi-candidate poll.
+    if direct.count("android_recv::enable(") != 3 or direct.count("android_recv::poll_recv(") != 3:
+        raise ValueError("DIRECT pinned/candidate/literal socket or async/poll/multi read path missing")
     recv = (proxy / "android_recv.rs").read_text(encoding="utf8")
     (lab / "android_ingress.rs").write_bytes((root / "crates/meow-common/src/android_ingress.rs").read_bytes())
 

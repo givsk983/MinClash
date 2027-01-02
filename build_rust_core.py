@@ -16,12 +16,12 @@ from build import BUILD, DOWNLOADS, ROOT, build_lock, download, ndk_clang, sha25
 from build_core import extract_source
 
 
-# Branch minclash/v0.30.0: upstream v0.30.0 (UPSTREAM_COMMIT) plus the Android port.
+# Branch minclash/v0.34.2: upstream v0.34.2 (UPSTREAM_COMMIT) plus the Android port.
 REPOSITORY = "givsk983/meow-rs"
-COMMIT = "a84f56c61c24e4ca245e19e88b3f349451f400f4"
-SOURCE_SHA256 = "aedc5e5532cbbcf9bd72eaba1afda5a15b343e2592fa08cebc8337ab97d89025"
-UPSTREAM_COMMIT = "8e4e948464656380f46f3a98cb168fc35d7708db"
-UPSTREAM_SHA256 = "bd73395612a3f1c4a8f6524c8d753c40242f8942460d5fa2ff68ffcde9ebaaf9"
+COMMIT = "51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6"
+SOURCE_SHA256 = "a32b4660ef06970068f50a907b09d7da53b159fc99d39c87bd6b37a928a970b1"
+UPSTREAM_COMMIT = "387a890e4ebf69fec304ca4bda21c833f37a811b"
+UPSTREAM_SHA256 = "e26d2d4762b59e28e78b5763a55bbba474253e0e2aa0c94dc28f119cc15148ca"
 RUST_BUILD = BUILD / "rust-mihomo"
 SOURCE = BUILD / "meow-source"
 # The fork carries a copy of the Root module's protection policy parser.

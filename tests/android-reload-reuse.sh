@@ -20,10 +20,17 @@ check() {
   [ "$session" = "$(cat core.pid)" ]
   [ "$tun" = "$(cat /sys/class/net/minclash0/ifindex)" ]
   [ "$saved" = "$(sha256sum config.yaml protection.json mode)" ]
-  ip -4 rule | grep -q 'fwmark 0x0/0xffff iif lo lookup wlan0'
+  # Dual Wi-Fi phones may be on wlan1.
+  ip -4 rule | grep -Eq 'fwmark 0x0/0xffff iif lo lookup wlan[0-9]+'
 }
 url=https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js
-body='{"path":"/data/adb/minclash/config.yaml"}'
+profile=$PWD/config.yaml
+read -r core _ < core.pid
+# meow-rs v0.34 reloads only the startup -f file or paths inside -d.
+if tr '\0' '\n' < "/proc/$core/cmdline" | grep -qx "$PWD/rust-trial/profile.yaml"; then
+  profile=$PWD/rust-trial/profile.yaml
+fi
+body="{\"path\":\"$profile\"}"
 stamp() { read -r t rest </proc/uptime; echo "$t"; }
 for phase in idle reload idle reload; do
   check

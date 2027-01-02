@@ -37,10 +37,10 @@
 | 已有能力 | 阅读入口 | 还需要回答的问题 |
 | --- | --- | --- |
 | Netlink 监听、快照和失败回退 | [network_watch.rs](../module-src/network_watch.rs)、[resident.rs](../module-src/resident.rs) 的 `cycle` / `await_uplink`、[uplink_netlink.rs](../module-src/uplink_netlink.rs)、[runtime.sh](../module/runtime.sh) | 事件落在采样与等待之间、监听受限、快速切回时，何时重新评估？ |
-| TUN 修复与直连网络标识 | [control.sh](../module/control.sh) 的 `publish_direct_network`、`ensure_tun_routes` 调用处，[android_direct.rs](https://github.com/givsk983/meow-rs/blob/a84f56c61c24e4ca245e19e88b3f349451f400f4/crates/meow-common/src/android_direct.rs) | 出口已变时，旧拨号结果是否污染当前网络？单栈是否被另一族拖住？ |
+| TUN 修复与直连网络标识 | [control.sh](../module/control.sh) 的 `publish_direct_network`、`ensure_tun_routes` 调用处，[android_direct.rs](https://github.com/givsk983/meow-rs/blob/51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6/crates/meow-common/src/android_direct.rs) | 出口已变时，旧拨号结果是否污染当前网络？单栈是否被另一族拖住？ |
 | 回到 Wi-Fi 时按地址族处理旧蜂窝连接 | [wifi_handoff.rs](../module-src/wifi_handoff.rs) 的 `via_wifi` / `marked_cell` / `handoff` | 当前会主动关闭符合条件的连接。哪些中断来自这次处理，哪些来自系统撤路？ |
-| 直连双栈拨号、UDP 不可达反馈、加密 DNS 补拨 | [直连验证](direct-recovery.zh-CN.md)、[android_feedback.rs](https://github.com/givsk983/meow-rs/blob/a84f56c61c24e4ca245e19e88b3f349451f400f4/crates/meow-listener/src/tun/android_feedback.rs)、[DNS 客户端补拨](https://github.com/givsk983/meow-rs/blob/a84f56c61c24e4ca245e19e88b3f349451f400f4/crates/meow-dns/src/client.rs) | 明确不可达、静默丢包、旧连接池阻塞和上游本身慢能否分开？ |
-| 控制接口、选点与应用分流 | [controller.rs](../module-src/controller.rs)、[minclash_api.rs](https://github.com/givsk983/meow-rs/blob/a84f56c61c24e4ca245e19e88b3f349451f400f4/crates/meow-api/src/minclash_api.rs)、[ProxyQuickControls.java](../app/src/io/minclash/app/ProxyQuickControls.java) | 控制操作成功之后，第一个新请求实际走哪个出口？ |
+| 直连双栈拨号、UDP 不可达反馈、加密 DNS 补拨 | [直连验证](direct-recovery.zh-CN.md)、[android_feedback.rs](https://github.com/givsk983/meow-rs/blob/51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6/crates/meow-listener/src/tun/android_feedback.rs)、[DNS 客户端补拨](https://github.com/givsk983/meow-rs/blob/51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6/crates/meow-dns/src/client.rs) | 明确不可达、静默丢包、旧连接池阻塞和上游本身慢能否分开？ |
+| 控制接口、选点与应用分流 | [controller.rs](../module-src/controller.rs)、[minclash_api.rs](https://github.com/givsk983/meow-rs/blob/51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6/crates/meow-api/src/minclash_api.rs)、[ProxyQuickControls.java](../app/src/io/minclash/app/ProxyQuickControls.java) | 控制操作成功之后，第一个新请求实际走哪个出口？ |
 
 [r52 早期隔离记录](../tests/COMPATIBILITY.md)中，虚拟 A → B 的四种新流首次应答为 **3.880～10.206 ms**。H01 之前的探针在两条路由命令都返回后才启动计时，撤销 B 后另跑 baseline。H01 改用每个方向统一起点和各族独立确认时间，数据不能直接与早期记录比较。旧 TCP 留在 A 的场景使用两个仍存活的虚拟出口，未触发真实的蜂窝回 Wi-Fi 清理。上述数字不能代表手机切网耗时，也不能推出代理、DNS 或真实长连接已经通过。
 
