@@ -2,7 +2,6 @@ package io.minclash.app;
 
 import android.content.Context;
 import android.content.ContextWrapper;
-import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -23,17 +22,15 @@ public final class AndroidInventoryCheck {
         Context system = (Context) thread.getMethod("getSystemContext").invoke(instance);
         File directory = new File(args[0]);
         require(directory.isDirectory() || directory.mkdirs(), "test directory");
-        int[] scans = {0};
         Context context = new ContextWrapper(system) {
             @Override public File getFilesDir() { return directory; }
             @Override public String getPackageName() { return "io.minclash.app"; }
             @Override public Context getApplicationContext() { return this; }
-            @Override public PackageManager getPackageManager() { scans[0]++; return system.getPackageManager(); }
         };
         Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             try {
-                checkInventory(context, scans);
+                checkInventory(context);
                 checkIcons(context, main);
                 System.out.println("PASS: inventory reuse, fresh policies/targets, invalidation, async icons, failure caching and retry.");
                 System.exit(0);
@@ -45,7 +42,7 @@ public final class AndroidInventoryCheck {
         Looper.loop();
     }
 
-    private static void checkInventory(Context context, int[] scans) throws Exception {
+    private static void checkInventory(Context context) throws Exception {
         byte[] source = Profile.normalize(("proxies: [{name: test, type: socks5, server: 127.0.0.1, port: 9}]\n"
             + "proxy-groups: [{name: US, type: select, proxies: [test]}]\nrules: ['MATCH,DIRECT']\n")
             .getBytes(StandardCharsets.UTF_8));
@@ -56,27 +53,32 @@ public final class AndroidInventoryCheck {
         Module.Status status = Module.parseStatus("version=0.0.2\nstate=stopped\nprofile=1\nenabled=1\ncontrol=1\n");
         AppRouting.Loader loader = new AppRouting.Loader();
         long start = SystemClock.elapsedRealtime();
-        AppRouting.Screen first = loader.load(context, false, status);
+        AppRouting.Loader.Inventory listed = loader.read(context, false).get();
+        AppRouting.Screen first = AppRouting.Loader.screen(store.load(), listed, status, false);
         long cold = SystemClock.elapsedRealtime() - start;
         require(!first.systemInventoryEmpty() && first.applications().size() > 1, "real Android inventory");
-        require(scans[0] == 1 && first.status() == status, "one scan, reuse known status without su");
+        require(first.status() == status, "reuse known status without su");
+        require(listed.checked() && listed.packages() >= 0 && !listed.restricted() && loader.current(context, listed)
+            && loader.keptOnReturn(context) && loader.warmable(), "a system list is checked against the package change sequence");
         String name = first.applications().get(0).packageName();
         byte[] updated = new String(source, StandardCharsets.UTF_8).replace("US", "HK").getBytes(StandardCharsets.UTF_8);
         save.invoke(store, new RoutingStore.State(updated, Map.of(name, "HK", "io.minclash.inventory.missing", "DIRECT")));
         start = SystemClock.elapsedRealtime();
-        AppRouting.Screen second = loader.load(context, false, status);
+        AppRouting.Screen second = loader.load(context, false, status, store.load());
         long warm = SystemClock.elapsedRealtime() - start;
-        require(scans[0] == 1, "repeat open/save does not scan packages again");
+        require(loader.read(context, false).get() == listed && loader.current(context, listed),
+            "repeat open/save does not scan packages again");
         require(second.targets().contains("HK") && !second.targets().contains("US"), "targets never cached with inventory");
         require(second.applications().stream().anyMatch(app -> app.packageName().equals(name) && app.target().equals("HK")),
             "new personal policies reflected in cached inventory");
         require(second.applications().stream().anyMatch(app -> app.packageName().equals("io.minclash.inventory.missing")
             && !app.installed() && app.target().equals("DIRECT")), "missing packages remain editable");
         loader.invalidate();
-        loader.load(context, false, status);
-        require(scans[0] == 2, "permission/settings invalidation rescans packages");
-        loader.load(context, true, status);
-        require(scans[0] == 3, "Root preference changes invalidate inventory");
+        require(!loader.current(context, listed) && !loader.keptOnReturn(context), "invalidation ends reuse");
+        AppRouting.Loader.Inventory rescanned = loader.read(context, false).get();
+        require(rescanned != listed && loader.current(context, rescanned), "permission/settings invalidation rescans packages");
+        require(loader.read(context, true).get() != rescanned && !loader.current(context, rescanned),
+            "Root preference changes invalidate inventory");
         System.out.println("Inventory: packages=" + first.applications().size() + ", coldMs=" + cold + ", cachedMs=" + warm);
     }
 

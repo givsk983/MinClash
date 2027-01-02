@@ -29,6 +29,30 @@ final class RuntimeStatusCache {
         finally { LOCAL.unlock(); }
     }
 
+    /**
+     * Always reads the module, never a snapshot, and stores the result for the other readers.
+     * Skipping the store let the notification serve an older starting snapshot after the
+     * overview had already shown the connection (A16).
+     */
+    static Module.Status refresh(Context context) throws Exception {
+        LOCAL.lockInterruptibly();
+        try {
+            boolean fetch = false;
+            try (RandomAccessFile file = new RandomAccessFile(path(context), "rw");
+                 FileLock lock = file.getChannel().tryLock()) {
+                if (lock != null) {
+                    fetch = true;
+                    return fresh(context, file, false);
+                }
+            } catch (IOException error) { if (fetch) throw error; }
+            // Another process holds the cache. Its read may have begun before this one,
+            // so it must neither be stored nor served once this newer read returns.
+            Module.Status status = fresh(context, null, false);
+            invalidate(context);
+            return status;
+        } finally { LOCAL.unlock(); }
+    }
+
     private static Module.Status readShared(Context context, boolean notification) throws Exception {
         boolean fetch = false;
         try (RandomAccessFile file = new RandomAccessFile(path(context), "rw");

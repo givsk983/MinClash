@@ -3,6 +3,7 @@ package io.minclash.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ChangedPackages;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.SystemClock;
@@ -15,6 +16,10 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.io.IOException;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -229,20 +234,65 @@ final class AppRouting {
 
     /** Cache inventory only: every open still reads the current subscription and personal policies. */
     static final class Loader {
-        private record Inventory(List<Entry> entries, boolean root, boolean empty, boolean allowRoot,
-                                 long created, int generation) {}
-        private Inventory cached;
+        /** Installed apps and outlets never touch the routing file, so they are read beside RoutingStore.WORKER. */
+        static final ExecutorService READER = Executors.newSingleThreadExecutor();
+        /** Lists the package change sequence cannot vouch for expire instead. */
+        static final long UNCHECKED_LIFETIME_MS = 60_000;
+
+        /**
+         * packages: the system package change sequence read before this list, or -1 when unknown.
+         * restricted: the vendor app list permission was not granted, so the list may be partial.
+         */
+        record Inventory(List<Entry> entries, boolean root, boolean empty, boolean allowRoot,
+                         long created, int generation, int packages, boolean restricted) {
+            // No change is reported for packages this App cannot see (a Root list), or for a grant
+            // that widens a restricted or empty list.
+            boolean checked() { return !root && !empty && !restricted && packages >= 0; }
+        }
+        private volatile Inventory cached;
         private volatile int generation;
 
         void invalidate() { generation++; }
 
-        Screen load(Context context, boolean allowRoot, Module.Status status) throws Exception {
-            RoutingStore.State state = new RoutingStore(context).load();
-            return load(context, allowRoot, status == null ? Module.status() : status, state);
+        Screen load(Context context, boolean allowRoot, Module.Status status, RoutingStore.State state) throws Exception {
+            return screen(state, inventory(context, allowRoot), status, allowRoot);
         }
 
-        Screen load(Context context, boolean allowRoot, Module.Status status, RoutingStore.State state) throws Exception {
-            Inventory inventory = inventory(context, allowRoot);
+        /** Lists installed apps on READER, reusing the last list while no package has changed. */
+        CompletableFuture<Inventory> read(Context context, boolean allowRoot) {
+            Context app = context.getApplicationContext();
+            return CompletableFuture.supplyAsync(() -> {
+                try { return inventory(app, allowRoot); }
+                catch (Exception error) { throw new CompletionException(error); }
+            }, READER);
+        }
+
+        /** Whether this list is still the one the next read would return, without listing apps again. */
+        boolean current(Context context, Inventory inventory) {
+            return inventory != null && inventory == cached
+                && reusable(inventory, generation, inventory.allowRoot(), SystemClock.elapsedRealtime(),
+                    inventory.checked() && packagesChanged(context, inventory.packages()));
+        }
+
+        /** Only a checked list survives leaving the App; the others may have changed with no signal. */
+        boolean keptOnReturn(Context context) {
+            Inventory inventory = cached;
+            return inventory != null && inventory.checked() && current(context, inventory);
+        }
+
+        /** Refreshing a Root, restricted or empty list in the background means a Root query or a partial read nobody asked for. */
+        boolean warmable() {
+            Inventory inventory = cached;
+            return inventory == null || inventory.checked();
+        }
+
+        static boolean reusable(Inventory inventory, int generation, boolean allowRoot, long now, boolean packagesChanged) {
+            if (inventory == null || inventory.generation() != generation || inventory.allowRoot() != allowRoot) return false;
+            if (!inventory.checked()) return now - inventory.created() < UNCHECKED_LIFETIME_MS;
+            return !packagesChanged;
+        }
+
+        static Screen screen(RoutingStore.State state, Inventory inventory, Module.Status status, boolean allowRoot) throws IOException {
             Map<String, Entry> entries = new TreeMap<>();
             for (Entry app : inventory.entries()) {
                 entries.put(app.packageName(), new Entry(app.label(), app.packageName(),
@@ -264,19 +314,35 @@ final class AppRouting {
             return inventory(context, allowRoot).entries();
         }
 
-        private Inventory inventory(Context context, boolean allowRoot) throws Exception {
+        // Also called on RoutingStore.WORKER for scoped profiles; a second caller reuses the first list.
+        private synchronized Inventory inventory(Context context, boolean allowRoot) throws Exception {
             int current = generation;
             Inventory inventory = cached;
-            if (inventory == null || inventory.generation() != current || inventory.allowRoot() != allowRoot
-                || SystemClock.elapsedRealtime() - inventory.created() >= 60000) {
+            if (!reusable(inventory, current, allowRoot, SystemClock.elapsedRealtime(),
+                    inventory != null && inventory.checked() && packagesChanged(context, inventory.packages()))) {
                 inventory = readInventory(context, allowRoot, current);
                 cached = inventory;
             }
             return inventory;
         }
 
+        private static int packageSequence(PackageManager manager) {
+            try {
+                ChangedPackages changes = manager.getChangedPackages(0);
+                return changes == null ? 0 : changes.getSequenceNumber();
+            } catch (RuntimeException unavailable) { return -1; }
+        }
+
+        private static boolean packagesChanged(Context context, int sequence) {
+            try { return context.getPackageManager().getChangedPackages(sequence) != null; }
+            catch (RuntimeException unavailable) { return true; }
+        }
+
         private Inventory readInventory(Context context, boolean allowRoot, int current) throws Exception {
             PackageManager manager = context.getPackageManager();
+            // Read before the list, so a package changed during the read invalidates it.
+            int packages = packageSequence(manager);
+            boolean restricted = InstalledAppsAccess.needsRequest(context);
             List<Entry> entries = new ArrayList<>();
             Set<String> launchers = new HashSet<>();
             try {
@@ -309,7 +375,8 @@ final class AppRouting {
                 }
                 if (entries.isEmpty()) throw new IOException("系统和 Root 查询均未返回可选应用，请检查应用列表访问限制。");
             }
-            return new Inventory(java.util.Collections.unmodifiableList(entries), root, empty, allowRoot, SystemClock.elapsedRealtime(), current);
+            return new Inventory(java.util.Collections.unmodifiableList(entries), root, empty, allowRoot,
+                SystemClock.elapsedRealtime(), current, packages, restricted);
         }
     }
 

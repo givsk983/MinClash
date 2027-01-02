@@ -52,6 +52,9 @@ final class RoutingStore {
 
     private static synchronized void changed() { generation++; }
 
+    /** False until the first save; outlets then come from the installed profile, which generation does not track. */
+    static boolean saved(Context context) { return new File(context.getFilesDir(), ROUTING_FILE).isFile(); }
+
     // The profile is applied; only group selections failed. Keep how it was applied.
     static final class SelectionRestoreFailure extends IOException {
         final ApplyMethod method;
