@@ -89,7 +89,7 @@ public final class LiveRoutingCheck {
         }
         require(LiveProfile.preflightFailure("MINCLASH_LIVE_UNCHANGED_BUSY").getMessage().contains("无需关闭 TUN"),
             "contention does not ask user to stop TUN");
-        require(LiveProfile.preflightFailure("MINCLASH_LIVE_UNCHANGED_REJECTED").getMessage().contains("Mihomo 拒绝"),
+        require(LiveProfile.preflightFailure("MINCLASH_LIVE_UNCHANGED_REJECTED").getMessage().contains("内核拒绝"),
             "a rejected Rust reload is reported as an unchanged configuration");
         require(LiveProfile.preflightFailure("MINCLASH_LIVE_UNCERTAIN") == null
             && LiveProfile.preflightFailure(null) == null, "ambiguous apply still requires rollback");
@@ -120,7 +120,7 @@ public final class LiveRoutingCheck {
         var state = new RoutingStore.State(source, Map.of("com.example.other", "DIRECT"), "https://example.invalid/sub");
         for (String target : List.of("出口", "DIRECT", "")) {
             var quick = AppRouting.QuickRule.open(app, state);
-            var choice = new AppRouting.Choice(target, false);
+            var choice = new AppRouting.Choice(target);
             var profile = new RoutingStore.SavedProfile(state, -1);
             var changed = RoutingStore.mergeAppEdits(profile, state, quick.edit(choice));
             var manual = new AppRouting.Draft(profile);

@@ -36,7 +36,6 @@ public final class ProtectionActivity extends ThemedActivity {
         final ProtectionInventory inventory = new ProtectionInventory();
         RoutingStore.ProtectionTargets targets = new RoutingStore.ProtectionTargets(List.of(), List.of());
         boolean busy, inventoryChanged, advanced;
-        java.util.Set<String> bypassed = java.util.Set.of();
         long lastRead;
         String error = "", readError = "", inventoryError = "";
         ProtectionActivity activity;
@@ -356,7 +355,7 @@ public final class ProtectionActivity extends ThemedActivity {
         ui.add(advCard, advHeader, 0);
 
         if (model.advanced) {
-            note(advCard, "可选设置，会影响手机上其他应用的域名查询。" + (model.status.supportsBypass() ? "不能与绕过 TUN 同时使用。" : ""), 8);
+            note(advCard, "可选设置，会影响手机上其他应用的域名查询。", 8);
             toggle(advCard, "保护域名查询（严格 DNS）", model.draft.strictDns, on -> {
                 model.draft.strictDns = on;
                 if (!on) model.draft.bootstrap = false;
@@ -371,7 +370,7 @@ public final class ProtectionActivity extends ThemedActivity {
                 note(advCard, "应用访问网站前，通常需要先查询网站的网络地址。开启后，这类查询会通过所选代理发送至 Cloudflare 加密服务；代理不可用时停止查询，不改为直接联网。此设置也会影响手机上其他应用的常规查询，可能改变访问速度，部分局域网服务也可能无法访问。请先关闭系统「私人 DNS」，避免设置冲突。", 8);
                 toggle(advCard, "允许先查询代理服务器地址", model.draft.bootstrap, on -> model.draft.bootstrap = on, 10);
                 note(advCard, model.draft.bootstrap
-                    ? "已允许启动所需的例外：连接代理前，可直接向 Cloudflare 查询代理服务器地址。Cloudflare 能看到你的真实网络地址和所查询的服务器名称；应用访问网站时的常规查询仍通过代理。"
+                    ? "已允许启动所需的例外：连接代理前，可直接查询代理服务器地址，使用 Cloudflare 和配置中以 IP 地址填写的加密 DNS。这些服务能看到你的真实网络地址和所查询的服务器名称；应用访问网站时的常规查询仍通过代理。"
                     : "默认关闭。如果节点只提供服务器名称，且未配置对应的网络地址，可能无法连接。遇到这种情况，可按需开启上方选项；未开启时会继续暂停联网。", 6);
                 if (!privateDnsConflict) action(advCard, "打开系统私人 DNS 设置", false, false, this::openPrivateDnsSettings, 10);
             }
@@ -457,8 +456,7 @@ public final class ProtectionActivity extends ThemedActivity {
                 if (!existing.contains(app.packageName()) && (app.name() + " " + app.packageName()).toLowerCase(java.util.Locale.ROOT).contains(query)) {
                     filtered.add(app);
                     rows.add(new AppUi.Summary(app.name(), app.packageName(),
-                        model.bypassed.contains(app.packageName()) ? "已绕过 TUN"
-                            : selected.containsKey(app.packageName()) ? "已选" : "选择",
+                        selected.containsKey(app.packageName()) ? "已选" : "选择",
                         filtered.size() - 1));
                 }
             }
@@ -477,10 +475,6 @@ public final class ProtectionActivity extends ThemedActivity {
         list.setOnItemClickListener((p, v, pos, id) -> {
             if (pos >= filtered.size()) return;
             ProtectionInventory.App app = filtered.get(pos);
-            if (model.bypassed.contains(app.packageName())) {
-                message("此应用已绕过 TUN。请先在应用分流中取消绕过并保存，再添加保护。");
-                return;
-            }
             if (selected.containsKey(app.packageName())) selected.remove(app.packageName());
             else selected.put(app.packageName(), app);
             filter.run();
@@ -513,7 +507,7 @@ public final class ProtectionActivity extends ThemedActivity {
 
     private void showHelp() {
         AlertDialog dialog = trackDialog(new AlertDialog.Builder(this).setTitle("使用说明与联网排查")
-            .setMessage("选择应用 → 选择代理 → 开启保护。添加、移除或更换出口都先暂存，最后统一保存。已选应用可以单独设置不同代理。\n\n代理不可用或 TUN 停止时，受保护应用会暂停联网。需要恢复普通联网时，点击「关闭全部保护」。页面状态核对规则，不代表代理已连通。\n\n" + (model.status != null && model.status.supportsBypass() ? "绕过 TUN 的应用不能同时受保护，请先在应用分流中取消绕过并保存。" : "") + "启用保护前需关闭热点共享代理。\n\n应用卸载重装后，请移除再重新添加。共用 UID 的应用必须使用同一代理；无法识别来源的连接也可能暂停。\n\n保护仅针对选定应用直接发起的连接，不保证覆盖分身、工作资料或系统代发请求。它不会隐藏定位、SIM 卡地区、设备或账号身份。手机开机、模块禁用或规则被其他 Root 工具改变时，保护可能尚未生效。\n\n设置仅保存在本机，不随订阅或备份迁移。高级域名查询保护不覆盖其他应用自行发起的加密 DNS。")
+            .setMessage("选择应用 → 选择代理 → 开启保护。添加、移除或更换出口都先暂存，最后统一保存。已选应用可以单独设置不同代理。\n\n代理不可用或 TUN 停止时，受保护应用会暂停联网。需要恢复普通联网时，点击「关闭全部保护」。页面状态核对规则，不代表代理已连通。\n\n" + "启用保护前需关闭热点共享代理。\n\n应用卸载重装后，请移除再重新添加。共用 UID 的应用必须使用同一代理；无法识别来源的连接也可能暂停。\n\n保护仅针对选定应用直接发起的连接，不保证覆盖分身、工作资料或系统代发请求。它不会隐藏定位、SIM 卡地区、设备或账号身份。手机开机、模块禁用或规则被其他 Root 工具改变时，保护可能尚未生效。\n\n设置仅保存在本机，不随订阅或备份迁移。高级域名查询保护不覆盖其他应用自行发起的加密 DNS。")
             .setNeutralButton("后台连接恢复指南", (d, w) -> startActivity(new Intent(this, MainActivity.class).putExtra("background_connection_guide", true)))
             .setPositiveButton("知道了", null).show());
         BottomSheetHelper.styleAlert(dialog);
@@ -594,7 +588,6 @@ public final class ProtectionActivity extends ThemedActivity {
                 if (attempted.strictDns && routing.privateDns())
                     throw new java.io.IOException("请先关闭「私人节点」中的 DNS 跟随私人出口。");
                 attempted.validate(routing.protectionTargets().configured());
-                TunBypass.checkCurrent(context, routing.bypassedApps(), attempted);
             }
         }
         Module.run(off ? Module.Command.PROTECTION_OFF : Module.Command.PROTECTION_SET, request);
@@ -607,11 +600,27 @@ public final class ProtectionActivity extends ThemedActivity {
                 }
                 Thread.sleep(500);
             }
-            Controller.restoreSelections(selections);
-            return "";
         } catch (Exception error) {
             return error.getMessage() == null ? "请检查当前代理状态和节点选择。" : error.getMessage();
         }
+        // The module watchdog can hold the module for about 1.5 s right after the
+        // restart, and bootstraps before 1.4.0 do not wait for it (M23).
+        Exception failure = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            try {
+                if (attempt > 0) Thread.sleep(1000);
+                Controller.restoreSelections(selections);
+                return "";
+            } catch (InterruptedException stop) {
+                Thread.currentThread().interrupt();
+                failure = stop;
+                break;
+            } catch (Exception error) {
+                failure = error;
+            }
+        }
+        return "之前选择的节点未能恢复" + (failure.getMessage() == null ? "。" : "：" + failure.getMessage())
+            + "\n请到代理页检查节点选择。";
     }
 
     private void refresh(boolean replace) {
@@ -636,7 +645,6 @@ public final class ProtectionActivity extends ThemedActivity {
                     try {
                         if (status.profile) {
                             RoutingStore.State routing = new RoutingStore(context).load();
-                            m.main.post(() -> m.bypassed = routing.bypassedApps());
                             targets = routing.protectionTargets();
                         }
                     } catch (Exception e) { inventoryError = "代理出口暂时无法读取，请刷新后再添加保护；已有保护设置仍可查看或关闭。"; }

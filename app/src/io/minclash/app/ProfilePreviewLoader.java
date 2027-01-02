@@ -108,14 +108,13 @@ final class ProfilePreviewLoader {
                     case NONE -> "";
                 };
                 if (group.nodes() > 0) adjustment += "\n已收录 " + group.nodes() + " 个代理节点。";
-                if (group.providers() > 0) adjustment += "\n已关联 " + group.providers() + " 个代理提供者，节点由 Mihomo 加载。";
+                if (group.providers() > 0) adjustment += "\n已关联 " + group.providers() + " 个代理提供者，节点由内核加载。";
                 if (group.addedCatchAll()) {
                     if (!adjustment.isEmpty()) adjustment += "\n";
                     adjustment += "原配置没有规则，已添加一条默认规则，将流量交给「" + group.name() + "」。";
                 }
             }
-            RoutingStore.State rules = target == null ? new RoutingStore.State(yaml, Collections.emptyMap(), "", Collections.emptyList(),
-                Collections.emptySet(), UUID.randomUUID().toString(), uniqueLocalName(fileName, routing.localProfileEntries())) : target;
+            RoutingStore.State rules = target == null ? new RoutingStore.State(yaml, Collections.emptyMap(), "", Collections.emptyList(), UUID.randomUUID().toString(), uniqueLocalName(fileName, routing.localProfileEntries())) : target;
             return buildProfilePreview(context, routing, new SubscriptionCatalog.Entry(rules.localName(), ""), yaml, target == null, target, rules, adjustment);
         })).get();
     }
@@ -136,7 +135,7 @@ final class ProfilePreviewLoader {
             catch (Exception unavailable) { selections = null; }
         }
         SubscriptionPreview changes = SubscriptionPreview.compare(entry, source, RoutingStore.generation(context), adding,
-            active, rules, selections, current.dnsBackend());
+            active, rules, selections);
         RoutingStore.State copyFrom = target == null && active != null && (!active.applications().isEmpty() || !active.rules().isEmpty())
             ? active : null;
         return new BackgroundWork.ProfilePreview(changes, copyFrom, routing.missingProtectionTargets(current, changes.rules().sourceWithPrivateNodes()),

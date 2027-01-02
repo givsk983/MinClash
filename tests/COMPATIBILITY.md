@@ -1,5 +1,234 @@
 # 兼容性回归矩阵
 
+<a id="cleanup-470"></a>
+## 4.7.0 清理候选（只对齐 meow）
+
+2027-01-01，本地测试包 test5，未发布。App 4.7.0（112），模块 1.4.0（67，r57，与未发布的 1.3.15 同一待发布修订号）。改动见[更新记录](../CHANGELOG.md)。删除 Go 内核、双内核回退、应用级绕过 TUN（R08）和协议栈选择（C07），DNS 出口只写 `?proxy=`（C06）。网络共享的手机与共享两个 meow 实例、游戏加速兼容（按 UID 走系统路由）和旧 Rust 模块用的 LiveProfile Shell 回退保留。冻结的 1.3.2 恢复入口 `experiments/lightweight/legacy/control.sh` 有哈希固定，按设计保留其中的 Go 处理。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | `python3 build.py` 通过。运行包 `a2331459f803cf03`，分离包 `7eb731514a592bd8`，APK 用发布密钥签名（证书 `8c7b06c0539fc7ca`），`b9431e4a14e50ba6`。`bin/meow`（`9bc08af7c14cfe8b`）、`socket-request`、`protection` 与 1.3.15 test4 逐字节相同，`live-profile` 改为 `eab2b984feab0e7d`。运行包内无 `bin/mihomo` |
+| 旧配置识别 | 用改动前（`2341641`）编译的 App 类，为 4 个订阅名（含中文、空格和 YAML 特殊字符）各生成 Rust、Go、双内核和 MTU 1360 四种旧输出。新代码把 Rust 旧输出（含 `stack: mips`）认作 App 生成，可热重载、无需 DNS 迁移；Go 与双内核旧输出的 `#` 片段出口判为需要迁移并能改写成 `?proxy=`；MTU 保留 |
+| JVM | 本机与 CI 均 48/48。TunSettingsCheck 改为只测 MTU：旧备份与旧状态中的 `stack` 被忽略，重新生成时去掉，`Controller.tunSettings` 不读 `stack`。TunBypassCheck 随功能删除 |
+| Python 与 Shell | test_build、test_split、test_dual_core_memory、test_leak_check、test_share_guard、test_share_probe 通过，CI 81 项，跳过 13 项（需要本地已发布 ZIP 的发布包与迁移对照），本机同组只跳过 2 项。manager-receipt、manager-status 通过。control.sh 的 7 个主机套件在 dash、bash 下各自通过；split-dispatch、split-session 在 CI（Linux）通过，macOS 因 BSD sed 和缺少 `/usr/bin/sh` 无法运行 |
+| Rust 助手 | 本机 supervisor 69/69、socket-request 3/3；CI live-profile 69/69、supervisor 69/69、socket-request 9/9、protection 7/7 |
+| 真机隔离套件 | NX769J 上用 android-supervisor-isolated.py（无 su，私有临时目录和网络命名空间）运行 test5 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，resident-loop 的 disconnect、resume、restart、stop 四个场景均通过。首轮两项失败，都是测试脚本问题：resident-loop 改走 Rust 分支后读取 `FIRST_RULE`、`LAST_RULE`，测试未定义；real-core 的临时配置关闭了 DNS，而 fork 提交 `82dedd64` 起模块试运行要求 `dns.enable: true`（1.3.15 候选已如此，上轮未跑此套件）。临时配置改为只回答 `rcode://refused` 的本地 DNS，并去掉 `stack` |
+| CI | [PR #5](https://github.com/givsk983/MinClash/pull/5) 首次运行时 hotspot-guard 在 Ubuntu 的 dash 下失败（该 dash 不设置 `LINENO`，`set -u` 下中止），改为缺省时显示 `?` 后 5 项任务全部通过 |
+| 真机升级 | 测试前 App 4.6.12 与运行组件 1.3.15 r57 test4，配置由旧 App 生成并含 `stack: mips`。隔离检查：`rust-profile-compat.sh` 通过，当前真实配置 `-t` 通过。`adb install -r` 装 4.7.0 后数据保留，App 与模块同为 r57，不提示更新。旧配置无外部修改提示，增删一条应用分流两次热重载（`core.pid` 不变），保存后 `stack` 行消失。`ksud module install` 分离包并重启，引导与运行组件均为 1.4.0 r57，`GET /version` 为 v0.34.2，无 `bin/mihomo`，只有一个 meow 进程 |
+| 真机界面 | TUN 设置只剩 MTU：1400、1500 均重启 TUN 生效（约 4～6 秒），`GET /configs` 报告相同 MTU，1000、9001 被拒。分流界面、开发中功能和设置搜索没有绕过或协议栈入口，搜索 MTU 能找到 TUN 设置。模块更新说明含 1.4.0 两条。游戏加速兼容入口保留 |
+| 真机功能 | 0 panic、0 ERROR，无墓碑。cdnjs、百度各 5/5 HTTP 200，代理与直连域名均解析到 fake-ip。重载复用 4 个阶段均 200 且复用连接（原脚本未改）。增删分流期间 30/30 请求成功、0 次断连。Wi-Fi 关开 5/5 轮、30/30 探针成功，路由就绪后 0.22～0.41 秒恢复。空闲 930 秒 `core.pid` 不变，RSS 43.7→36.6 MB。重启后约 11.2 秒 running，11.5 秒首个请求成功。额度圆环首次提示正常。订阅更新因服务商返回 HTTP 400 未测 |
+| 真机补测 | 防泄漏：受保护应用（以其 UID 加 inet 组发请求）运行中 6/6 成功，停 TUN 后立即被拒而 Root 直连正常，启动 TUN 4.2 秒恢复；重启后约 6.6 秒即由早期阻断拦截，TUN 就绪后恢复。首次开启保护时页面误报「模块命令执行失败」（[M23](../KNOWN_ISSUES.md)，test6 已修，见[下节](#cleanup-470-test6)）。严格 DNS：对 8.8.8.8 的 UDP、TCP 53 查询均被接管返回 fake-ip；但域名节点在「允许先查询代理服务器地址」开启后仍无法解析，原因是引导只用 Cloudflare DoH，而该网络直连不到（[P07](../KNOWN_ISSUES.md)，test6 已修，见[下节](#cleanup-470-test6)）。热点（无客户端）：共享代理开启后状态 `active_ipv4`，Wi-Fi 未断开，规则增加并在关热点后还原，0.54 秒恢复本机请求；独立网络共享拉起第二个 meow（`minclash1`），关热点后退出并清理规则。所有设置已恢复原值 |
+
+方案与原始报告在本地 `build/device-test-1.4.0/`（未入库），由 Gemini Neon 执行，两个问题已复核。
+
+未覆盖：订阅更新应用（服务商拒绝刷新）、严格 DNS 的正常解析路径（test6 以 Root 补测，见下节）、蜂窝切换（测试卡只有 IMS，没有可上网的蜂窝网络）、私人出口 DNS（节点全部使用域名地址，私人节点为空）、热点客户端的实际流量（没有第二台设备）、0.x 与双内核模块用户刷入 1.4.0 完整包的真机路径（测试机已是 Rust 分离包）、KernelSU 以外的管理器和其他机型。
+
+<a id="cleanup-470-test6"></a>
+### test6：严格 DNS 引导（P07）与保护误报（M23）
+
+2027-01-01，本地测试包 test6，未发布，版本号不变：App 4.7.0（112），模块 1.4.0（67，r57）。meow fork 固定到 [`bd3dc5e8`](https://github.com/givsk983/meow-rs/commit/bd3dc5e8c3b7f098b80c8e900ed78cbd03b33a86)。问题与处理见 [P07](../KNOWN_ISSUES.md)、[M23](../KNOWN_ISSUES.md)。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `29446e623154a05f`，分离包 `054e8b43f0fbc09a`，APK `82a93c46a944db55`（证书 `8c7b06c0539fc7ca`）。`bin/meow` 改为 `e8eab1f542571491`，`socket-request` 不变。模块更新说明里新增的一条在 test6 之后加入，只改 App 内文字 |
+| fork 测试 | `module_trial` 新增 3 项：只保留直连、IP 形式的加密上游；节点域名 DNS 优先、常规 DNS 兜底、最多 4 个；与 Cloudflare 合并去重。在真机上运行 meow-config 测试：`module_trial` 6/6，全量 941/942，唯一失败的 `ech_dns::ipv6_named_zone_id_does_not_get_rejected` 在 Android 上取不存在的 `lo0`，与本修复无关 |
+| JVM | 49/49。新增 RuntimeLockCheck（App 解析运行组件时短暂等锁、仍忙时报 `MINCLASH_BUSY`），本机没有 `flock` 时跳过，在 CI 运行 |
+| Python 与 Shell | Python 81 项通过（本机跳过 2 项），manager-receipt 通过，fork 源码与共享文件校验通过。新增 split-watch-check.sh：本机借 `stat` 兼容层 4/4 通过，对改动前的 deploy.sh 失败。split-dispatch-check.sh 新增等锁与报忙。这两个套件与 split-session 一起在 CI（Linux）运行 |
+| 真机隔离套件 | test6 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过 |
+| 真机升级 | 自 test5 安装：`adb install -r` 装 App，`ksud module install` 分离包并重启。开机后 running，`update_phase=confirmed`，运行组件 r57，运行中的 meow 为 test6 哈希 |
+| M23 | 以 Root 重放 App 的保护提交（沿用已保存策略，不改设置），每轮按 App 的方式等到 running 后读取节点组 25 次，同时每 100 毫秒采样共享锁和看门狗。test5：6 轮中 2 轮看门狗在重启窗口内启动，保护命令结束后独占锁约 1.3～1.5 秒，其间状态已变为 running，共享锁各失败 7 次。test6：6 轮中 2 轮看门狗启动，均在守护进程恢复时退出，共享锁失败 0 次，探针 150/150 成功，策略摘要不变。以 SIGKILL 结束守护进程，看门狗 6.1 秒后恢复 running |
+| P07 | 订阅 64 个节点均为域名，节点域名 DNS 为 223.5.5.5 与 1.1.1.1 的 DoH。以 Root 提交只含严格 DNS 的策略（无受保护应用，DNS 代理为主选择组）。开引导：主选择组测速 3/3 成功（约 90 毫秒），`/dns/query` 200（170 毫秒），切换后内核日志 0 次 DNS 超时。关引导：测速 3/3 约 60 毫秒返回 503，`/dns/query` 500，不回退直连。恢复原策略后摘要与测试前一致，20 个选择组仍指向节点 |
+
+| 界面复测 | 经 App 界面操作，受保护应用为一个第三方测试应用。保护：开启 1 次、切换出口并换回 3 次，均停在「保护已就绪」，0 次误报，保护中代理、直连 6/6 成功。停 TUN 后代理、直连均被拒（0 泄漏），但每次约 7.3 秒才失败（原因见 [P08 取证](#p08-probe)）；点「启动 TUN」4.3 秒后恢复。严格 DNS：关引导时 4/4 约 10 毫秒失败；开引导后 6/6 成功，说明文字与新版一致，对 8.8.8.8 的普通 DNS 查询返回 fake-ip。停 TUN 期间系统缓存的真实地址，要到缓存过期后才回到 fake-ip（与 [N01](../KNOWN_ISSUES.md) 的缓存现象相同）。设置逐项恢复，策略摘要与测试前一致 |
+
+未覆盖：Cloudflare 可达的网络；配置中没有 IP 形式加密 DNS 的订阅。审查后的修正见 [test7](#cleanup-470-test7)。
+
+<a id="cleanup-470-test7"></a>
+### test7：审查后的修正
+
+2027-01-01，本地测试包 test7，未发布，版本号不变。Neon 审查 test6 的改动后提出的问题都已修正（详情见 [P07](../KNOWN_ISSUES.md)、[M23](../KNOWN_ISSUES.md)）：
+
+- 配置里带 `#代理名` 的加密 DNS 原应经代理查询，引导却会直连它。现在除 `#DIRECT` 外，带 `#` 标记的上游一律不用。私有、运营商共享（100.64/10）和测试网段地址也不用。
+- 看门狗看到守护进程在运行就退出，会跳过正在切换或验证的运行组件更新。现在只在 `stable`、`confirmed`、`rollback`、`prepared` 阶段才提前退出。
+- 恢复节点选择经引导的 `control.sh api` 取共享锁。旧引导不等锁，原来只重试 1 秒不够，现在最多试 4 次，间隔 1 秒。
+- 等锁改为每 0.2 秒一次，共 12 次。切换中、验证中的引导命令返回 `MINCLASH_BUSY`。
+
+meow fork 固定到 [`30529ff4`](https://github.com/givsk983/meow-rs/commit/30529ff4689a498d173f0fb6284368c3b7c0d636)。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `9c71ebc81b93fd88`，分离包 `24506ad687e55ce7`，APK `8f868fc799522dd4`（证书 `8c7b06c0539fc7ca`）。运行包相比 test6 只换了 `bin/meow`（`1227130693e5e98a`）。分离包里的 deploy.sh、control.sh 和 App 内的模块更新说明与提交内容一致 |
+| fork 测试 | 在真机上运行 `module_trial` 6/6。新增用例覆盖 `#PROXY`、`#节点选择`、`#REJECT`、`#doh.pub`，以及 192.168、10、172.16、100.64、fd00 等地址，这些都不进引导 |
+| JVM 与主机测试 | JVM 49/49，Python 81 项通过（本机跳过 2 项），manager-receipt 通过，fork 源码校验在 `30529ff4` 通过。split-watch-check.sh 扩展到 6 项（新增切换中、验证中仍会继续处理，以及进程状态缺失、僵尸进程），本机借 `stat` 兼容层 6/6，在手机 mksh 下 6/6。split-dispatch-check.sh 新增切换中报忙、解析运行目录报忙。RuntimeLockCheck 改用 `flock -o` |
+| 真机隔离套件 | test7 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 真机升级 | 自 test6 安装：`adb install -r` 装 App，`ksud module install` 分离包并重启。开机后 running，`update_phase=confirmed`，运行中的 meow 为 test7 哈希 |
+| M23 | 与 test6 相同的重放：6 轮中 2 轮看门狗在重启窗口内启动，共享锁失败 0 次，探针 150/150 成功。以 SIGKILL 结束守护进程，看门狗 7.3 秒后恢复 running |
+| P07 | 与 test6 相同的策略。开引导：测速 3/3 成功（90～120 毫秒），`/dns/query` 200（160～170 毫秒），0 次 DNS 超时。关引导：约 60 毫秒返回 503，`/dns/query` 500。恢复后策略摘要与测试前一致 |
+
+未覆盖：断网时中断的运行组件更新能否由看门狗接着完成，只有主机测试，未在真机上验证；test7 的界面复测；Cloudflare 可达的网络；配置中没有 IP 形式加密 DNS 的订阅。看门狗的改动在引导中，旧引导用户需在 Root 管理器刷入完整包并重启才会生效。
+
+<a id="cleanup-470-test8"></a>
+### test8：停 TUN 后快速失败（P08）
+
+2027-01-01，本地测试包 test8，未发布，版本号不变。防泄漏规则对 TCP 改回重置，UDP 等仍回 ICMP；严格 DNS 对 TCP 53、853 的拒绝同样处理（[P08](../KNOWN_ISSUES.md)）。取证过程见[下节](#p08-probe)。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `0aed41bb9b850584`，分离包 `eae92110aa24475c`，APK `7d20bb2f1e50e519`（证书 `8c7b06c0539fc7ca`）。运行包相比 test7 只换了 `bin/protection`（`e2fed5656d478e67`），分离包另换了引导里同一份 `bootstrap/protection` 及校验文件。模块更新说明在 test8 之后又改了一处文字，只改 App 内文字 |
+| 主机测试 | protection crate 9/9（新增规则顺序、全新 HOLD 追加顺序和复用判断），JVM 49/49 |
+| 真机升级 | 自 test7 安装：`adb install -r` 装 App，`ksud module install` 分离包并重启。开机后 running，`update_phase=confirmed`，运行组件里的 `protection` 为 test8 哈希 |
+| 规则 | 保护一个测试应用后，IPv4、IPv6 运行规则各 2 条：先是 `! -o minclash0 -p tcp … --reject-with tcp-reset`，再是同一 UID 的普通拒绝。再开严格 DNS：TCP 853、TCP 53（不经 TUN）为重置，UDP 853、53 仍为 ICMP，共 6 条；保护就绪三项均为真 |
+| P08 复测 | 与 test7 取证相同的步骤和域名列表。停 TUN 后：IPv4 地址 1.8 毫秒、IPv6 地址 1.2～1.4 毫秒被拒（test7 为 1.0 秒）；访问过的域名 5.18 秒（test7 为 7.24 秒），20 秒后命中缓存时 6 毫秒；新域名 5.03～5.23 秒（test7 为 5.05～13.3 秒），连接阶段均不超过 45 毫秒，余下是系统 DNS 等 IPv6 服务器超时，Root 解析同样约 5.1～5.2 秒。TUN 运行和重新启动后受保护应用经代理正常 |
+| 严格 DNS | 以 Root 连接 TCP 853：IPv4 2.6 毫秒，两个 IPv6 地址 1.3～1.6 毫秒被拒（test7 同条件 0.9 毫秒与 1.01～1.03 秒）。受保护应用经代理 204，新域名解析为 fake-ip |
+| 开机早期阻断 | 开启严格 DNS 并保护测试应用后重启，开机 6.9 秒起即可观察：HOLD 共 6 条，第一条 UID 规则为 TCP 重置；受保护应用的 IPv4、IPv6 连接均在 10 毫秒内被拒。约 16 秒装好运行规则，约 18 秒撤下 HOLD（这次内核没有自动启动，见下一行） |
+| 重启 | 只保护应用（不开严格 DNS）重启：17.8 秒 running。开启严格 DNS 重启：内核没有自动启动，test8 两次、换回 test7 一次均如此，手动启动正常，记为 [P09](../KNOWN_ISSUES.md)，与本次规则改动无关 |
+| 真机隔离套件 | test8 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，无残留规则，临时文件已删除 |
+
+未覆盖：其他机型与网络；只在 App 内更新运行组件（开机早期阻断仍用引导里的旧规则）；经界面复测。
+
+<a id="cleanup-470-test9"></a>
+### test9：按审查调整 HOLD 插入顺序（P08）
+
+2027-01-01，本地测试包 test9，未发布，版本号不变。Neon 审查 test8 后，HOLD 改为先补齐缺失的普通拒绝、再补重置，都按倒序插到链首（[P08](../KNOWN_ISSUES.md)）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `f4163821c6452acf`，分离包 `643e47de284466a6`，APK `5c81d57962a6d718`（证书 `8c7b06c0539fc7ca`）。相比 test8 只换了 `protection`（`5b753e97f9a21af9`，运行组件与引导两份相同）及校验文件 |
+| 主机测试 | protection crate 11/11。新增的模拟 iptables 用例覆盖 HOLD 加启用全流程、旧版 HOLD 升级、重置装不上时的兜底，后两项对 test8 的实现失败 |
+| 真机升级 | 自 test8：`adb install -r` 装 App，`ksud module install` 分离包并重启，开机后 running、`update_phase=confirmed`，两份 `protection` 均为 test9 哈希 |
+| P08 复测 | 保护一个测试应用，运行规则顺序同 test8。停 TUN 后 IPv4、IPv6 地址均约 0.8 毫秒被拒；域名 5.11～5.13 秒，余下是系统 DNS 等 IPv6 服务器超时，Root 解析同样约 5.2 秒。TUN 运行和重新启动后受保护应用经代理正常 |
+| 开机早期阻断 | 只保护应用时重启：开机 6.8 秒即可观察，IPv4、IPv6 的 HOLD 均为重置在前、普通拒绝在后，其间受保护应用 0.6 毫秒被拒；15.8 秒装好运行规则，16.5 秒撤下 HOLD，18.3 秒 running。启动时 HOLD 短暂重新挂上，28 秒时已撤下，受保护应用经代理 204 |
+| 严格 DNS | 运行规则 6 条，顺序同 test8，保护就绪三项均为真。TCP 853 的 IPv4、IPv6 连接 0.7～1.0 毫秒被拒，受保护应用经代理 204，新域名解析为 fake-ip。未在严格 DNS 下重启（[P09](../KNOWN_ISSUES.md)） |
+| 真机隔离套件 | test9 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，无残留规则，临时文件已删除 |
+
+<a id="cleanup-470-test10"></a>
+### test10：开机恢复保护重试（P09）
+
+2027-01-01，本地测试包 test10，未发布，版本号不变。运行组件 `boot` 恢复防泄漏规则失败时重试，最多 10 次、间隔 1 秒，每次先重新挂上 HOLD；原因与取证见[下节](#p09-diag)和 [P09](../KNOWN_ISSUES.md)。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `04c38447cac9ff22`，分离包 `fbc7dfd321e8ef37`，APK `58e26e0873deeb49`（证书 `8c7b06c0539fc7ca`）。运行包相比 test9 只改了 `control.sh`、`protection.sh` 及校验文件，`protection` 与引导副本均不变（`5b753e97f9a21af9`）；引导 `service.sh` 与 test9 相同，不含诊断代码。模块更新说明在 test10 之后加了一句，只改 App 内文字 |
+| 主机测试 | protection-lifecycle-check.sh 在 dash、bash 下通过：一次成功不写日志；前两次失败、第三次成功并记日志；HOLD 或启用持续失败时重试 10 次、每次之间等待并报告原错误。hotspot-guard-check.sh 补上新函数的桩。control.sh 的 7 个主机套件在 dash、bash 下通过，Python 81 项通过（本机跳过 2 项）；split-dispatch、split-session、split-watch 在 macOS 上改动前后同样失败（BSD sed、`/usr/bin/sh`），在 CI（Linux）运行 |
+| 真机升级 | 自 test10-diag：`adb install -r` 装 App，`ksud module install` 分离包并重启，引导换回正式的 `service.sh` |
+| 严格 DNS 重启 | 严格 DNS 加保护一个测试应用，重启 4 次。安装后的第一次开机由引导以 `start` 启动新运行组件，不经 `boot`，当时 `start` 只恢复一次保护，恰好没撞上（Neon 审查指出，test11 修正）；其余 3 次模块日志均为第 1 次「protection firewall has lost priority or is held」、约 2 秒后第 2 次成功。4 次都在开机 20.2～22.3 秒 running，`supervised-boot` 为本次开机，IPv4、IPv6 的 OUTPUT 均为保护锚点在最前、HOLD 已撤、运行规则 6 条，`protection-degraded` 不存在 |
+| 只保护应用重启 | 1 次：第 1 次同样失败、第 2 次成功，23.5 秒 running，运行规则 2 条 |
+| 关闭保护重启 | 恢复原策略（无受保护应用）后 1 次：17.6 秒 running，无保护规则 |
+| P08 | 严格 DNS 加保护时停 TUN，受保护应用的 IPv4、IPv6 地址 1.2～1.5 毫秒被拒，重新启动 4.6 秒 running |
+| 厂商链 | `zte_fw_o` 只跳到按应用限制联网的两条链（当时为空），`zte_fw_gms` 只有 RETURN，`oem_out` 只跳到一条空链，没有放行规则 |
+| 真机隔离套件 | test10 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，无残留规则，诊断文件与临时文件已删除 |
+
+未覆盖：其他机型的厂商防火墙；只在 App 内更新运行组件后重启（改动在运行组件，预期同样生效）；经界面复测。
+
+<a id="cleanup-470-test11"></a>
+### test11：按审查只重试竞态（P09）
+
+2027-01-01，本地测试包 test11，未发布，版本号不变。Neon 审查 test10 后：只重试三种防火墙竞态错误，其他错误第一次就失败；输掉竞态后立即把 HOLD 放回最前；运行组件的 `start` 与 `boot` 共用同一重试（[P09](../KNOWN_ISSUES.md)）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `7a1d0b001e196fa3`，分离包 `fb6b837eaa31f626`，APK `b051d053260288b4`（证书 `8c7b06c0539fc7ca`）。运行包相比 test10 只改了 `control.sh`、`protection.sh` 及校验文件，引导不变 |
+| 主机测试 | protection-lifecycle-check.sh、hotspot-guard-check.sh 在 dash、bash 下通过，新增用例见 [P09](../KNOWN_ISSUES.md)。在临时副本里逐一试了 7 种错误改法（重试所有错误、不补挂 HOLD、`start` 只试一次、不丢弃标准输出、等待 60 秒、11 次、`boot` 失败后继续），都被测试发现。control.sh 的 7 个主机套件在 dash、bash 下通过，Python 81 项通过（本机跳过 2 项） |
+| 刷包后首次开机 | 先开严格 DNS 加保护一个测试应用，再 `adb install -r` 装 App、`ksud module install` 分离包并重启。首次开机经 `start` 一次成功，23.4 秒 running，之后 `phase=confirmed`，运行组件为 test11，没有回滚 |
+| 严格 DNS 重启 | 再重启 3 次：第 1 次两次报「protection firewall has lost priority or is held」、一次报「protection HOLD must precede activation」，均约 2 秒后第 2 次成功；20.3～21.4 秒 running，`supervised-boot` 为本次开机，运行规则 6 条，HOLD 已撤 |
+| 手动启动竞态 | 停 TUN 后新建一条空的测试链，每 0.2 秒把它插到 OUTPUT 最前、共 10 次，其间启动 TUN：模块日志第 1 次优先级检查失败、第 2 次成功，启动 3.1 秒返回。之后测试链全部删除，保护就绪三项均为真 |
+| 永久错误 | 严格 DNS 下临时把私人 DNS 默认模式改为自动后启动：第一次就失败，报私人 DNS 冲突和原提示，无重试行，整条命令 2.3 秒；其间受保护应用 1.2 毫秒被拒。改回原值后启动正常 |
+| 关闭保护重启 | 恢复原策略后 1 次：18.4 秒 running，无保护规则，`phase=confirmed` |
+| 真机隔离套件 | test11 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，私人 DNS 设置与测试前相同，无残留规则和测试链，临时文件已删除 |
+
+未覆盖：刷包后首次开机撞上竞态（这次没撞上，只有主机测试）；其他机型的厂商防火墙；经界面复测。
+
+<a id="cleanup-470-test12"></a>
+### test12：开机失败写入模块日志
+
+2027-01-01，本地测试包 test12，未发布，版本号不变。引导 `service.sh` 把开机的 `run takeover`、第二次开机早期阻断和 `run boot` 包在 `step` 里：失败时把命令、退出码和错误输出的最后 20 行写入模块日志，成功时不写，开机流程不变（[P09](../KNOWN_ISSUES.md) 剩余风险）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包与 test11 逐字节相同（`7a1d0b001e196fa3`），分离包 `391d90194b02dac5`，APK `3f38ff848579f2ed`（证书 `8c7b06c0539fc7ca`）。只改了引导 `service.sh` 及校验文件 |
+| 主机测试 | 新增 split-service-check.sh（CI 用 bash）：成功不写日志、标准输出不变；失败记下命令、退出码和错误末尾，退出码原样返回；长错误只留最后 20 行；`set -e` 下失败仍会停。不写日志、吞掉退出码、不截断这 3 种错误改法都会让它失败 |
+| 正常开机 | 原策略下刷入重启：18.9 秒 running，`phase=confirmed`，模块日志无「Boot step」行，临时错误文件已删 |
+| 开机失败 | 严格 DNS 加保护一个测试应用，并打开系统私人 DNS（`private_dns_mode` 改为自动）后重启：模块日志记下「Could not restore the application protection: 严格 DNS 需要先在系统设置中关闭私人 DNS。」和「Boot step "run boot" failed (exit 1): 严格 DNS 需要先在系统设置中关闭私人 DNS。 无法恢复防泄漏规则。」，只试一次；TUN 未启动，HOLD 6 条，受保护应用 0.8 毫秒被拒。先试的 `private_dns_default_mode` 开机时被系统改回关闭，没有造成冲突，那次开机撞上竞态、第 2 次成功 |
+| 恢复 | 删除 `private_dns_mode`（回到未设置），启动 TUN，恢复原策略 |
+
+删除私人 DNS 设置后立即启动，第一次报「操作进行中」，记为 [M24](../KNOWN_ISSUES.md)，见 [test13](#cleanup-470-test13)。
+
+<a id="cleanup-470-test13"></a>
+### test13：启动等锁（M24）
+
+2027-01-01，本地测试包 test13，未发布，版本号不变。运行组件的 `start` 与 `boot`、`stop` 一样，模块动作锁被占时最多等约 3 秒（[M24](../KNOWN_ISSUES.md)）。
+
+| 检查 | 结果 |
+|---|---|
+| 构建 | 运行包 `82664a9fd092625c`，分离包 `bd114367c6e53f9e`，APK `50329bf2c2a6a697`（证书 `8c7b06c0539fc7ca`）。运行包相比 test12 只改了 `control.sh` 及校验文件，引导 `service.sh` 与 test12 相同。模块更新说明里 M24 和开机失败日志两处文字在 test13 之后加入，只改 App 内文字 |
+| 主机测试 | hotspot-guard-check.sh 新增：`start` 等锁，锁一直被占时报原提示、不启动；对 test12 的 control.sh 失败。control.sh 的 7 个主机套件在 dash、bash 下通过，split-service 通过 |
+| 复现（test12） | 严格 DNS 加保护一个测试应用，TUN 停止时打开私人 DNS，8 秒后保护降级；删除设置后立即以 Root 启动：第一次「Another MinClash operation is in progress or flock is unavailable.」，1 秒后第二次成功 |
+| 复测（test13） | 同样步骤 3 轮，第一次启动均成功，随后 running |
+| 刷包后首次开机 | 保持严格 DNS 加保护刷入 test13：23.1 秒 running，`phase=confirmed`，运行组件为 test13 |
+| 关闭保护重启 | 恢复原策略后 1 次：18.3 秒 running，无保护规则 |
+| 真机隔离套件 | test13 运行包：real-core、baseline、runtime、integration、lifecycle、hotspot、routes 全部通过，日志无设备标识 |
+| 恢复 | 恢复原策略，摘要 `79eaa7ad51d0`，私人 DNS 设置与测试前相同（未设置，默认关闭），无残留规则，临时文件已删除 |
+
+未覆盖：看门狗修复超过 3 秒的情况。经界面复测见下节。
+
+<a id="cleanup-470-test13-ui"></a>
+### test13 界面回归
+
+2027-01-01，Neon 在同一台手机上按方案经 App 界面操作 test13（方案与原始报告在本地 `build/device-test-1.4.0/test13/`，未入库）。受保护的是一个第三方测试应用，以其 UID 加 inet 组发请求。
+
+| 检查 | 结果 |
+|---|---|
+| 版本与说明 | 模块 1.4.0 r57，内核「Rust 内核 · meow-rs」，不提示更新或重装。模块更新说明含 P07、M23、P08、P09 的内容；M24 一句是在 test13 之后加入的，这个包里没有 |
+| 保护开启与切换（M23） | 开启 1 次、切换出口往返 6 次，均停在「保护已就绪」，0 次误报；受保护应用访问两个地址各 3/3 成功，运行规则各 2 条 |
+| 停 TUN（P08） | 受保护应用 IPv4 地址 0.74 毫秒、IPv6 地址 0.99 毫秒、域名 5.19 秒失败（退出码 7），0 泄漏；Root 直连成功。点启动 3.1 秒 running，3.8 秒受保护应用恢复 |
+| 开启保护重启（P09） | 只保护应用重启 2 次、严格 DNS 重启 1 次，均自动 running（18.4～20.4 秒），其中 2 次模块日志为第 1 次失败、第 2 次成功 |
+| 严格 DNS（P07） | 开启严格 DNS 和「允许先查询代理服务器地址」后无「未就绪」，主选择组测速 3/3 成功（86～101 毫秒），运行规则各 6 条；关闭后仍「保护已就绪」 |
+| 私人 DNS 冲突后启动（M24） | 3 轮：冲突时页面提示「严格 DNS 未就绪 · 请关闭系统『私人 DNS』」，受保护应用被拦；删除设置后立即点启动，3/3 一次成功（5.5～6.4 秒 running），0 次「另一项模块操作仍在进行」 |
+| 日常操作 | 切换节点并换回、按应用分流增删两次热更新（`core.pid` 不变）、连续停启 TUN 3 轮（停 0.9～1.2 秒，启动 3.1～3.4 秒 running），均无错误提示 |
+| 订阅更新 | 服务商返回 HTTP 400，页面如实提示，不计失败 |
+| 恢复 | 保护关闭、受保护应用为 0、开发中功能关闭，策略摘要 `79eaa7ad51d0`，私人 DNS 未设置、默认关闭，无残留规则和临时文件，TUN 运行 |
+
+未覆盖：从 4.6.12 升级（测试机已是 4.7.0，降级需卸载，test5 已测）；其他机型。
+
+<a id="p09-diag"></a>
+### P09：开启保护后重启，TUN 没有自动启动
+
+2027-01-01，同一台手机。诊断包 test10-diag：运行包与 test9 相同（`f4163821c6452acf`），分离包 `547d1e1fa04ea289`、APK `f5fb2ef73376c889` 只在引导 `service.sh` 里加了记录，把开机 `run boot` 前后的状态、`protection-degraded`、私人 DNS 设置、OUTPUT 链前几条跳转、HOLD 与运行规则条数，以及 `run boot` 的错误输出和退出码写入单独的诊断文件，不改流程。测完刷入 test10 替换，诊断文件已删除。
+
+| 时点（开机后） | 记录 |
+|---|---|
+| 约 13.5 秒，`run boot` 前 | 状态 `waiting_network`（上次关机时写下），`protection-degraded` 存在，私人 DNS 关闭。OUTPUT：HOLD、`zte_fw_gms`、HOLD（HOLD 跳转出现两次）；HOLD 6 条，运行规则 0 条 |
+| `run boot` | 错误输出「protection firewall has lost priority or is held」「无法恢复防泄漏规则。」，退出码 1 |
+| 约 16.5 秒，`run boot` 后 | IPv4 OUTPUT：`zte_fw_o`、HOLD、保护锚点；IPv6 OUTPUT：`zte_fw_o`、保护锚点、HOLD。HOLD 与运行规则各 6 条，`supervised-boot` 为空，内核未启动 |
+| 对照：关闭保护重启 | `run boot` 退出码 0，15.4 秒进入启动 |
+
+<a id="p08-probe"></a>
+### P08：停 TUN 后受保护应用失败偏慢
+
+2027-01-01，同一台手机，test7 运行组件。以 Root 提交只保护一个第三方测试应用的策略（不开严格 DNS），以该应用的 UID 加 inet 组运行 curl。每个阶段各测一次，域名每次用未访问过的，同时以 Root 解析作对照。测完恢复原策略，摘要与测试前一致，无残留规则，临时文件已删除。
+
+| 阶段 | IPv4 地址 | IPv6 地址 | 访问过的域名 | 新域名 | Root 解析新域名 |
+|---|---|---|---|---|---|
+| TUN 运行 | 0.41 秒成功 | 经 TUN，TLS 失败（IPv6 上游问题，与阻断无关） | 0.52 秒成功 | 0.41 秒成功 | 6 毫秒 |
+| 停 TUN 后立即 | 2 毫秒被拒 | 1.01 秒被拒 | 解析 5.19 秒，共 7.24 秒被拒 | 解析 5.09 秒，共 13.3 秒被拒 | 5.24 秒 |
+| 停 TUN 20 秒后 | 2 毫秒被拒 | 1.02 秒被拒 | 解析 5.36 秒，共 7.39 秒被拒 | 解析 5.23 秒，共 9.3 秒被拒 | 5.10 秒 |
+| 重新启动 TUN | 0.42 秒成功 | 同运行时 | 0.83 秒成功 | 1.21 秒成功 | 6 毫秒 |
+
+系统解析器的 Wi-Fi DNS 统计：IPv6 服务器 64 次中 19 次超时，IPv4 服务器 38 次全部成功，单次超时 5 秒。
+
+拒绝方式对照：以不属于任何应用的临时 UID 在 OUTPUT 首位加规则，测完删除，OUTPUT 链与测试前一致。
+
+| 规则 | IPv6 三次 | IPv4 两次 | 内核计数 |
+|---|---|---|---|
+| `-j REJECT`（ICMP 端口不可达） | 1.03、1.00、1.01 秒 | 1.5、2.0 毫秒 | 每次 `LockDroppedIcmps` 加 1，IPv6 每次 `TCPSynRetrans` 加 1 |
+| TCP 用 `--reject-with tcp-reset`，其他用 ICMP | 2.1、2.1、1.5 毫秒 | 1.2、1.9 毫秒 | 无丢弃、无重发 |
+
+结论见 [P08](../KNOWN_ISSUES.md)。UDP 对照所用的 `nc` 未能退出，被手动结束，未得到结果。
+
 <a id="release-4612"></a>
 ## 4.6.12 发布包复核
 
@@ -470,19 +699,21 @@ Wi-Fi 恢复后，客户端约 0.5 至 1.7 秒恢复。抽查时客户端连接�
 
 ### 持续集成（CI）
 
-[.github/workflows/ci.yml](../.github/workflows/ci.yml) 在推送 main、PR 和手动触发时运行，只做主机检查，不编译 APK、不编译 meow-rs，也不连接设备。
+[.github/workflows/ci.yml](../.github/workflows/ci.yml) 在推送 main、PR 和手动触发时运行，只做主机检查，不打包 APK、不编译 meow-rs，也不连接设备。
 
 | 任务 | 内容 |
 |---|---|
 | meow-rs fork source | [ci_meow_source_check.py](ci_meow_source_check.py) 按 `build_rust_core.py` 的固定提交和摘要下载 fork 源码，核对与模块共享的保护策略文件，再用 `rustc --test` 运行读取 fork 文件的 socket_table、udp_burst、udp_ingress。2027-01-01 起替代原补丁套用检查。 |
 | Rust helpers unit tests | 在 Linux 上用 `rustc --edition=2024 --test` 编译运行 `socket-request`、`live-profile`、`supervisor`，再对 `protection` 执行 `cargo test --locked`。 |
-| Module shell scripts | `module/*.sh` 与 `module.prop` 不得含 CRLF，`module/*.sh` 须通过 `bash --posix -n`。 |
+| Module shell scripts | `module/*.sh`、`module.prop`、引导与试运行脚本不得含 CRLF；模块与引导脚本须通过 `bash --posix -n` 和 `dash -n`，`tests/*.sh` 须通过 `bash -n`。[ci_module_shell.sh](ci_module_shell.sh) 在 dash 与 bash 下各跑一遍 control.sh 的主机套件（配置替换、保护生命周期、TCP 保活、热点转发、游戏兼容、热点阻断、引导卸载），再用 bash 跑分离式引导的 split-dispatch 与 split-session。4.7.0 候选起。 |
+| App compile and JVM checks | 安装 Android Platform 36 与 Build Tools 36.0.0，按 build.py 用 aapt2 生成 R.java，javac 以 Java 17 编译全部 App 源码。[ci_jvm_checks.py](ci_jvm_checks.py) 逐个编译运行 48 个主机 JVM 检查，SnakeYAML 2.5 与 org.json 20240303 按 SHA-256 固定。需要设备的 Android*Check，以及依赖 experiments/ 源码或分离包产物的 4 个检查列为未运行。编译出的 App 导出 MANAGER_STATUS.sh，交给 manager-status-check.py。4.7.0 候选起。 |
+| Packaging and split runtime tests | test_build、test_split、test_dual_core_memory（手机与共享两个 meow 实例）、test_leak_check、test_share_guard、test_share_probe，以及安装回执检查 manager-receipt-check.py（M20）。4.7.0 候选起。 |
 
 2026-12-31 本机（macOS、rustc 1.100.0）预检：补丁脚本通过，人为改掉一处上游锚点后按预期报错。`socket-request` 3/3、`supervisor` 69/69、`protection` 7/7 通过。`live-profile` 依赖仅在 Linux 和 Android 启用的代码，本机只对 `aarch64-linux-android` 做了类型检查，三个入口均无错误。脚本换行和语法检查通过。
 
 2027-01-01 [PR #1](https://github.com/givsk983/MinClash/pull/1) 首次运行（ubuntu-latest x86_64，rustc 1.101.0），三项全部通过。`socket-request` 9/9（含 6 项仅在 Linux 启用的原生测试），`live-profile` 69/69，`supervisor` 69/69，`protection` 7/7。
 
-未覆盖：Java 检查、APK 构建、meow-rs 编译与单测、`tests/` 下需 Root、设备或网络命名空间的脚本，以及全部真机场景。
+4.7.0 候选前未覆盖 Java 检查和打包测试，见[4.7.0 清理](#cleanup-470)。仍未覆盖：APK 打包与签名、meow-rs 编译与单测、需要原生路由助手、Root、设备或网络命名空间的脚本（在真机上用 android-supervisor-isolated.py 运行），以及全部真机场景。
 
 ### meow-rs 改用 fork 构建
 

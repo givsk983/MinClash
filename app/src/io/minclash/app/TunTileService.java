@@ -98,7 +98,6 @@ public final class TunTileService extends TileService {
                     if (!canToggle(current)) throw new IOException("TUN prerequisites unavailable");
                     if (start) {
                         if (RoutingMutations.recoverPending(this)) current = Module.status();
-                        current = ExperimentalFeatures.reconcile(this, current);
                         if (new RoutingStore(this).reconcileDns(current)) throw new IOException("请先在 App 中重新应用 DNS 查询出口。");
                     }
                     Module.run(start ? Module.Command.START : Module.Command.STOP, null);

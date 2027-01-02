@@ -12,14 +12,10 @@ mark_owned() {
 
 begin_route_session() {
     route_journal=0
-    if [ "$1" = rust ]; then
-        printf 'v1 %s\n' "$BOOT_ID" > "$DATA/routes-intent.new" &&
-            mv -f "$DATA/routes-intent.new" "$DATA/routes-intent" || return 1
-        mark_owned routes-journaled || return 1
-        route_journal=1
-    else
-        rm -f "$DATA/routes-intent" "$DATA/routes-journaled" || return 1
-    fi
+    printf 'v1 %s\n' "$BOOT_ID" > "$DATA/routes-intent.new" &&
+        mv -f "$DATA/routes-intent.new" "$DATA/routes-intent" || return 1
+    mark_owned routes-journaled || return 1
+    route_journal=1
     mark_owned routes-owned
 }
 
@@ -49,8 +45,6 @@ game_binding() {
 # incomplete dump or an uncertain ACK must never trigger a second write.
 routing_native() {
     routing_reply=unsupported
-    # The optional Go comparison core installs a different policy layout.
-    if [ "$1" = ready ] && [ "${backend:-${status_backend:-}}" = go ]; then return 0; fi
     if [ "$IP" = /system/bin/ip ] && [ -x "${SUPERVISOR:-}" ] &&
        [ "$IFACE:$TABLE:$FIRST_RULE:$LAST_RULE" = minclash0:20882:8800:8810 ] &&
        [ "${TETHER_DNS_RULE:-8795}:${FORWARD_RULE:-8799}" = 8795:8799 ]; then
@@ -193,13 +187,12 @@ tun_ready_for_uplink() {
 }
 
 ensure_tun_routes() {
-    if [ "$1" = rust ]; then rust_trial_routes "$2" || return 1; fi
-    tun_ready_for_uplink "$2"
+    rust_trial_routes "$1" || return 1
+    tun_ready_for_uplink "$1"
 }
 
 native_core_layout() {
-    [ -x "${SUPERVISOR:-}" ] && [ "${CORE:-}" = "${MODDIR:-}/bin/mihomo" ] &&
-        [ "$SOCKET" = "$DATA/control.sock" ] && [ "$LOG" = "$DATA/core.log" ]
+    [ -x "${SUPERVISOR:-}" ] && [ "$SOCKET" = "$DATA/control.sock" ] && [ "$LOG" = "$DATA/core.log" ]
 }
 
 # Keep the last acknowledged restore bit for the single-call worker.
@@ -246,16 +239,11 @@ launch_core() {
         return 0
     fi
 
-    # Compatibility for nonstandard launchers and custom core paths.
+    # Compatibility for nonstandard launchers and test layouts.
     shell_child=1
-    if [ "$backend" = rust ]; then
-        MINCLASH_GAME_COMPAT="$game_compat" \
-        MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
-            "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
-    else
-        SKIP_SYSTEM_IPV6_CHECK=1 MINCLASH_TCP_KEEPALIVE="${MINCLASH_TCP_KEEPALIVE:-}" MINCLASH_WEBRTC_APPS="${MINCLASH_WEBRTC_APPS:-}" \
-            "$CORE" -d "$DATA" -f "$PROFILE" -ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
-    fi
+    MINCLASH_GAME_COMPAT="$game_compat" \
+    MINCLASH_DNS_DIR="$DATA/rust-trial" MINCLASH_TCP_KEEPALIVE="$MINCLASH_TCP_KEEPALIVE" MINCLASH_WEBRTC_APPS="$MINCLASH_WEBRTC_APPS" \
+        "$MODDIR/rust-trial.sh" -d "$DATA/rust-trial" -f "$DATA/rust-trial/profile.yaml" --ext-ctl-unix "$SOCKET" </dev/null >> "$LOG" 2>&1 5>&- 8>&- &
     child=$!
     save_pid core "$child" && return 0
     kill -TERM "$child" 2>/dev/null || :

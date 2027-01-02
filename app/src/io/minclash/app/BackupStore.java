@@ -97,13 +97,9 @@ final class BackupStore {
         if (!before.installed() || !before.enabled || before.phase() != Module.Phase.STOPPED) {
             throw new IOException("请先安装并启用模块、停止 TUN，再恢复备份。");
         }
-        // Validate for the installed backend before writing the recovery journal or preferences.
-        if (before.runtime.rustStandalone()) RustCompatibility.checkOverrides(data.state());
-        routing.checkExperimentalAccess(data.state());
-        for (RoutingStore.State profile : data.inactiveProfiles()) {
-            if (before.runtime.rustStandalone()) RustCompatibility.checkOverrides(profile);
-            routing.checkExperimentalAccess(profile);
-        }
+        // Validate for meow before writing the recovery journal or preferences.
+        RustCompatibility.checkOverrides(data.state());
+        for (RoutingStore.State profile : data.inactiveProfiles()) RustCompatibility.checkOverrides(profile);
         byte[] coreProfile = before.profile ? Module.readProfile() : null;
         if (!stamp(before, coreProfile).equals(expectedStamp)) throw new IOException("预览后本机配置或设置已变化，请重新选择备份并预览。");
         RestoreSnapshot snapshot = new RestoreSnapshot(routing.snapshot(), coreProfile, managedSettings());

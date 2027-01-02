@@ -6,7 +6,7 @@ protection_has_state() {
         [ -e "$DATA/protection-owned" ] || [ -L "$DATA/protection-owned" ]
 }
 
-protection_available() { [ -x "$MODDIR/bin/protection" ] || [ -x "$CORE" ]; }
+protection_available() { [ -x "$MODDIR/bin/protection" ]; }
 
 protection_command() {
     case "$1" in
@@ -14,20 +14,41 @@ protection_command() {
     esac
     if [ -x "$MODDIR/bin/protection" ]; then
         "$MODDIR/bin/protection" "$DATA" "$1" 8>&- 9>&-
-    elif [ -x "$CORE" ]; then
-        "$CORE" -minclash-protection "$1" 8>&- 9>&-
     else
         printf '%s\n' 'The MinClash protection helper is unavailable.' >&2
         return 1
     fi
 }
 
+# Vendor firewalls still insert OUTPUT jumps early in boot. One that lands
+# while activation runs fails its priority check, and TUN then stayed off for
+# the whole boot (P09). Only that race is retried; any other error needs the
+# user and fails at once. A lost race can leave HOLD below the vendor jump or
+# already released, so HOLD goes back on top before the wait.
+restore_protection() {
+    local attempt=1 error
+    while ! error=$({ protection_command hold && protection_command activate; } 2>&1 >/dev/null); do
+        case "$error" in
+            *'has lost priority or is held'*|*'HOLD must precede activation'*|*'unexpected protection firewall rules'*)
+                protection_command hold >/dev/null 2>&1 || :
+                if [ "$attempt" -lt 10 ]; then
+                    log "Retrying the application protection (attempt $attempt): $error" || :
+                    attempt=$((attempt + 1))
+                    sleep 1
+                    continue
+                fi ;;
+        esac
+        log "Could not restore the application protection: $error" || :
+        printf '%s\n' "$error" >&2
+        return 1
+    done
+    if [ "$attempt" -gt 1 ]; then log "Restored the application protection on attempt $attempt." || :; fi
+    return 0
+}
+
 set_protection() {
-    local was_running=0 backend=go
+    local was_running=0
     read_pid daemon >/dev/null && was_running=1
-    if [ "$was_running" = 1 ] && command -v rust_trial_active >/dev/null 2>&1 && rust_trial_active; then
-        if [ -f "$MODDIR/rust-default" ]; then backend=auto; else backend=rust; fi
-    fi
     if [ "$1" = set ]; then
         [ ! -f "$DATA/hotspot-on" ] || fail '请先关闭热点共享代理，再启用应用防泄漏保护。'
         [ ! -e "$DATA/share/on" ] || fail '请先关闭独立网络共享，再启用应用防泄漏保护。'
@@ -46,6 +67,6 @@ set_protection() {
     fi
     rm -f "$DATA/protection-degraded"
     if [ "$was_running" = 1 ]; then
-        start manual prepared "$backend"
+        start manual prepared
     fi
 }

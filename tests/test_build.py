@@ -10,6 +10,8 @@ import zipfile
 
 import build
 
+ROOT = Path(build.__file__).resolve().parent
+
 
 class ModuleBuildCheck(unittest.TestCase):
     def test_selection_provider_and_transfer_exclusions(self):
@@ -97,7 +99,6 @@ class ModuleBuildCheck(unittest.TestCase):
             patch.object(build, "download"),
             patch.object(build, "build_apk", side_effect=fake_build_apk),
             patch.object(build, "ndk_clang", side_effect=AssertionError("App-only build asked for NDK")),
-            patch.object(build, "build_mihomo", side_effect=AssertionError("App-only build rebuilt Mihomo")),
             patch.object(build, "build_module", side_effect=AssertionError("App-only build repackaged module")),
             patch("sys.argv", ["build.py", "--module-zip", str(self.module), "--module-sha256", digest.upper()]),
             contextlib.redirect_stdout(io.StringIO()),
@@ -146,8 +147,6 @@ class ModuleBuildCheck(unittest.TestCase):
 
     def test_default_build_embeds_production_split_and_exports_runtime(self):
         data = self.make_module()
-        source = self.root / "mihomo-source.tar.gz"
-        source.write_bytes(b"core source")
         output = self.root / "dist"
 
         def fake_build_apk(yaml_jar, license_path, module_archive, keystore, release, output):
@@ -159,7 +158,6 @@ class ModuleBuildCheck(unittest.TestCase):
             patch.object(build, "download"),
             patch.object(build, "build_apk", side_effect=fake_build_apk),
             patch.object(build, "ndk_clang"),
-            patch.object(build, "build_mihomo", return_value=(None, None, source)) as core_builder,
             patch.object(build, "build_default_rust", return_value=self.root / "rust") as rust_builder,
             patch.object(build, "build_module", return_value=self.module) as module_builder,
             patch.object(build, "session_dex", return_value=b"dex"),
@@ -169,23 +167,20 @@ class ModuleBuildCheck(unittest.TestCase):
         ):
             build.main()
 
-        core_builder.assert_not_called()
         rust_builder.assert_called_once()
-        module_builder.assert_called_once_with(None, None, rust_default=self.root / "rust", standalone=True)
+        module_builder.assert_called_once_with(self.root / "rust", standalone=True)
         split.assert_called_once_with(data, b"dex")
         self.assertEqual((output / (self.module.stem + "-split.zip")).read_bytes(), b"outer")
         self.assertEqual((output / (self.module.stem + "-runtime.zip")).read_bytes(), b"inner")
         with zipfile.ZipFile(output / "MinClash.apk") as apk:
             self.assertEqual(apk.read("assets/minclash-module.zip"), b"outer")
 
-    def test_rust_trial_and_rust_only_modules_use_separate_archives(self):
+    def test_rust_only_and_standalone_modules(self):
         elf = bytearray(64)
         elf[:6] = b"\x7fELF\x02\x01"
         elf[18:20] = (183).to_bytes(2, "little")
-        core = self.root / "mihomo"
-        core.write_bytes(elf + b"go")
-        license_path = self.root / "LICENSE-mihomo.txt"
-        license_path.write_text("Go core license", encoding="utf-8")
+        native = self.root / "native-helper"
+        native.write_bytes(elf + b"helper")
         candidate = self.root / "candidate"
         candidate.mkdir()
         (candidate / "meow").write_bytes(elf + b"rust")
@@ -194,19 +189,18 @@ class ModuleBuildCheck(unittest.TestCase):
         helper = self.root / "minclash-protection"
         helper.write_bytes(elf + b"protection")
         with (
-            patch.object(build, "build_socket_request", return_value=core),
-            patch.object(build, "build_live_profile", return_value=core),
+            patch.object(build, "build_socket_request", return_value=native),
+            patch.object(build, "build_live_profile", return_value=native),
             patch.object(build, "build_protection", return_value=helper),
         ):
-            trial = build.build_module(core, license_path, rust_trial=candidate)
-            normal = build.build_module(core, license_path, rust_default=candidate)
+            isolated_path = build.build_module(candidate)
             with (
                 patch("sys.argv", ["build.py", "--rust-only-module", str(candidate)]),
-                patch.object(build, "build_mihomo", side_effect=AssertionError("Rust-only build invoked Go")),
                 patch.object(build, "assemble", side_effect=AssertionError("Rust-only build invoked APK assembly")),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 build.main()
+
             def embed(yaml, license_file, archive, keystore, release, output):
                 with zipfile.ZipFile(output / "MinClash.apk", "w") as apk:
                     archive.add_to(apk)
@@ -215,46 +209,32 @@ class ModuleBuildCheck(unittest.TestCase):
                 patch.multiple(build, DIST=self.root / "dist", DOWNLOADS=self.root / "downloads"),
                 patch.object(build, "download"),
                 patch.object(build, "build_apk", side_effect=embed),
-                patch.object(build, "build_mihomo", side_effect=AssertionError("Unexpected Go build")),
                 patch("sys.argv", ["build.py", "--rust-only-apk", str(candidate)]),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 build.main()
-            output = self.root / "dist/rust-only"
-            standalone = output / (normal.stem + "-rust.zip")
-            with zipfile.ZipFile(output / "MinClash.apk") as apk:
-                self.assertEqual(apk.read("assets/minclash-module.zip"), standalone.read_bytes())
-                self.assertIn(b"rustOnly=true", apk.read("assets/minclash-module.properties").splitlines())
-            self.assertNotIn("rustOnly", build.read_module_archive(normal).properties)
-            self.assertNotIn("rustOnly", build.read_module_archive(trial).properties)
-            with zipfile.ZipFile(standalone) as package:
-                self.assertTrue({"rust-standalone", "rust-default", "bin/meow", "bin/protection"}
-                                .issubset(package.namelist()))
-                self.assertTrue({"rust-only-test", "bin/mihomo", "LICENSE-mihomo.txt", "MIHOMO-SOURCE.txt"}
-                                .isdisjoint(package.namelist()))
-        self.assertEqual(trial.stem, normal.stem + "-rust-trial")
-        rust_only = normal.with_stem(normal.stem + "-rust-only")
-        with zipfile.ZipFile(rust_only) as isolated:
+        self.assertTrue(isolated_path.stem.endswith("-rust-only"))
+        output = self.root / "dist/rust-only"
+        standalone = output / isolated_path.name.replace("-rust-only.zip", "-rust.zip")
+        with zipfile.ZipFile(output / "MinClash.apk") as apk:
+            self.assertEqual(apk.read("assets/minclash-module.zip"), standalone.read_bytes())
+            self.assertIn(b"rustOnly=true", apk.read("assets/minclash-module.properties").splitlines())
+        scripts = {path.name for path in (ROOT / "module").iterdir()}
+        shared = scripts | {"rust-default", "rust-trial.sh", "bin/meow", "bin/libc++_shared.so", "LICENSE-meow.txt",
+                            "bin/protection", "bin/socket-request", "bin/live-profile"}
+        prop = (ROOT / "module/module.prop").read_bytes()
+        with zipfile.ZipFile(isolated_path) as isolated, zipfile.ZipFile(standalone) as package:
             self.assertIsNone(isolated.testzip())
-            self.assertEqual(isolated.read("bin/meow"), (candidate / "meow").read_bytes())
-            self.assertEqual(isolated.read("bin/protection"), helper.read_bytes())
-            self.assertEqual((isolated.getinfo("bin/protection").external_attr >> 16) & 0o777, 0o755)
-            self.assertTrue({"rust-only-test", "rust-default", "bin/libc++_shared.so", "LICENSE-meow.txt",
-                             "bin/socket-request", "bin/live-profile"}.issubset(isolated.namelist()))
-            self.assertTrue({"bin/mihomo", "LICENSE-mihomo.txt", "MIHOMO-SOURCE.txt"}.isdisjoint(isolated.namelist()))
+            self.assertEqual(set(isolated.namelist()), shared | {"rust-only-test"})
+            self.assertEqual(set(package.namelist()), shared | {"rust-standalone"})
+            for archive in (isolated, package):
+                self.assertEqual(archive.read("module.prop"), prop)
+                self.assertEqual(archive.read("bin/meow"), (candidate / "meow").read_bytes())
+                self.assertEqual(archive.read("bin/protection"), helper.read_bytes())
+                for name in ("bin/protection", "bin/meow", "rust-trial.sh", "control.sh"):
+                    self.assertEqual((archive.getinfo(name).external_attr >> 16) & 0o777, 0o755)
         with self.assertRaisesRegex(RuntimeError, "cannot be embedded"):
-            build.read_module_archive(rust_only)
-        with zipfile.ZipFile(normal) as default, zipfile.ZipFile(trial) as experimental:
-            self.assertIn("rust-default", default.namelist())
-            self.assertIn("rust-trial.sh", default.namelist())
-            self.assertEqual(default.read("bin/protection"), helper.read_bytes())
-            self.assertEqual(default.read("bin/meow"), (candidate / "meow").read_bytes())
-            self.assertEqual(default.read("bin/mihomo"), core.read_bytes())
-            self.assertNotIn("rust-default", experimental.namelist())
-            self.assertEqual(experimental.read("bin/mihomo"), core.read_bytes())
-            self.assertEqual(experimental.read("bin/meow"), (candidate / "meow").read_bytes())
-            self.assertEqual(experimental.read("module.prop"), default.read("module.prop"))
-            self.assertEqual((experimental.getinfo("rust-trial.sh").external_attr >> 16) & 0o777, 0o755)
+            build.read_module_archive(isolated_path)
 
 
 if __name__ == "__main__":

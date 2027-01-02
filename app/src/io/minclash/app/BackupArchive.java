@@ -46,7 +46,7 @@ final class BackupArchive {
         }
 
         private static RoutingStore.State clean(RoutingStore.State profile) {
-            return profile.withBypassedApps(Set.of()).withDnsSettings(profile.dnsSettings().withoutSystem());
+            return profile.withDnsSettings(profile.dnsSettings().withoutSystem());
         }
 
         Data {
@@ -197,7 +197,7 @@ final class BackupArchive {
             rules.put(name, string(applications.get(name), 4096));
         }
         List<PersonalRules.Rule> personal = PersonalRules.parse(version == 1 ? null : object.getJSONArray("personalRules"));
-        Set<String> bypassed = version < 3 ? Set.of() : TunBypass.parse(object.getJSONArray("bypassedApps"));
+        // Versions 3 and 4 may list apps that bypassed TUN. meow has no such exclusion, so the list is ignored.
         String localId = null, localName = null;
         if (version >= 4 && (object.has("localId") || object.has("localName"))) {
             localId = string(object.get("localId"), 64);
@@ -210,7 +210,7 @@ final class BackupArchive {
             ? Profile.normalizePrivateNodes(string(object.get("privateNodes"), Profile.MAX_BYTES)) : "";
         Object nodesEnabled = version >= 4 ? object.opt("privateNodesEnabled") : null;
         if (nodesEnabled != null && !(nodesEnabled instanceof Boolean)) throw new IOException();
-        RoutingStore.State state = new RoutingStore.State(normalized, rules, address, personal, bypassed, localId, localName,
+        RoutingStore.State state = new RoutingStore.State(normalized, rules, address, personal, localId, localName,
             proxyDnsTarget, privateNodes, Boolean.TRUE.equals(nodesEnabled),
             DnsSettings.decode(version >= 4 && object.has("dnsSettings") ? object.getJSONObject("dnsSettings") : null), SubscriptionMix.read(object), Boolean.TRUE.equals(object.opt("privateDns")));
         RoutingStore.render(state);
@@ -239,7 +239,8 @@ final class BackupArchive {
     private static JSONObject writeProfile(RoutingStore.State state) throws Exception {
         JSONObject profile = new JSONObject().put("source", new String(state.source(), StandardCharsets.UTF_8))
             .put("applications", new JSONObject(state.applications())).put("personalRules", PersonalRules.json(state.rules()))
-            .put("bypassedApps", new JSONArray(state.bypassedApps())).put("localId", state.localId()).put("localName", state.localName());
+            // Older Apps require this field in version 3+ backups. It is always empty now.
+            .put("bypassedApps", new JSONArray()).put("localId", state.localId()).put("localName", state.localName());
         if (!state.proxyDnsTarget().isEmpty()) profile.put("proxyDnsTarget", state.proxyDnsTarget());
         if (!state.privateNodes().isEmpty()) profile.put("privateNodes", state.privateNodes());
         if (state.privateDns()) profile.put("privateDns", true);

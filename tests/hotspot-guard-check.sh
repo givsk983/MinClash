@@ -22,11 +22,13 @@ tun_ready() { return 1; }
 tun6_ready() { return 1; }
 protection_available() { return 1; }
 protection_command() { :; }
+restore_reply=0
+restore_protection() { echo restore >> "$DATA/calls"; return "$restore_reply"; }
 webrtc_status() { :; }
 keepalive_status() { :; }
 status_processes() { state=stopped core_session=- status_backend=- hotspot_enabled= sent= received= controller_ready=; }
 lock_fd() { [ "$1" = 9 ]; }
-wait_lock_fd() { [ "$busy" = 0 ]; }
+wait_lock_fd() { echo "wait $*" >> "$DATA/locks"; [ "$busy" = 0 ]; }
 hotspot_preflight() { :; }
 hotspot_offload() { :; }
 hotspot_ensure_offload() { bpf_state=false; }
@@ -64,43 +66,56 @@ status() { view=$(call status); printf '%s\n' "$view" | grep -qx "hotspot_guard=
 
 # Off by default. Existing sharing behavior issues no guard call at all.
 call hotspot-on; sync_hotspot '-4 wlan0'
-expect 'ready ap0;install ap0;' $LINENO
-status 0 off $LINENO
+expect 'ready ap0;install ap0;' "${LINENO:-?}"
+status 0 off "${LINENO:-?}"
 
 # Enabling while sharing is active covers the current downstream at once.
-call hotspot-guard-on; expect 'guard ap0;' $LINENO
-status 1 ready $LINENO
+call hotspot-guard-on; expect 'guard ap0;' "${LINENO:-?}"
+status 1 ready "${LINENO:-?}"
 
 # The guard is confirmed before a new takeover and rechecked every 15 seconds.
 rm "$DATA/hotspot-owned"
-sync_hotspot '-4 wlan0'; expect 'guard -;guard ap0;ready ap0;install ap0;' $LINENO
-clock=105; sync_hotspot '-4 wlan0'; expect 'ready ap0;' $LINENO
+sync_hotspot '-4 wlan0'; expect 'guard -;guard ap0;ready ap0;install ap0;' "${LINENO:-?}"
+clock=105; sync_hotspot '-4 wlan0'; expect 'ready ap0;' "${LINENO:-?}"
 links='ap0
 rndis0'
-clock=106; sync_hotspot '-4 wlan0'; expect 'guard ap0,rndis0;ready ap0,rndis0;' $LINENO
-clock=121; sync_hotspot '-4 wlan0'; expect 'guard -;ready ap0,rndis0;' $LINENO
+clock=106; sync_hotspot '-4 wlan0'; expect 'guard ap0,rndis0;ready ap0,rndis0;' "${LINENO:-?}"
+clock=121; sync_hotspot '-4 wlan0'; expect 'guard -;ready ap0,rndis0;' "${LINENO:-?}"
 
 # Uplink loss, a closed hotspot and session cleanup remove takeover only.
-clock=122; sync_hotspot ''; expect 'clean -;' $LINENO
-links=; clock=123; sync_hotspot '-4 wlan0'; expect '' $LINENO
+clock=122; sync_hotspot ''; expect 'clean -;' "${LINENO:-?}"
+links=; clock=123; sync_hotspot '-4 wlan0'; expect '' "${LINENO:-?}"
 echo "$BOOT_ID" > "$DATA/hotspot-owned"
-with_hotspot_lock 1 clean_hotspot; expect 'clean -;' $LINENO
+with_hotspot_lock 1 clean_hotspot; expect 'clean -;' "${LINENO:-?}"
 [ -f "$DATA/hotspot-guard-state" ]
 
 # Known names are restored at boot, even when TUN does not start by itself.
-unset hotspot_guard_checked; : > "$DATA/boot-off"; call boot; expect 'guard -;' $LINENO
+unset hotspot_guard_checked; : > "$DATA/boot-off"; call boot; expect 'restore;guard -;' "${LINENO:-?}"
+# Boot stops when the application protection cannot be restored (P09).
+restore_reply=1
+if call boot 2>/dev/null; then echo 'Boot went on without the protection'; exit 1; fi
+expect 'restore;fail: 无法恢复防泄漏规则。;' "${LINENO:-?}"
+restore_reply=0
+# A start waits briefly for a protection repair by the watchdog instead of
+# failing at once (M24).
+: > "$DATA/locks"; call start; expect 'start;' "${LINENO:-?}"
+grep -qx 'wait 9 30' "$DATA/locks" || { echo 'start did not wait for the lock'; cat "$DATA/locks"; exit 1; }
+busy=1
+if call start 2>/dev/null; then echo 'start went on without the lock'; exit 1; fi
+expect 'fail: Another MinClash operation is in progress or flock is unavailable.;' "${LINENO:-?}"
+busy=0
 
 # Partial protection is kept and shown. A repeated failure is logged once.
 guard_reply=partial; clock=200
 if guard_hotspot; then exit 1; fi
 clock=220; if guard_hotspot; then exit 1; fi
-expect 'guard -;log;guard -;' $LINENO
-status 1 partial $LINENO
+expect 'guard -;log;guard -;' "${LINENO:-?}"
+status 1 partial "${LINENO:-?}"
 guard_reply=error; clock=240; if guard_hotspot; then exit 1; fi
-status 1 error $LINENO; : > "$DATA/calls"
+status 1 error "${LINENO:-?}"; : > "$DATA/calls"
 
 # A record from another boot proves nothing.
-echo 'older ready' > "$DATA/hotspot-guard-state"; status 1 waiting $LINENO
+echo 'older ready' > "$DATA/hotspot-guard-state"; status 1 waiting "${LINENO:-?}"
 
 # Turning sharing off removes both sets, even if takeover cleanup fails.
 guard_reply=ready; guard_hotspot_now; : > "$DATA/calls"
@@ -108,13 +123,13 @@ echo "$BOOT_ID" > "$DATA/hotspot-owned"; takeover_fails=1
 if call hotspot-off; then exit 1; fi
 case "$(calls)" in *'unguard -;'*) ;; *) echo 'guard left behind'; exit 1 ;; esac
 [ ! -f "$DATA/hotspot-guard-state" ]
-takeover_fails=0; call hotspot-off; expect 'clean -;' $LINENO
-status 1 off $LINENO
+takeover_fails=0; call hotspot-off; expect 'clean -;' "${LINENO:-?}"
+status 1 off "${LINENO:-?}"
 
 # The saved choice applies when sharing is enabled again.
-links=ap0; call hotspot-on; expect 'guard ap0;' $LINENO
-call hotspot-guard-off; expect 'unguard -;' $LINENO
-status 0 off $LINENO
+links=ap0; call hotspot-on; expect 'guard ap0;' "${LINENO:-?}"
+call hotspot-guard-off; expect 'unguard -;' "${LINENO:-?}"
+status 0 off "${LINENO:-?}"
 [ -f "$DATA/hotspot-on" ]
 
 # With no protection at all, enabling fails and restores the previous choice.

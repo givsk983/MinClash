@@ -80,7 +80,7 @@ public final class NodePickerCheck {
 
     private static Map<String, String> index(String yaml, String address, String local) throws Exception {
         var state = new RoutingStore.State(yaml.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-            Map.of(), address, List.of(), Set.of(), local, "", "");
+            Map.of(), address, List.of(), local, "", "");
         return NodeIdentity.index(state, new javax.crypto.spec.SecretKeySpec(new byte[32], "HmacSHA256"));
     }
 

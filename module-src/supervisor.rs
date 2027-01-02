@@ -58,8 +58,8 @@ fn process_status(data: &std::path::Path, boot: &str) -> Option<String> {
         if fields.is_empty() { return absent; }
         let [id, stamp, saved, rest @ ..] = fields.as_slice() else { return None };
         let backend = match rest {
-            [] | ["go"] => "go",
-            ["rust"] => "rust",
+            // A record without a backend predates the field; only Rust remains.
+            [] | ["rust"] => "rust",
             _ => return None,
         };
         if *saved != boot { return absent; }

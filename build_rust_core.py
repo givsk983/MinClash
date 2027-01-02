@@ -1,4 +1,4 @@
-"""Build the pinned Rust Mihomo (meow-rs) Android core from the MinClash fork.
+"""Build the pinned Rust (meow-rs) Android core from the MinClash fork.
 
 The Android port lives as commits on a branch of the fork. To change the core,
 commit to that branch, push it, and update COMMIT and SOURCE_SHA256 here.
@@ -10,22 +10,40 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import tarfile
 import tempfile
 
 from build import BUILD, DOWNLOADS, ROOT, build_lock, download, ndk_clang, sha256
-from build_core import extract_source
 
 
 # Branch minclash/v0.34.2: upstream v0.34.2 (UPSTREAM_COMMIT) plus the Android port.
 REPOSITORY = "givsk983/meow-rs"
-COMMIT = "51f3bd6dbe587734dcedad24a5bedd36f8f1f4c6"
-SOURCE_SHA256 = "a32b4660ef06970068f50a907b09d7da53b159fc99d39c87bd6b37a928a970b1"
+COMMIT = "30529ff4689a498d173f0fb6284368c3b7c0d636"
+SOURCE_SHA256 = "0c8d730084a9fcfe28cc552ada6616db14f136838440af90648d7a3d52ba3a97"
 UPSTREAM_COMMIT = "387a890e4ebf69fec304ca4bda21c833f37a811b"
 UPSTREAM_SHA256 = "e26d2d4762b59e28e78b5763a55bbba474253e0e2aa0c94dc28f119cc15148ca"
 RUST_BUILD = BUILD / "rust-mihomo"
 SOURCE = BUILD / "meow-source"
 # The fork carries a copy of the Root module's protection policy parser.
 SHARED = {"crates/meow-common/src/protection_policy.rs": "module-src/protection/src/policy.rs"}
+
+
+def extract_source(archive, destination, prefix):
+    with tarfile.open(archive) as source:
+        for member in source:
+            if member.name.rstrip("/") == prefix.rstrip("/"):
+                continue
+            if not member.name.startswith(prefix) or not (member.isfile() or member.isdir()):
+                raise RuntimeError(f"Unexpected source archive entry: {member.name}")
+            target = (destination / member.name[len(prefix):]).resolve()
+            if not target.is_relative_to(destination):
+                raise RuntimeError("Source archive path escapes build directory.")
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with source.extractfile(member) as stream, target.open("wb") as output:
+                    shutil.copyfileobj(stream, output)
 
 
 def source_archive(offline=False):

@@ -38,17 +38,21 @@ public final class UpgradePreflightCheck {
         }
         byte[] source = Profile.normalize("rules: ['MATCH,DIRECT']\n".getBytes(UTF_8));
         var apps = Map.of("com.example.chat", "DIRECT");
-        var state = new RoutingStore.State(source, apps, "fixture", List.of(), Set.of());
-        var mtu = new TunSettings("mips", 1360);
+        var state = new RoutingStore.State(source, apps, "fixture", List.of());
+        var mtu = new TunSettings(1360);
         var original = RoutingStore.render(state, mtu);
         for (int version : List.of(1, 2, 3)) {
             var json = RoutingStore.encodeState(state).put("version", version);
-            if (version < 3) json.remove("bypassedApps");
+            // Apps before 4.7.0 saved apps that bypassed TUN in version 3. The list is ignored now.
+            if (version == 3) json.put("bypassedApps", new org.json.JSONArray(List.of("com.example.game")));
             if (version < 2) json.remove("personalRules");
             var migrated = RoutingStore.decodeState(json);
             var saved = RoutingStore.decodeState(RoutingStore.encodeState(migrated));
             byte[] rendered = RoutingStore.render(saved, mtu);
-            check(Arrays.equals(original, rendered) && apps.equals(saved.applications()), "migration " + version);
+            check(Arrays.equals(original, rendered) && apps.equals(saved.applications())
+                && !new String(rendered, UTF_8).contains("com.example.game") && !new String(rendered, UTF_8).contains("stack"),
+                "migration " + version);
+            check(!RoutingStore.encodeState(saved).has("bypassedApps"), "saved state drops the retired bypass list");
             Profile.checkRustOnlyTun(rendered);
         }
         if (args.length == 3) verifyPackage(Path.of(args[0]), Path.of(args[1]), Path.of(args[2]));

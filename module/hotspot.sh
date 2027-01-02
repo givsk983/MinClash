@@ -550,7 +550,7 @@ share_off() {
 share_emergency_off() (
     rm -f "$DATA/share/on" || exit 1
     DATA=$DATA/share IFACE=minclash1 TABLE=20883 SUPERVISOR=
-    SOCKET=$DATA/control.sock PROFILE= CORE=
+    SOCKET=$DATA/control.sock PROFILE=
     if pid=$(read_pid daemon); then
         kill -TERM "$pid" 2>/dev/null || :
         count=0

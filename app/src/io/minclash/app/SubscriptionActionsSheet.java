@@ -82,7 +82,7 @@ final class SubscriptionActionsSheet {
             false, () -> { dismiss.run(); callbacks.openPrivateNodes().run(); });
         rulesGroup.addView(ui.divider(56, 14));
         addRow(ui, rulesGroup, R.drawable.ic_nodes, INFO, INFO_SOFT,
-            "应用分流", "按应用指定代理出口或绕过",
+            "应用分流", "按应用指定代理出口",
             false, () -> { dismiss.run(); callbacks.openAppRouting().run(); });
 
         LinearLayout manageGroup = actionGroup(ui, body, "信息与管理", true);

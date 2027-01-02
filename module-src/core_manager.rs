@@ -188,13 +188,6 @@ mod native {
                     .arg("--ext-ctl-unix");
                 cmd
             }
-            "go" => {
-                let mut cmd = Command::new(root.join("bin/mihomo"));
-                cmd.env("SKIP_SYSTEM_IPV6_CHECK", "1")
-                    .arg("-d").arg(dir).arg("-f").arg(dir.join("config.yaml"))
-                    .arg("-ext-ctl-unix");
-                cmd
-            }
             _ => return None,
         };
         let err = command.arg(dir.join("control.sock")).stdin(Stdio::null()).exec();
@@ -211,7 +204,7 @@ mod native {
     }
 
     pub(in super::super) fn start(args: &[&str]) -> Option<Child> {
-        let [module, data, boot, backend @ ("rust" | "go"), daemon, game @ ("0" | "1"),
+        let [module, data, boot, backend @ "rust", daemon, game @ ("0" | "1"),
              keep @ ("off" | "balanced" | "conservative" | "aggressive")] = *args else { return None };
         let dir = Path::new(data);
         let apps = fs::read_to_string(dir.join("webrtc-active-apps")).ok()?;

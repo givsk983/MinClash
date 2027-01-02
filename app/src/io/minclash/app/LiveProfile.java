@@ -22,7 +22,7 @@ final class LiveProfile {
             : output.contains("MINCLASH_LIVE_UNCHANGED_MODULE")
             ? "模块已停用或正在移除，本次修改尚未应用。请先启用模块。"
             : output.contains("MINCLASH_LIVE_UNCHANGED_REJECTED")
-            ? "Mihomo 拒绝了本次配置，当前连接继续使用原配置。请检查配置后再试。"
+            ? "内核拒绝了本次配置，当前连接继续使用原配置。请检查配置后再试。"
             : "未能完成分流保存前的准备，本次修改尚未应用。请重试；若持续失败，请检查 Root 授权和可用存储空间。";
         return new UnchangedFailure(reason);
     }

@@ -21,34 +21,30 @@ import org.json.JSONObject;
 
 final class AppRouting {
     record Entry(String label, String packageName, String target, boolean installed, boolean system,
-                 boolean launchable, boolean bypassed) {
-        Entry(String label, String packageName, String target, boolean installed, boolean system, boolean launchable) {
-            this(label, packageName, target, installed, system, launchable, false);
-        }
+                 boolean launchable) {
         Entry withChoice(Choice choice) {
-            return new Entry(label, packageName, choice.target(), installed, system, launchable, choice.bypassed());
+            return new Entry(label, packageName, choice.target(), installed, system, launchable);
         }
-        boolean assigned() { return bypassed || !target.isEmpty(); }
+        boolean assigned() { return !target.isEmpty(); }
         boolean userFacing() { return !system || launchable || assigned(); }
     }
 
     record Screen(RoutingStore.State state, List<Entry> applications, List<String> targets,
                   Module.Status status, boolean rootInventory, boolean systemInventoryEmpty, boolean allowRoot) {}
 
-    record Choice(String target, boolean bypassed) {
+    record Choice(String target) {
         String label() {
-            return bypassed ? "绕过 TUN（游戏直连）" : target.isEmpty() ? "跟随订阅规则"
+            return target.isEmpty() ? "跟随订阅规则"
                 : target.equals("DIRECT") ? "直连" : "代理组：" + SubscriptionMix.targetLabel(target);
         }
     }
 
-    static List<Choice> choices(List<String> targets, boolean includeBypass) {
+    static List<Choice> choices(List<String> targets) {
         List<Choice> result = new ArrayList<>();
-        result.add(new Choice("", false));
-        if (targets.contains("DIRECT")) result.add(new Choice("DIRECT", false));
-        if (includeBypass) result.add(new Choice("", true));
+        result.add(new Choice(""));
+        if (targets.contains("DIRECT")) result.add(new Choice("DIRECT"));
         for (String target : new java.util.LinkedHashSet<>(targets)) {
-            if (!target.isEmpty() && !target.equals("DIRECT")) result.add(new Choice(target, false));
+            if (!target.isEmpty() && !target.equals("DIRECT")) result.add(new Choice(target));
         }
         return List.copyOf(result);
     }
@@ -58,9 +54,7 @@ final class AppRouting {
         private final boolean active;
         private final String subscription, localId;
         private final Map<String, String> applications;
-        private final Set<String> bypassed;
         final Map<String, Choice> edits = new TreeMap<>();
-        boolean reapply;
         String filter = AppCategories.APPS;
         String query = "";
 
@@ -70,13 +64,12 @@ final class AppRouting {
             subscription = state.subscription();
             localId = state.localId();
             applications = state.applications();
-            bypassed = state.bypassedApps();
         }
 
-        boolean dirty() { return reapply || !edits.isEmpty(); }
+        boolean dirty() { return !edits.isEmpty(); }
 
         private Choice original(String name) {
-            return new Choice(applications.getOrDefault(name, ""), bypassed.contains(name));
+            return new Choice(applications.getOrDefault(name, ""));
         }
 
         void stage(String name, Choice value) {
@@ -91,7 +84,7 @@ final class AppRouting {
             if (missing.isEmpty()) return entries;
             List<Entry> result = new ArrayList<>(entries);
             for (String name : missing) result.add(new Entry(name, name, applications.getOrDefault(name, ""),
-                false, false, false, bypassed.contains(name)));
+                false, false, false));
             return result;
         }
 
@@ -102,7 +95,7 @@ final class AppRouting {
                 || !java.util.Objects.equals(localId, now.localId())) return false;
             for (var entry : edits.entrySet()) {
                 String name = entry.getKey(), target = entry.getValue().target();
-                if (!original(name).equals(new Choice(now.applications().getOrDefault(name, ""), now.bypassedApps().contains(name)))
+                if (!original(name).equals(new Choice(now.applications().getOrDefault(name, "")))
                         || !target.isEmpty() && !targets.contains(target)) return false;
             }
             return true;
@@ -153,7 +146,7 @@ final class AppRouting {
         static Effect classify(Controller.Mode mode, List<Entry> apps, List<ProtectionPolicy.App> protectedApps,
                                Map<String, LiveConnections.AppIdentity> identities, Set<String> games) {
             List<Entry> ordinary = new ArrayList<>();
-            int guarded = 0, system = 0, bypass = 0, unknown = 0;
+            int guarded = 0, system = 0, unknown = 0;
             String target = "";
             for (Entry app : apps) {
                 String name = app.packageName();
@@ -170,7 +163,6 @@ final class AppRouting {
                     guarded++;
                     target = match.target();
                 } else if (games.contains(name)) system++;
-                else if (app.bypassed()) bypass++;
                 else ordinary.add(app);
             }
             List<String> notes = new ArrayList<>();
@@ -178,7 +170,6 @@ final class AppRouting {
                 ? "防泄漏优先，使用保护出口「" + SubscriptionMix.targetLabel(target) + "」，不可用时阻断。"
                 : guarded + " 个应用优先执行防泄漏策略。");
             if (system > 0) notes.add((apps.size() == 1 ? "" : system + " 个应用") + "由游戏加速兼容接管，使用系统路由。");
-            if (bypass > 0) notes.add(bypass + " 个应用已绕过 TUN。");
             if (unknown > 0) notes.add(unknown + " 个应用无法核对保护身份。");
             return new Effect(mode, List.copyOf(ordinary), String.join("\n", notes));
         }
@@ -219,14 +210,11 @@ final class AppRouting {
     // Pin both the package and the active profile while the user searches the overlay.
     record QuickRule(ForegroundApp.App app, RoutingStore.State state, List<Choice> choices) {
         static QuickRule open(ForegroundApp.App app, RoutingStore.State state) throws IOException {
-            if (state.bypassedApps().contains(app.packageName())) {
-                throw new IOException("此应用已绕过 TUN，请先在「分流规则」中取消绕过。");
-            }
-            return new QuickRule(app, state, AppRouting.choices(state.selectableRoutingTargets(), false));
+            return new QuickRule(app, state, AppRouting.choices(state.selectableRoutingTargets()));
         }
 
         Choice current() {
-            return new Choice(state.applications().getOrDefault(app.packageName(), ""), false);
+            return new Choice(state.applications().getOrDefault(app.packageName(), ""));
         }
 
         Map<String, Choice> edit(Choice choice) throws IOException {
@@ -235,7 +223,7 @@ final class AppRouting {
         }
 
         RoutingStore.ApplyMethod save(Context context, Choice choice, boolean allowRestart) throws Exception {
-            return new RoutingStore(context).saveAppRouting(new RoutingStore.SavedProfile(state, -1), edit(choice), false, allowRestart);
+            return new RoutingStore(context).saveAppRouting(new RoutingStore.SavedProfile(state, -1), edit(choice), allowRestart);
         }
     }
 
@@ -258,14 +246,11 @@ final class AppRouting {
             Map<String, Entry> entries = new TreeMap<>();
             for (Entry app : inventory.entries()) {
                 entries.put(app.packageName(), new Entry(app.label(), app.packageName(),
-                    state.applications().getOrDefault(app.packageName(), ""), true, app.system(), app.launchable(), state.bypassedApps().contains(app.packageName())));
+                    state.applications().getOrDefault(app.packageName(), ""), true, app.system(), app.launchable()));
             }
             for (Map.Entry<String, String> rule : state.applications().entrySet()) {
                 entries.putIfAbsent(rule.getKey(), new Entry(rule.getKey(), rule.getKey(), rule.getValue(), false,
                     false, false));
-            }
-            for (String name : state.bypassedApps()) {
-                entries.putIfAbsent(name, new Entry(name, name, "", false, false, false, true));
             }
             List<Entry> applications = new ArrayList<>(entries.values());
             Collator collator = Collator.getInstance();

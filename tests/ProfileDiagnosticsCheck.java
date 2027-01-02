@@ -27,7 +27,7 @@ public final class ProfileDiagnosticsCheck {
         String tun = "Error: MinClash Rust trial requires the default App TUN routing policy and stack";
         for (Module.Command cmd : new Module.Command[]{Module.Command.VALIDATE, Module.Command.IMPORT, Module.Command.REPLACE_PROFILE}) {
             var item = failure(cmd, REJECTED, tun);
-            require(!item.starting && item.getMessage().contains("mips") && item.code.equals("TUN_POLICY"), "routing");
+            require(!item.starting && item.getMessage().contains("重新应用") && item.code.equals("TUN_POLICY"), "routing");
             var typed = failure(cmd, REJECTED, "warning: missing port\n\u001b[31mError:\u001b[0m invalid config\n"
                 + "Caused by:\n  proxies[7]: invalid uuid '" + SECRET + "' at line 53 column 9\nMINCLASH_NO_ROOT");
             String text = typed.description("4.5.9", "1.3.2", 36);
@@ -42,8 +42,8 @@ public final class ProfileDiagnosticsCheck {
         }
         var start = failure(Module.Command.START, ProfileDiagnostics.RUST_START, tun);
         require(Module.commandFailure(Module.Command.IMPORT, (REJECTED + ProfileDiagnostics.SEPARATOR + tun).replace("\n", "\r\n"))
-            .getMessage().contains("mips"), "CRLF status and log separator");
-        require(start.starting && start.title().contains("启动") && start.getMessage().contains("mips"), "start preflight");
+            .getMessage().contains("重新应用"), "CRLF status and log separator");
+        require(start.starting && start.title().contains("启动") && start.getMessage().contains("重新应用"), "start preflight");
         require(failure(Module.Command.START, ProfileDiagnostics.RUST_START, "").code.equals("RUST_START"), "no false diagnosis");
         require(!(Module.commandFailure(Module.Command.START,"Root access required.") instanceof Module.ProfileFailure), "unrelated failure");
         require(Module.commandFailure(Module.Command.IMPORT,"other failure" + ProfileDiagnostics.SEPARATOR + SECRET)

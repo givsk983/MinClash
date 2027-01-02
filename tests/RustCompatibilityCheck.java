@@ -23,15 +23,9 @@ public final class RustCompatibilityCheck {
     public static void main(String[] args) throws Exception {
         Module.Status rust = Module.parseStatus(LIVE + RUST + "protection=1\n");
         Module.Status stopped = Module.parseStatus("state=stopped\nenabled=1\n" + RUST);
-        Module.Status go = Module.parseStatus("state=stopped\nversion=1.3.2\nrevision=44\npending=1.3.2\npending_revision=44\n");
-        Module.Status dual = Module.parseStatus(LIVE + "dual_core=1\ncore_backend=rust\npending=1.3.2\n");
-        require(rust.supportsProtection() && !rust.supportsBypass() && !stopped.supportsBypass(), "installed marker while running and stopped");
-        require(go.supportsBypass() && dual.supportsBypass() && go.dnsBackend() == Profile.DnsBackend.MIHOMO
-            && dual.dnsBackend() == Profile.DnsBackend.DUAL, "pending upgrade and active backend do not identify a single-core install");
-        require(!Module.parseStatus("state=missing\npending=1.3.2\n").supportsBypass(), "pending only");
+        require(rust.supportsProtection(), "installed protection marker");
         Module.Status sk = Module.parseStatus(LIVE + RUST + "app_managed=1\nprotection=1\n");
-        require(!sk.supportsProtection() && !sk.supportsBypass() && !sk.protection, "SKRoot and stale protection flag");
-        require(Module.parseStatus(LIVE + "app_managed=1\n").supportsBypass(), "SKRoot is independent of core type");
+        require(!sk.supportsProtection() && !sk.protection, "SKRoot and stale protection flag");
         rejects(sk::checkProtection, "不支持");
         rejects(Module.parseStatus(LIVE + "revision=44\nprotection=1\nhotspot_enabled=1\n")::checkProtection, "热点");
         rejects(() -> Module.parseStatus("state=stopped\nprotection_armed=1\n").checkHotspot(false), "互斥");
@@ -39,10 +33,10 @@ public final class RustCompatibilityCheck {
         rejects(() -> rust.checkHotspot(true), "互斥");
         rust.checkHotspot(false);
         rust.checkProtection();
-        require(new SettingsSearch("游戏直连").match("experimental", "", "", "", SettingsSearch.experimentalKeywords(false, true)) == null
-            && new SettingsSearch("严格 DNS").match("experimental", "", "", "", SettingsSearch.experimentalKeywords(true, false)) == null
-            && new SettingsSearch("绕过 TUN").match("experimental", "", "", "", SettingsSearch.experimentalKeywords(true, false)) != null,
-            "capability-aware search");
+        require(new SettingsSearch("严格 DNS").match("experimental", "", "", "", SettingsSearch.experimentalKeywords(true)) != null
+            && new SettingsSearch("严格 DNS").match("experimental", "", "", "", SettingsSearch.experimentalKeywords(false)) == null
+            && new SettingsSearch("绕过 TUN").match("experimental", "", "", "", SettingsSearch.experimentalKeywords(true)) == null,
+            "capability-aware search without the retired TUN bypass");
 
         for (String name : List.of("TestGroup", "香港 + 50% / %20", "a+b?c", "東京 🚀")) {
             byte[] source = normalized("""
@@ -55,39 +49,42 @@ public final class RustCompatibilityCheck {
             var data = new BackupArchive.Data(saved, List.of(ENTRY), Map.of(), 1, "4.5.8");
             var restored = BackupArchive.decode(BackupArchive.encode(data, new char[0]), new char[0]).state();
             byte[] output = render(restored, rust);
-            byte[] legacy = render(saved, go);
+            // What Apps before 4.7.0 wrote: the old default stack, and the Go core's fragment outlet.
+            byte[] previous = legacy(output, null, false);
+            byte[] go = legacy(output, name, false);
+            byte[] dual = legacy(output, name, true);
             require(Arrays.equals(output, render(saved, stopped)) && Arrays.equals(source, saved.source()), "source unchanged and stable on stop");
-            require(RoutingStore.needsDnsMigration(saved, TunSettings.DEFAULT, rust, legacy)
+            require(!new String(output, StandardCharsets.UTF_8).contains("stack") && !Arrays.equals(previous, output), "no stack in new output");
+            require(RoutingStore.needsDnsMigration(saved, TunSettings.DEFAULT, rust, go)
+                && RoutingStore.needsDnsMigration(saved, TunSettings.DEFAULT, rust, dual)
                 && !RoutingStore.needsDnsMigration(saved, TunSettings.DEFAULT, rust, output)
-                && RoutingStore.needsDnsMigration(saved, TunSettings.DEFAULT, go, output), "migrate old App output in either direction");
+                && !RoutingStore.needsDnsMigration(saved, TunSettings.DEFAULT, rust, previous), "migrate only the Go outlet form");
             rejects(() -> RoutingStore.needsDnsMigration(saved, TunSettings.DEFAULT, rust, source), "不一致");
-            require(RoutingStore.canReload(rust, saved, saved.withApplications(Map.of("com.example.demo", "DIRECT")), output)
-                && !RoutingStore.canReload(rust, saved, saved, legacy), "hot reload checks installed backend");
+            var edited = saved.withApplications(Map.of("com.example.demo", "DIRECT"));
+            require(RoutingStore.canReload(rust, saved, edited, output) && RoutingStore.canReload(rust, saved, edited, previous)
+                && !RoutingStore.canReload(rust, saved, saved, go), "hot reload accepts 4.6 output but not the Go outlet");
             Map<?, ?> dns = dns(output);
             require(dns.equals(dns(Profile.forLiveReload(output, "global", true))), "live packet retains DNS routing");
             require(dns.get("default-nameserver").equals(dns.get("proxy-server-nameserver")), "independent node bootstrap");
             for (String key : List.of("nameserver", "direct-nameserver")) {
                 String url = first(dns, key);
                 cases.add("proxy\t" + name + "\t" + url);
-                require(URI.create(first(dns(legacy), key)).getFragment().equals(name), "Mihomo fragment decoding");
-                String fallback = first(dns(render(saved, dual)), key);
-                require(URI.create(fallback).getFragment().equals(name + "&h3=false"), "Mihomo dual-core fragment parameters");
+                require(URI.create(url).getQuery().equals("proxy=" + name) && URI.create(url).getFragment() == null, "meow proxy parameter decoding");
+                String fallback = first(dns(dual), key);
+                require(URI.create(fallback).getFragment().equals(name + "&h3=false"), "retired dual-core fragment parameters");
                 cases.add("dual\t" + name + "\t" + fallback);
             }
-            if (name.equals("TestGroup")) cases.add("legacy\tTestGroup\t" + first(dns(legacy), "nameserver"));
+            if (name.equals("TestGroup")) cases.add("legacy\tTestGroup\t" + first(dns(go), "nameserver"));
             for (Object upstream : (List<?>) dns.get("proxy-server-nameserver")) {
                 URI uri = URI.create(upstream.toString());
                 require("DIRECT".equals(uri.getFragment()), "bootstrap must be explicit");
                 cases.add("direct\t" + uri.getHost() + "\t" + uri);
             }
-            var preview = SubscriptionPreview.compare(ENTRY, source, 1, false, saved, saved, null, rust.dnsBackend());
+            var preview = SubscriptionPreview.compare(ENTRY, source, 1, false, saved, saved, null);
             require(!preview.proxyDnsConflict() && Arrays.equals(output, render(preview.rules(), rust)), "preview and restore agree");
         }
 
         var base = new RoutingStore.State(normalized("rules: ['MATCH,DIRECT']\n"), Map.of(), ADDRESS);
-        var game = base.withBypassedApps(Set.of("com.example.game"));
-        rejects(() -> render(game, stopped), "绕过");
-        require(Profile.hasTunBypass(render(game, dual)) && !Profile.hasTunBypass(render(game.withBypassedApps(Set.of()), rust)), "legacy bypass and cleanup");
         require(new String(render(base.withApplications(Map.of("com.example.game", "DIRECT")), rust), StandardCharsets.UTF_8)
             .contains("PROCESS-NAME,com.example.game,DIRECT"), "ordinary direct remains available");
         for (int index = 0; index < 3; index++) {
@@ -96,11 +93,9 @@ public final class RustCompatibilityCheck {
                 index == 2 ? "host.example = system" : "", "nas.example = 192.0.2.1");
             var old = RoutingStore.decodeState(RoutingStore.encodeState(base.withDnsSettings(settings)));
             rejects(() -> render(old, rust), "system");
-            require(dns(render(old, go)).toString().contains("system"), "Go retains system");
-            var archive = new BackupArchive.Data(game, List.of(ENTRY), Map.of(), 1, "4.5.8", List.of(old));
+            var archive = new BackupArchive.Data(base, List.of(ENTRY), Map.of(), 1, "4.5.8", List.of(old));
             var recovered = archive.withoutRustConflicts();
-            require(archive.state().bypassedApps().size() == 1 && archive.inactiveProfiles().get(0).dnsSettings().hasSystem()
-                && recovered.state().bypassedApps().isEmpty() && !recovered.inactiveProfiles().get(0).dnsSettings().hasSystem(),
+            require(archive.inactiveProfiles().get(0).dnsSettings().hasSystem() && !recovered.inactiveProfiles().get(0).dnsSettings().hasSystem(),
                 "user-requested backup cleanup preserves the original");
             DnsSettings cleaned = old.dnsSettings().withoutSystem();
             require(cleaned.hosts().equals(settings.hosts()) && cleaned.upstreams().equals(List.of("1.1.1.1"))
@@ -128,14 +123,13 @@ public final class RustCompatibilityCheck {
             """;
         byte[] source = normalized(mixed);
         var stale = base.withProxyDns(SECRET);
-        var preview = SubscriptionPreview.compare(ENTRY, source, 1, false, stale, stale, null, rust.dnsBackend());
+        var preview = SubscriptionPreview.compare(ENTRY, source, 1, false, stale, stale, null);
         String notice = preview.compatibilityNotice();
         require(notice.contains("跳过") && notice.contains("TUIC") && notice.contains("SSR") && notice.contains("Hysteria 1")
             && notice.contains("VMess") && !notice.contains("Hysteria 2") && !notice.contains(SECRET) && !notice.contains("private"), "fixed redacted labels");
         require(preview.proxyDnsConflict() && preview.proxyDnsTargets().equals(List.of("Mixed", "good")), "no skipped leaf or empty group as DNS proxy");
         rejects(() -> render(preview.rules(), rust), "重新选择");
         render(preview.withRules(preview.rules().withProxyDns("good")).rules(), rust);
-        require(SubscriptionPreview.compare(ENTRY, source, 1, false, stale, stale, null, go.dnsBackend()).compatibilityNotice().isEmpty(), "compatible backend");
         require(Profile.rustNotice(normalized("proxies: [{name: a, type: hysteria2}, {name: b, type: vmess, network: ws}, {name: c, type: vmess}]\n")).isEmpty(), "avoid false positives");
         require(Profile.rustNotice(normalized("proxy-providers: {p: {type: inline, payload: [{name: x, type: ssr}]}}\n")).contains("SSR"), "inline payload");
         rejects(() -> Profile.rustNotice(normalized("strict: true\n" + mixed)), "strict");
@@ -148,6 +142,25 @@ public final class RustCompatibilityCheck {
 
     private static byte[] render(RoutingStore.State state, Module.Status status) throws IOException {
         return RoutingStore.render(state, TunSettings.DEFAULT, status);
+    }
+    /** Rebuild the pre-4.7.0 form of an App-generated profile: "stack: mips" and, with a name, the Go fragment outlet. */
+    private static byte[] legacy(byte[] output, String name, boolean dual) throws IOException {
+        var root = Profile.routingRoot(output);
+        var yaml = new Yaml();
+        var tun = (org.yaml.snakeyaml.nodes.MappingNode) Profile.field(root, "tun");
+        int device = 0;
+        while (!"device".equals(((org.yaml.snakeyaml.nodes.ScalarNode) tun.getValue().get(device).getKeyNode()).getValue())) device++;
+        tun.getValue().add(device + 1, new org.yaml.snakeyaml.nodes.NodeTuple(yaml.represent("stack"), yaml.represent("mips")));
+        if (name != null) {
+            var dns = (org.yaml.snakeyaml.nodes.MappingNode) Profile.field(root, "dns");
+            String encoded = java.net.URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20");
+            var resolver = List.of("https://1.1.1.1/dns-query#" + encoded + (dual ? "&h3=false" : ""));
+            Profile.setField(dns, yaml, "nameserver", yaml.represent(resolver));
+            Profile.setField(dns, yaml, "direct-nameserver", yaml.represent(resolver));
+        }
+        var text = new java.io.StringWriter();
+        yaml.serialize(root, text);
+        return text.toString().getBytes(StandardCharsets.UTF_8);
     }
     private static byte[] normalized(String source) throws IOException { return Profile.normalize(source.getBytes(StandardCharsets.UTF_8)); }
     private static Map<?, ?> dns(byte[] input) { return (Map<?, ?>) ((Map<?, ?>) new Yaml().load(new String(input, StandardCharsets.UTF_8))).get("dns"); }

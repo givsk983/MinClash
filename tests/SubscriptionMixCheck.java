@@ -35,7 +35,7 @@ public class SubscriptionMixCheck {
         var primary=new RoutingStore.State(source(1082),Map.of("com.x.app",B+"main","com.y.app",C+"pick"),a)
             .withMix(List.of(pb,pc)).withRules(List.of(PersonalRules.create("DOMAIN","example.org",C+"auto"),
                 PersonalRules.create("IP-CIDR","192.0.2.0/24",B+"fail")));
-        byte[] rendered=Profile.renderState(primary,TunSettings.DEFAULT,Profile.DnsBackend.RUST);
+        byte[] rendered=Profile.renderState(primary,TunSettings.DEFAULT);
         Files.createDirectories(Path.of(args[0]));
         Files.write(Path.of(args[0],"mix.yaml"),rendered);
         Map<String,Object> config=new Yaml().load(new String(rendered,StandardCharsets.UTF_8));

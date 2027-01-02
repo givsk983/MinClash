@@ -95,10 +95,6 @@ final class ModuleReleaseNotes {
             else if (!status.version.isEmpty()) message.insert(0, "当前模块 " + status.version + " → ");
             message.append('\n').append(bundled.revisionChange(current));
         }
-        if (bundled.rustOnly()) {
-            message.append("\n\n此包不含 Go 内核。配置不兼容或启动失败时无法回退到 Go。"
-                + "如需应用绕过 TUN 或非默认协议栈，请使用双内核版。");
-        }
         Release latest = releases.get(target);
         if (latest == null) return message + "\n\n此版本的更新内容暂不可用。";
         message.append("\n\n").append(latest.changes());

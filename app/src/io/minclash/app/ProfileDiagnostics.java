@@ -98,7 +98,7 @@ final class ProfileDiagnostics {
         if (text.contains("delegates policy to its supervisor") || text.contains("requires auto-route: false"))
             return new Reason("TUN_ROUTE", "TUN 路由由模块管理，请检查 auto-route 和 TUN 高级设置。");
         if (text.contains("requires the default app tun routing policy and stack"))
-            return new Reason("TUN_POLICY", "Rust 内核要求使用默认 TUN 路由和 mips 协议栈。请检查「TUN 高级设置」和应用绕过 TUN 的设置。");
+            return new Reason("TUN_POLICY", "内核要求使用 App 管理的 TUN 设置，不能排除应用或指定其他协议栈。请在 App 中重新应用一次配置。");
         if (text.contains("without process paths"))
             return new Reason("PROCESS_PATH", "Rust 内核不支持 PROCESS-PATH 规则。请使用按应用包名或 UID 匹配的规则。");
         if (text.contains("needs the app-managed tun") || text.contains("needs an enabled dual-stack minclash0"))

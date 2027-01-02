@@ -11,40 +11,35 @@ import org.yaml.snakeyaml.Yaml;
 public final class TunSettingsCheck {
     public static void main(String[] args) throws Exception {
         byte[] source = Profile.normalize("""
-            tun: {stack: gvisor, mtu: 9000, auto-route: false}
+            tun: {stack: gvisor, mtu: 9000, auto-route: false, exclude-package: [com.example.game]}
             rules: ['MATCH,DIRECT']
             """.getBytes(StandardCharsets.UTF_8));
-        RoutingStore.State state = new RoutingStore.State(source, Map.of(), "subscription", List.of(), Set.of("com.example.game"));
-        TunSettings custom = new TunSettings("mixed", 1400);
-        for (String phase : List.of("state=stopped\n", "state=running\ncore_running=1\n", "state=stopped\napp_managed=1\n")) {
-            String installed = phase + "version=1.3.2\nrevision=44\nprofile=1\nenabled=1\n";
-            var rust = Module.parseStatus(installed + "rust_standalone=1\n");
-            var compatible = Module.parseStatus(installed + "pending=1.3.2\npending_revision=44\n");
-            require(TunSettings.stacksFor(rust).equals(List.of("mips")), "Rust-only choices must not depend on TUN state");
-            require(TunSettings.stacksFor(compatible).equals(List.of("mips", "mixed", "system", "gvisor")),
-                "a pending upgrade and matching version numbers do not restrict the installed compatible module");
-            var saved = TunSettings.fromJson(new JSONObject("{\"stack\":\"mixed\",\"mtu\":1400}"));
-            require(saved.equals(custom), "opening settings must not rewrite legacy choices");
-            var repaired = new TunSettings(TunSettings.stacksFor(rust).get(0), saved.mtu());
-            require(repaired.equals(new TunSettings("mips", 1400)), "explicit save repairs stack without losing MTU");
-        }
+        RoutingStore.State state = new RoutingStore.State(source, Map.of(), "subscription", List.of());
+        TunSettings custom = new TunSettings(1400);
+        var saved = TunSettings.fromJson(new JSONObject("{\"stack\":\"mixed\",\"mtu\":1400}"));
+        require(saved.equals(custom), "a stack saved by an older App is ignored and the MTU kept");
+        require(TunSettings.fromJson(new JSONObject("{\"mtu\":1500}")).equals(TunSettings.DEFAULT), "MTU-only settings");
         Map<?, ?> defaults = tun(RoutingStore.render(state));
         byte[] configured = RoutingStore.render(state, custom);
         Map<?, ?> values = tun(configured);
-        require(defaults.get("stack").equals("mips") && defaults.get("mtu").equals(1500), "untrusted input cannot override defaults");
-        require(values.get("stack").equals("mixed") && values.get("mtu").equals(1400), "custom choices reach the generated config");
-        require(values.get("exclude-package").equals(List.of("com.example.game")) && Boolean.TRUE.equals(values.get("auto-route")),
-            "preserve other managed TUN fields and app exclusions");
-        JSONObject running = new JSONObject("{\"tun\":{\"enable\":true,\"stack\":\"Mips\",\"mtu\":1500}}");
-        require(Controller.tunSettings(running).equals(TunSettings.DEFAULT), "Mihomo uses display case in runtime settings");
+        require(!defaults.containsKey("stack") && defaults.get("mtu").equals(1500), "untrusted input cannot override defaults or pick a stack");
+        require(!values.containsKey("stack") && values.get("mtu").equals(1400), "custom MTU reaches the generated config");
+        require(Boolean.TRUE.equals(values.get("auto-route")) && !values.containsKey("exclude-package"),
+            "preserve other managed TUN fields; meow has no app exclusions");
+        require(!tun(Profile.withTunSettings("tun: {enable: true, stack: mips, mtu: 1500}\n".getBytes(StandardCharsets.UTF_8), custom))
+            .containsKey("stack"), "restaging drops a stack written by an older App");
+        JSONObject running = new JSONObject("{\"tun\":{\"enable\":true,\"mtu\":1500}}");
+        require(Controller.tunSettings(running).equals(TunSettings.DEFAULT), "meow reports MTU without a stack");
+        require(Controller.tunSettings(new JSONObject("{\"tun\":{\"enable\":true,\"stack\":\"Mips\",\"mtu\":1500}}"))
+            .equals(TunSettings.DEFAULT), "a reported stack is ignored");
         require(tun(RoutingStore.keepRuntimeTun(configured, running, custom)).equals(defaults),
             "hot reload leaves the running TUN on the old settings while the new values are staged");
         require(tun(configured).equals(values), "the persisted profile retains staged settings");
-        TunSettings nextMtu = new TunSettings("mips", 1360);
+        TunSettings nextMtu = new TunSettings(1360);
         byte[] staged = RoutingStore.render(state, nextMtu);
         require(tun(RoutingStore.keepRuntimeTun(staged, running, nextMtu)).equals(defaults)
             && tun(staged).get("mtu").equals(1360), "staging only MTU must not change the live default MTU");
-        JSONObject customRuntime = new JSONObject("{\"tun\":{\"enable\":true,\"stack\":\"Mixed\",\"mtu\":1400}}");
+        JSONObject customRuntime = new JSONObject("{\"tun\":{\"enable\":true,\"mtu\":1400}}");
         require(tun(RoutingStore.keepRuntimeTun(RoutingStore.render(state), customRuntime, TunSettings.DEFAULT)).equals(values),
             "staging a reset must keep live custom settings");
         require(RoutingStore.keepRuntimeTun(configured, customRuntime, custom) == configured,
@@ -52,6 +47,8 @@ public final class TunSettingsCheck {
         require(tun(RoutingStore.render(state.withSource(source, "new-subscription"), custom)).equals(values),
             "device settings survive changes to the source profile");
         try { TunSettings.fromJson(new JSONObject("{\"stack\":\"mips\",\"mtu\":1279}")); throw new AssertionError("invalid MTU"); }
+        catch (IOException expected) { }
+        try { TunSettings.fromJson(new JSONObject("{\"stack\":\"mips\"}")); throw new AssertionError("missing MTU"); }
         catch (IOException expected) { }
 
         var rules = MihomoProviders.parse(MihomoProviders.Kind.RULES, new JSONObject("""
@@ -66,7 +63,7 @@ public final class TunSettingsCheck {
             """));
         require(proxies.size() == 1 && proxies.get(0).canUpdate() && proxies.get(0).count() == 2,
             "hide generated compatible groups and count provider nodes");
-        System.out.println("PASS: device TUN settings, deferred hot reload, and Mihomo provider metadata.");
+        System.out.println("PASS: device TUN MTU, deferred hot reload, and provider metadata.");
     }
 
     private static Map<?, ?> tun(byte[] source) {

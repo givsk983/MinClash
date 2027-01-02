@@ -6,11 +6,23 @@ cd /data/adb/minclash
 [ "$lab" = 1 ] && [ "$mod" = "$active" ] || exit 1
 run() { /system/bin/sh "$mod/bootstrap/deploy.sh" "$@"; }
 control() { /system/bin/sh "$mod/control.sh" "$@"; }
+# Nothing keeps this script's output, so a failed boot step left no trace
+# (P09). Its exit code and the end of its errors go to the module log.
+step() {
+    rc=0
+    "$@" 2> "$data/boot-step.err" || rc=$?
+    if [ "$rc" != 0 ]; then
+        printf '[%s] Boot step "%s" failed (exit %s): %s\n' "$(date '+%F %T')" "$*" "$rc" \
+            "$(tail -n 20 "$data/boot-step.err" | tr '\n' ' ')" >> "$data/core.log" || :
+    fi
+    rm -f "$data/boot-step.err"
+    return "$rc"
+}
 control protection-early || :
-run takeover
+step run takeover
 while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done
-control protection-early
-run boot || echo 'MinClash: boot recovery incomplete' >&2
+step control protection-early
+step run boot || :
 # Reuse the existing timer. Healthy path uses shell builtins only.
 read -r current_boot < /proc/sys/kernel/random/boot_id
 supervisor_alive() {

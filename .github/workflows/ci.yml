@@ -63,17 +63,67 @@ jobs:
   module-scripts:
     name: Module shell scripts
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - name: LF line endings
         run: |
-          if grep -l $'\r' module/*.sh module/module.prop; then
+          if grep -l $'\r' module/*.sh module/module.prop experiments/lightweight/*.sh experiments/rust-core/*.sh; then
             echo "::error::CRLF line endings found in the files above"
             exit 1
           fi
       - name: Syntax check
         run: |
-          for script in module/*.sh; do
+          for script in module/*.sh experiments/lightweight/*.sh experiments/rust-core/module-trial.sh; do
             bash --posix -n "$script"
+            dash -n "$script"
           done
+          for script in tests/*.sh; do
+            bash -n "$script"
+          done
+      - name: Host suites for control.sh and the split bootstrap (dash and bash)
+        run: tests/ci_module_shell.sh
+
+  app-jvm:
+    name: App compile and JVM checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK Platform 36 and Build Tools 36.0.0
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
+      - name: Cache pinned Maven jars
+        uses: actions/cache@v5
+        with:
+          path: build/downloads
+          key: jvm-deps-${{ hashFiles('build.py', 'tests/ci_jvm_checks.py') }}
+      - name: Compile the App and run the JVM checks
+        run: python tests/ci_jvm_checks.py --outputs build/ci-jvm/outputs
+      - name: Installer status script exported by the compiled App
+        run: python tests/manager-status-check.py build/ci-jvm/outputs/SplitClientScripts/MANAGER_STATUS.sh
+
+  python-host:
+    name: Packaging and split runtime tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build, split package, dual-core memory, leak and sharing tests
+        run: >-
+          python -m unittest -v tests.test_build tests.test_split tests.test_dual_core_memory
+          tests.test_leak_check tests.test_share_guard tests.test_share_probe
+      - name: Installer receipt (M20)
+        run: python tests/manager-receipt-check.py

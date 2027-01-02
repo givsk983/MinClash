@@ -142,7 +142,7 @@ struct StagedFile(PathBuf);
 
 impl StagedFile {
     // Only called under action.lock. A restarted writer can safely reclaim its private staging
-    // file because Mihomo receives YAML over the socket and never reads this path.
+    // file because the core receives YAML over the socket and never reads this path.
     fn write(path: PathBuf, bytes: &[u8]) -> io::Result<Self> {
         unlink(&path)?;
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
@@ -370,7 +370,7 @@ fn apply(module: &Path, data: &Path, _busybox: &OsStr, input: impl BufRead) -> R
     // writer, or a failed commit can then be reconciled by the existing App recovery code.
     match reload(socket, &body).map_err(|_| Failure::Uncertain)? {
         204 => (),
-        // Mihomo returns 400 for decoding and parsing errors before calling ApplyConfig.
+        // The core answers 400 for decoding and parsing errors before it applies anything.
         400 => {
             if packet.token.is_some() {
                 unlink(&pending_path).and_then(|()| directory.sync_all())

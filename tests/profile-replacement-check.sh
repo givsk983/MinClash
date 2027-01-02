@@ -8,7 +8,6 @@ events="$DATA/events"
 LIMIT=2097152
 BOOT_ID=test
 BB=mock_busybox
-CORE="$DATA/mock-core"
 MODDIR="$DATA/module"
 cleanup() {
     rm -f "$MODDIR/bin"/* "$MODDIR/rust-default" "$MODDIR/rust-trial.sh"
@@ -22,12 +21,18 @@ printf 'old config\n' > "$PROFILE"
 previous=$(sha256sum "$PROFILE")
 previous=${previous%% *}
 export events
-printf '#!%s\n' "$(command -v sh)" > "$CORE"
-cat >> "$CORE" <<'SCRIPT'
+mkdir -p "$MODDIR/bin"
+printf '#!%s\nexit 0\n' "$(command -v sh)" > "$MODDIR/bin/meow"
+chmod +x "$MODDIR/bin/meow"
+: > "$MODDIR/bin/libc++_shared.so"
+: > "$MODDIR/rust-default"
+printf '#!%s\n' "$(command -v sh)" > "$MODDIR/rust-trial.sh"
+cat >> "$MODDIR/rust-trial.sh" <<'SCRIPT'
+[ "$3" = "${MINCLASH_PROTECTION_FILE%/*}/rust-trial" ] && [ -d "$3" ] || exit 1
 printf 'validate %s\n' "$(cat "$5")" >> "$events"
 ! grep -q invalid "$5"
 SCRIPT
-chmod +x "$CORE"
+chmod +x "$MODDIR/rust-trial.sh"
 
 enabled() { :; }
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -62,6 +67,8 @@ stop() {
     printf 'stop\n' >> "$events"
     [ "$stop_ok" = yes ]
 }
+. "${CONTROL%/*}/protection.sh"
+. "${CONTROL%/*}/../experiments/rust-core/module-trial.sh"
 eval "$(awk '/^check_profile\(\)/ { copy=1 } /^case "\$\{1:-\}"/ { copy=0 } copy' "$CONTROL")"
 
 packet() { printf '%s\n%s\n%s' "${#1}" "$2" "$1"; }
@@ -93,6 +100,7 @@ fi
 stop_ok=yes
 for change_during_validation in protection stop; do
     : > "$events"
+    rm -f "$DATA/protection.json"
     if packet 'new config' "$previous" | (check_profile replace-profile) 2>/dev/null; then
         fail "staged replace accepted after $change_during_validation changed during validation"
     fi
@@ -100,6 +108,7 @@ for change_during_validation in protection stop; do
     [ "$(cat "$events")" = 'validate new config' ] || fail 'stale validation stopped the core'
 done
 unset change_during_validation
+rm -f "$DATA/protection.json"
 : > "$events"
 packet 'new config' "$previous" | (check_profile replace-profile)
 actual=$(cat "$events")
@@ -108,30 +117,11 @@ stop'
 [ "$actual" = "$expected" ] || fail 'validation must run exactly once and precede stop'
 [ "$(cat "$PROFILE")" = 'new config' ] || fail 'the exact staged candidate was not committed'
 
-mkdir -p "$MODDIR/bin"
-. "${CONTROL%/*}/protection.sh"
-. "${CONTROL%/*}/../experiments/rust-core/module-trial.sh"
-cp "$CORE" "$MODDIR/bin/meow"
-: > "$MODDIR/bin/libc++_shared.so"
-: > "$MODDIR/rust-default"
-printf '#!%s\n' "$(command -v sh)" > "$MODDIR/rust-trial.sh"
-cat >> "$MODDIR/rust-trial.sh" <<'SCRIPT'
-[ "$3" = "${MINCLASH_PROTECTION_FILE%/*}/rust-trial" ] && [ -d "$3" ] || exit 1
-printf 'rust validate %s\n' "$(cat "$5")" >> "$events"
-! grep -q invalid "$5"
-SCRIPT
-chmod +x "$MODDIR/rust-trial.sh"
-rm -f "$DATA/protection.json"
 printf 'old config\n' > "$PROFILE"
-: > "$events"
-printf '9\nnew value' | (check_profile validate)
-[ "$(cat "$events")" = 'validate new value' ] || fail 'Go validator was not used when available'
-mv "$CORE" "$CORE.hidden"
-
 observed_session=stopped
 : > "$events"
 printf '9\nnew value' | (check_profile validate)
-[ "$(cat "$events")" = 'rust validate new value' ] || fail 'Rust validator was not used without Go'
+[ "$(cat "$events")" = 'validate new value' ] || fail 'validation did not use the Rust core'
 [ "$(cat "$PROFILE")" = 'old config' ] || fail 'validation changed the saved profile'
 for state in protection.json protection-owned; do
     : > "$DATA/$state"
@@ -164,13 +154,13 @@ change_during_validation=ownership
 if packet 'new config' "$previous" | (check_profile replace-profile) 2>/dev/null; then
     fail 'Rust replacement ignored protection ownership created during validation'
 fi
-[ "$(cat "$events")" = 'rust validate new config' ] || fail 'blocked Rust replacement stopped TUN'
+[ "$(cat "$events")" = 'validate new config' ] || fail 'blocked Rust replacement stopped TUN'
 [ "$(cat "$PROFILE")" = 'old config' ] || fail 'blocked Rust replacement changed the saved profile'
 unset change_during_validation
 rm "$DATA/protection-owned"
 : > "$events"
 packet 'new config' "$previous" | (check_profile replace-profile)
-[ "$(cat "$events")" = "rust $expected" ] || fail 'Rust validation did not precede TUN stop'
+[ "$(cat "$events")" = "$expected" ] || fail 'Rust validation did not precede TUN stop'
 [ "$(cat "$PROFILE")" = 'new config' ] || fail 'Rust replacement did not save the validated profile'
 [ -z "$(find "$DATA" -name 'import.*' -print)" ] || fail 'staged files were left behind'
-echo 'PASS: Go and Rust profile validation, import, replacement and concurrent protection checks.'
+echo 'PASS: Rust profile validation, import, replacement and concurrent protection checks.'

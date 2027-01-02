@@ -47,12 +47,10 @@ public final class ModuleReleaseNotesCheck {
         BundledModule.Info standalone = new BundledModule.Info("1.2.3", 44, 34, true);
         String upgrade = notes.message(standalone, status("3.0.0", 31));
         require(upgrade.contains("功能修订 31 → 34"), "display the functional change independently of version labels");
-        require(upgrade.contains("Rust 单内核") && upgrade.contains("无法回退到 Go")
-            && upgrade.contains("仅双内核版支持 Go 回退"), "skipped releases distinguish dual-core fallback");
-        require(ModuleReleaseNotes.EMPTY.message(standalone, null).contains("无法回退到 Go"),
-            "the standalone warning is present even without release notes");
-        require(!notes.message(new BundledModule.Info("1.2.3", 44, 34), status("3.0.0", 31)).contains("单内核"),
-            "dual-core bundles do not show a standalone warning");
+        require(upgrade.contains("Rust 单内核"), "skipped releases keep their historical notes");
+        // 4.7.0 ships only the Rust core, so the App no longer adds a Go fallback warning of its own.
+        require(!ModuleReleaseNotes.EMPTY.message(standalone, null).contains("Go"),
+            "no Go fallback warning without release notes");
         String repair = notes.message(new BundledModule.Info("1.2.4", 45, 35, true), status("1.2.3", 34));
         require(repair.contains("当前模块 1.2.3 → 内置模块 1.2.4"), "Rust module upgrade keeps the 1.x series");
         require(repair.contains("#DIRECT") && repair.contains("私人出口") && !repair.contains("热点共享"),
