@@ -124,7 +124,7 @@ final class Controller {
         }
     }
 
-    static final String MEMORY_AWK = "awk '$1 == \"VmRSS:\" {rss = $2} $1 == \"VmSwap:\" {swap = $2} END {if (rss != \"\") print rss, swap + 0}'";
+    static final String MEMORY_AWK = "awk '$1 == \"VmRSS:\" {rss = $2} $1 == \"VmSwap:\" {swap = $2} END {if (rss != \"\") print rss, (swap == \"\" ? 0 : swap)}'";
 
     static CoreMemory coreMemory() throws Exception {
         return CoreMemory.parse(Module.runRoot(Module.RUNTIME_DIR + """

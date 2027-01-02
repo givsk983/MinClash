@@ -149,7 +149,7 @@ public final class TrafficActivity extends ThemedActivity {
             ui.add(statistics, row, i == 0 ? 0 : 10);
         }
         ui.add(body, statistics, 14);
-        ui.add(body, ui.label("仅统计内核流量，累计值随内核重启重置。", 12, AppUi.MUTED, false), 10);
+        ui.add(body, ui.label("仅统计内核流量，累计值随内核重启重置。内核内存包括被系统换出的部分。", 12, AppUi.MUTED, false), 10);
 
         // 7-Day & Per-App History Card
         LinearLayout history = ui.card(22);

@@ -55,10 +55,7 @@ final class TrafficMonitor {
     private AppDailyTraffic appDailyTraffic;
     private long lastSave;
     private long lastAppSample = -APP_POLL_MS;
-    // Worker-only. Swap needs a root read, so it is refreshed slowly and whenever the core session changes.
-    private String swapSession;
-    private long swapSampled;
-    private long coreSwap;
+    private final SwapCache swap = new SwapCache(SWAP_POLL_MS, Controller::coreMemory);
 
     private TrafficMonitor() {}
 
@@ -219,7 +216,7 @@ final class TrafficMonitor {
                     if (core != null) memory = core.total();
                 } catch (Exception ignored) { }
             } else if (memory > 0) {
-                memory = withSwap(memory, session);
+                memory = swap.add(memory, session, SystemClock.elapsedRealtime());
             }
             return new Reading(time, session, up, down, count, memory,
                 apps ? appCounters(data.optJSONArray("apps")) : null);
@@ -228,20 +225,38 @@ final class TrafficMonitor {
         }
     }
 
-    /** The core reports VmRSS only; add its swapped pages so the figure does not drop when the system swaps it out (M25). */
-    private long withSwap(long resident, String session) {
-        long now = SystemClock.elapsedRealtime();
-        if (!session.equals(swapSession) || now - swapSampled >= SWAP_POLL_MS) {
-            swapSession = session;
-            swapSampled = now;
-            try {
-                Controller.CoreMemory core = Controller.coreMemory();
-                coreSwap = core == null ? 0 : core.swapped();
-            } catch (Exception unavailable) {
-                coreSwap = 0;
-            }
+    /**
+     * The core reports VmRSS only; this adds its swapped pages so the figure does not drop when the system swaps
+     * it out (M25). Swap needs a root read, so it is refreshed every {@code refreshMs} and at once when the core
+     * session changes; in between it may lag by up to that long. A failed read counts as no swap. Worker-thread only.
+     */
+    static final class SwapCache {
+        interface Reader { Controller.CoreMemory read() throws Exception; }
+
+        private final long refreshMs;
+        private final Reader reader;
+        private String session;
+        private long sampled;
+        private long swapped;
+
+        SwapCache(long refreshMs, Reader reader) {
+            this.refreshMs = refreshMs;
+            this.reader = reader;
         }
-        return resident + coreSwap;
+
+        long add(long resident, String session, long now) {
+            if (!session.equals(this.session) || now - sampled >= refreshMs) {
+                this.session = session;
+                sampled = now;
+                try {
+                    Controller.CoreMemory core = reader.read();
+                    swapped = core == null ? 0 : core.swapped();
+                } catch (Exception unavailable) {
+                    swapped = 0;
+                }
+            }
+            return swapped > Long.MAX_VALUE - resident ? resident : resident + swapped;
+        }
     }
 
     private static Map<Integer, DailyTraffic.Totals> appCounters(JSONArray entries) {
