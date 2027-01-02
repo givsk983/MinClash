@@ -111,8 +111,23 @@ final class Controller {
         return new JSONObject(probe(path));
     }
 
-    static long coreMemory() throws Exception {
-        String value = Module.runRoot(Module.RUNTIME_DIR + """
+    /** Resident memory and the part the system moved to zram; VmRSS alone drops whenever pages are swapped out (M25). */
+    record CoreMemory(long resident, long swapped) {
+        long total() { return Math.addExact(resident, swapped); }
+
+        /** Parses the "VmRSS VmSwap" KiB pair printed by {@link #MEMORY_AWK}. */
+        static CoreMemory parse(String value) {
+            if (value == null || !value.matches("[0-9]{1,15} [0-9]{1,15}")) return null;
+            String[] kib = value.split(" ");
+            long resident = Long.parseLong(kib[0]);
+            return resident > 0 ? new CoreMemory(Math.multiplyExact(resident, 1024L), Math.multiplyExact(Long.parseLong(kib[1]), 1024L)) : null;
+        }
+    }
+
+    static final String MEMORY_AWK = "awk '$1 == \"VmRSS:\" {rss = $2} $1 == \"VmSwap:\" {swap = $2} END {if (rss != \"\") print rss, (swap == \"\" ? 0 : swap)}'";
+
+    static CoreMemory coreMemory() throws Exception {
+        return CoreMemory.parse(Module.runRoot(Module.RUNTIME_DIR + """
             read -r pid stamp boot < /data/adb/minclash/core.pid || exit 1
             case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
             case "$(readlink /proc/$pid/exe)" in
@@ -122,11 +137,7 @@ final class Controller {
             [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || exit 1
             actual=$(sed 's/.*) //' /proc/$pid/stat | awk '{print $20}')
             [ "$actual" = "$stamp" ] || exit 1
-            awk '$1 == "VmRSS:" {print $2}' /proc/$pid/status
-            """, Module.Command.API, null, 5).trim();
-        if (!value.matches("[0-9]{1,15}")) return -1;
-        long kib = Long.parseLong(value);
-        return kib > 0 ? Math.multiplyExact(kib, 1024L) : -1;
+            """ + MEMORY_AWK + " /proc/$pid/status\n", Module.Command.API, null, 5).trim());
     }
 
     static JSONObject connections() throws Exception { return new JSONObject(probe("/connections")); }
