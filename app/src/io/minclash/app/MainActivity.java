@@ -3886,10 +3886,11 @@ public final class MainActivity extends ThemedActivity {
         showAppRouting(screen, null);
     }
 
-    // Root is used only when the ordinary query returned no apps, even after the user allowed it.
+    // Root is only a fallback for a system query that returned no apps. Word it so, not as an upgrade.
     private static String inventorySource(AppRouting.Screen screen, boolean detailed) {
-        if (!screen.rootInventory()) return detailed ? "普通读取（系统应用查询接口）" : "普通读取";
-        return detailed ? "Root 读取（普通查询未返回应用）" : "Root 读取";
+        if (!screen.rootInventory()) return detailed ? "系统读取（直接向系统查询，速度最快）" : "系统读取";
+        return detailed ? "Root 补读（系统没有返回应用，改用 Root，较慢。允许 MinClash 读取应用列表后，会自动改回系统读取）"
+            : "Root 补读";
     }
 
     private void showAppRouting(AppRouting.Screen screen, ProfileAppRouting scoped) {
@@ -3976,7 +3977,7 @@ public final class MainActivity extends ThemedActivity {
                     + "• 选择“跟随订阅规则”可移除个人设置。普通分流热更新后，现有连接继续使用原出口，规则模式下的新连接使用新规则。\n\n"
                     + "• “系统”包含系统应用和组件，“Google”按包名归类。自定义分类可包含任意应用，只用于筛选。\n\n"
                     + "• 图标按列表显示需要在后台加载。应用列表会缓存，系统报告安装、卸载或更新应用后重新读取；也可在「权限」中点「重新读取」。\n\n"
-                    + (screen.allowRoot() ? "读取方式：普通接口优先，必要时使用你选择的 Root 补充读取应用或图标。" : "读取方式：系统应用查询接口。"))
+                    + (screen.allowRoot() ? "读取方式：先向系统查询，系统没有返回时用你选择的 Root 补读应用或图标。" : "读取方式：系统应用查询接口。"))
                 .setPositiveButton("知道了", null).show();
             BottomSheetHelper.styleAlert(infoDialog);
         });
@@ -4054,7 +4055,7 @@ public final class MainActivity extends ThemedActivity {
         dialog.show();
         // Bottom left: how this list was read, not whether Root may be used.
         Button source = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        source.setContentDescription("应用列表" + inventorySource(screen, true) + "，点按查看权限与读取状态");
+        source.setContentDescription("应用列表读取方式：" + inventorySource(screen, false) + "，点按查看权限与读取状态");
         source.setOnClickListener(view -> showAppPermissions(screen, dialog, target));
         class RoutingSave {
             void submit(boolean allowRestart) {
