@@ -26,6 +26,7 @@ final class TrafficMonitor {
     private static final long APP_POLL_MS = 8_000;
     private static final long FIRST_RATE_MS = 750;
     private static final long SAVE_MS = 30_000;
+    private static final long SWAP_POLL_MS = 30_000;
 
     record Reading(long time, String session, long uploaded, long downloaded, int connections, long memory,
                    Map<Integer, DailyTraffic.Totals> appCounters) {}
@@ -54,6 +55,10 @@ final class TrafficMonitor {
     private AppDailyTraffic appDailyTraffic;
     private long lastSave;
     private long lastAppSample = -APP_POLL_MS;
+    // Worker-only. Swap needs a root read, so it is refreshed slowly and whenever the core session changes.
+    private String swapSession;
+    private long swapSampled;
+    private long coreSwap;
 
     private TrafficMonitor() {}
 
@@ -196,7 +201,7 @@ final class TrafficMonitor {
         catch (Exception unavailable) { return null; }
     }
 
-    private static Reading read(boolean summary, boolean details, boolean apps) {
+    private Reading read(boolean summary, boolean details, boolean apps) {
         try {
             JSONObject data = summary ? Controller.trafficStatistics(details, apps) : Controller.connections();
             long time = SystemClock.elapsedRealtime();
@@ -209,14 +214,34 @@ final class TrafficMonitor {
             if (details && !summary) {
                 JSONArray connections = data.optJSONArray("connections");
                 count = connections == null ? 0 : connections.length();
-                try { memory = Controller.coreMemory(); }
-                catch (Exception ignored) { }
+                try {
+                    Controller.CoreMemory core = Controller.coreMemory();
+                    if (core != null) memory = core.total();
+                } catch (Exception ignored) { }
+            } else if (memory > 0) {
+                memory = withSwap(memory, session);
             }
             return new Reading(time, session, up, down, count, memory,
                 apps ? appCounters(data.optJSONArray("apps")) : null);
         } catch (Exception unavailable) {
             return null;
         }
+    }
+
+    /** The core reports VmRSS only; add its swapped pages so the figure does not drop when the system swaps it out (M25). */
+    private long withSwap(long resident, String session) {
+        long now = SystemClock.elapsedRealtime();
+        if (!session.equals(swapSession) || now - swapSampled >= SWAP_POLL_MS) {
+            swapSession = session;
+            swapSampled = now;
+            try {
+                Controller.CoreMemory core = Controller.coreMemory();
+                coreSwap = core == null ? 0 : core.swapped();
+            } catch (Exception unavailable) {
+                coreSwap = 0;
+            }
+        }
+        return resident + coreSwap;
     }
 
     private static Map<Integer, DailyTraffic.Totals> appCounters(JSONArray entries) {
