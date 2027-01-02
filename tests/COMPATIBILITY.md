@@ -27,6 +27,34 @@
 
 **未覆盖**：热点真实客户端、蜂窝切换、私人出口 DNS、其他机型，以及旧版 KernelSU 的镜像暂存。
 
+<a id="meow-size-470"></a>
+### 4.7.0 安装包变大的来源（M25）
+
+2027-01-01 主机拆分，没有上机。4.7.0 的 APK、分离包和运行包都比 4.6.12 大约 1.46 MB，多出的全部是 `bin/meow`：v0.30.0 为 15.34 MB，v0.34.2 为 18.27 MB，压缩后 7.68→9.14 MB。运行包里其余文件的大小不变。
+
+**按段**：`.text` +1.78 MB，`.eh_frame` 与 `.eh_frame_hdr` +0.51 MB，`.rodata` +0.27 MB，`.rela.dyn` +0.21 MB，`.data.rel.ro` +0.14 MB。
+
+**按符号**：用与发布相同的参数但不剥离符号，重新构建 fork `a84f56c6`（v0.30.0）和 `30529ff4`（v0.34.2）。剥离后大小与发布的 meow 相差 0.2% 以内。具名符号合计 13.32→15.20 MB。开启 LTO 后大量代码被内联，以下按符号路径归属，只是近似值。
+
+| 来源 | 增加 |
+|---|---|
+| tailscale（出站、入站、用户态网络栈） | 约 220 KB |
+| TCP 转发改写（`meow_tunnel` 的 tcp、relay） | 约 156 KB |
+| MASQUE | 约 78 KB |
+| VLESS 入站、mimic、XUDP | 约 69 KB |
+| TUIC | 约 56 KB |
+| XHTTP 与 XHTTP/H3 | 约 47 KB |
+| mixed 入站 | 约 28 KB |
+| 订阅模块与 HTTPS 解析（`surge_modules`、`meow-http`、`capture`、`fancy-regex`、`meow-module`）。模块下被 S15 拒绝，但仍编译在内 | 约 80 KB |
+| mimalloc（C） | 约 57 KB |
+| 网页面板下载 | 约 14 KB |
+| 配置解析其余部分、DNS、控制接口 | 约 240 KB |
+| 泛型和标准库实例化（`core`、`alloc`、`tokio`），无法归到具体功能 | 约 410 KB |
+
+**依赖变化**：安卓目标的依赖树从 313 个增至 324 个。新增 `mimalloc`、`meow-module`、`meow-http`、`fancy-regex`、`zip` 系列和 `rustls-native-certs` 等，移除 `trust-dns`。`zip` 系列只用于网页面板下载，按符号统计几乎为零。QuickJS 没有编进安卓构建。
+
+**内存**：这次没有测，见 [M25](../KNOWN_ISSUES.md)。
+
 <a id="cleanup-470"></a>
 ## 4.7.0 清理候选（只对齐 meow）
 
