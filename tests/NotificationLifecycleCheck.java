@@ -18,9 +18,10 @@ public final class NotificationLifecycleCheck {
         try { durablePreference(); } finally { NotificationPreference.IO.shutdownNow(); }
         sessionLifetime();
         notificationUpdates();
+        firstRead();
         outletRefresh();
         rankingRefresh();
-        System.out.println("PASS: legacy opt-in, atomic cross-process preference, restart/stop grace, content and ranking refresh.");
+        System.out.println("PASS: legacy opt-in, atomic cross-process preference, restart/stop grace, content and ranking refresh, first read.");
     }
 
     private static void durablePreference() throws Exception {
@@ -108,6 +109,14 @@ public final class NotificationLifecycleCheck {
         require(session.canUpdate(false, "默认 · A", "A", 3100), "first live connection replaces fallback promptly");
         session.posted(3100);
         require(!session.canUpdate(false, "A", "A", 9100) && session.canUpdate(false, "A", "A", 12100), "the interval follows the last actual post");
+    }
+
+    // A16: the App's start asks for a refresh while the first read is still running.
+    private static void firstRead() {
+        NotificationLifetime session = new NotificationLifetime();
+        require(session.showsBeforeReread(), "a first read replaces the placeholder before its reread");
+        session.showedRead();
+        require(!session.showsBeforeReread(), "later reads are redone first, so a missed change is never shown");
     }
 
     private static void outletRefresh() {

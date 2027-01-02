@@ -10,7 +10,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /** A short-lived display snapshot shared by the overview, tile, and notification process. */
 final class RuntimeStatusCache {
-    private static final long FRESH_MS = 1250;
+    static final long FRESH_MS = 1250;
     private static final long MAX_SIZE = 16384;
     private static final ReentrantLock LOCAL = new ReentrantLock();
     private static boolean notificationSupported;
@@ -27,6 +27,30 @@ final class RuntimeStatusCache {
         LOCAL.lockInterruptibly();
         try { return readShared(context, notification); }
         finally { LOCAL.unlock(); }
+    }
+
+    /**
+     * Always reads the module, never a snapshot, and stores the result for the other readers.
+     * Skipping the store let the notification serve an older starting snapshot after the
+     * overview had already shown the connection (A16).
+     */
+    static Module.Status refresh(Context context) throws Exception {
+        LOCAL.lockInterruptibly();
+        try {
+            boolean fetch = false;
+            try (RandomAccessFile file = new RandomAccessFile(path(context), "rw");
+                 FileLock lock = file.getChannel().tryLock()) {
+                if (lock != null) {
+                    fetch = true;
+                    return fresh(context, file, false);
+                }
+            } catch (IOException error) { if (fetch) throw error; }
+            // Another process holds the cache. Its read may have begun before this one,
+            // so it must neither be stored nor served once this newer read returns.
+            Module.Status status = fresh(context, null, false);
+            invalidate(context);
+            return status;
+        } finally { LOCAL.unlock(); }
     }
 
     private static Module.Status readShared(Context context, boolean notification) throws Exception {
@@ -95,6 +119,11 @@ final class RuntimeStatusCache {
             } catch (IOException ignored) { }
         }
         return status;
+    }
+
+    /** Whether a change was recorded at or after this elapsedRealtime. Unreadable means yes. */
+    static boolean changedSince(Context context, long elapsed) {
+        return invalidated(context) >= elapsed;
     }
 
     // Unreadable means unknown: treat every snapshot as stale.
