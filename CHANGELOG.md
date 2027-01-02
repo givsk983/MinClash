@@ -1,8 +1,8 @@
 # 更新记录
 
-## 4.7.0（候选，未发布）
+## 4.7.0
 
-App 构建 112，内置 Rust 模块 1.4.0（构建 67、修订 57），本地测试包。模块的内核升级与 1.3.15 测试包相同，1.3.15 测试包已在一台 RedMagicOS 11（Android 16，KernelSU）手机上完成隔离配置检查、App 内「更新并生效」升级（约 13 秒，无需重启）、流量、DNS、订阅更新、应用分流、Wi-Fi 切换、空闲和重启自启验证，详见[真机记录](tests/COMPATIBILITY.md#meow-rs-v0342-device)。1.4.0 另外移除了 Go 内核和旧功能，test5 已在同一台手机上完成从 4.6.12 与 1.3.15 的升级、界面、流量、分流、Wi-Fi 切换、空闲、重启、防泄漏和热点主机侧验证，详见 [4.7.0 清理](tests/COMPATIBILITY.md#cleanup-470)。测试中发现的问题均已修复并在同一台手机复测：节点全为域名且直连不到 Cloudflare 的网络里，严格 DNS 无法解析节点（[P07](KNOWN_ISSUES.md)，此前即存在）和首次开启防泄漏保护时误报「模块命令执行失败」（[M23](KNOWN_ISSUES.md)），由 test5 发现、test6 和 test7 修复；停 TUN 后受保护应用要几秒才失败（[P08](KNOWN_ISSUES.md)），由 test6 发现、test8 和 test9 修复；开启保护后重启 TUN 有时不自动启动（[P09](KNOWN_ISSUES.md)），由 test8 发现、test10 和 test11 修复。test12 复测时发现，修好保护设置问题后立即启动 TUN 可能提示操作进行中（[M24](KNOWN_ISSUES.md)），test13 修复。test13 已由 Neon 经 App 界面回归：保护开关与切换、停启 TUN、开启保护重启、严格 DNS、私人 DNS 冲突后启动、节点与分流均通过，详见[界面回归](tests/COMPATIBILITY.md#cleanup-470-test13-ui)。热点真实客户端、蜂窝切换、私人出口 DNS 和其他机型未测。
+App 构建 112，内置 Rust 模块 1.4.0（构建 67、修订 57），发布包复核见[兼容性记录](tests/COMPATIBILITY.md#release-470)。模块的内核升级与 1.3.15 测试包相同，1.3.15 测试包已在一台 RedMagicOS 11（Android 16，KernelSU）手机上完成隔离配置检查、App 内「更新并生效」升级（约 13 秒，无需重启）、流量、DNS、订阅更新、应用分流、Wi-Fi 切换、空闲和重启自启验证，详见[真机记录](tests/COMPATIBILITY.md#meow-rs-v0342-device)。1.4.0 另外移除了 Go 内核和旧功能，test5 已在同一台手机上完成从 4.6.12 与 1.3.15 的升级、界面、流量、分流、Wi-Fi 切换、空闲、重启、防泄漏和热点主机侧验证，详见 [4.7.0 清理](tests/COMPATIBILITY.md#cleanup-470)。测试中发现的问题均已修复并在同一台手机复测：节点全为域名且直连不到 Cloudflare 的网络里，严格 DNS 无法解析节点（[P07](KNOWN_ISSUES.md)，此前即存在）和首次开启防泄漏保护时误报「模块命令执行失败」（[M23](KNOWN_ISSUES.md)），由 test5 发现、test6 和 test7 修复；停 TUN 后受保护应用要几秒才失败（[P08](KNOWN_ISSUES.md)），由 test6 发现、test8 和 test9 修复；开启保护后重启 TUN 有时不自动启动（[P09](KNOWN_ISSUES.md)），由 test8 发现、test10 和 test11 修复。test12 复测时发现，修好保护设置问题后立即启动 TUN 可能提示操作进行中（[M24](KNOWN_ISSUES.md)），test13 修复。test13 已由 Neon 经 App 界面回归：保护开关与切换、停启 TUN、开启保护重启、严格 DNS、私人 DNS 冲突后启动、节点与分流均通过，详见[界面回归](tests/COMPATIBILITY.md#cleanup-470-test13-ui)。热点真实客户端、蜂窝切换、私人出口 DNS 和其他机型未测。
 
 ### 移除旧功能，只对齐 meow
 
