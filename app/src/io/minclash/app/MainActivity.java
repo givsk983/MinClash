@@ -131,6 +131,8 @@ public final class MainActivity extends ThemedActivity {
     private boolean statusRefreshRequested;
     private long fastStatusUntil;
     private long startupPollUntil;
+    // When the shown status was read, at the latest. MIN_VALUE when unknown.
+    private long statusReadAt = Long.MIN_VALUE;
     private boolean visible;
     private volatile NetworkObserver networkObserver;
     private boolean updatingSwitch;
@@ -1313,9 +1315,15 @@ public final class MainActivity extends ThemedActivity {
         if (busy) return; // execute() drops this tap too. Never open a window for it.
         // start returns once the supervisor runs, usually still starting (A16).
         startupPollUntil = stop ? 0 : SystemClock.elapsedRealtime() + StatusPolling.STARTUP_WINDOW_MS;
+        // The button shows this status. While recent and unchanged, it saves a Root round trip:
+        // the module returns at once from a start while running, and a stop while stopped only
+        // cleans up again, so a status changed elsewhere just repeats a command.
+        long shownAt = statusReadAt;
+        Module.Status shown = StatusPolling.reusable(status != null, shownAt, SystemClock.elapsedRealtime()) ? status : null;
         mutate("", true, () -> {
-            Module.Status current = Module.status();
-            if (stop != current.active()) return current;
+            boolean reuse = shown != null && !RuntimeStatusCache.changedSince(appContext, shownAt);
+            Module.Status current = reuse ? shown : Module.status();
+            if (stop != current.active()) return reuse ? Module.status() : current;
             if (!stop) {
                 // Each status read is a Root round trip. Reread only after a recovery changed something.
                 if (RoutingMutations.recoverPending(appContext)) {
@@ -1522,6 +1530,8 @@ public final class MainActivity extends ThemedActivity {
                         });
                     }
                 }
+                // A snapshot served by read() can be FRESH_MS older than this call.
+                long readAt = SystemClock.elapsedRealtime() - (fastRefresh ? 0 : RuntimeStatusCache.FRESH_MS);
                 Module.Status updated = fastRefresh ? RuntimeStatusCache.refresh(appContext) : RuntimeStatusCache.read(appContext);
                 if (updated.running() && updated.control) SelectorMemory.restorePending(appContext);
                 Controller.Overview summary = overview ? readProxySummary(updated) : null;
@@ -1530,6 +1540,7 @@ public final class MainActivity extends ThemedActivity {
                     polling = false;
                     if (!busy) checkNetworkAfterStatus(updated, summary, false);
                     status = updated;
+                    statusReadAt = readAt;
                     splitStatusStale = false;
                     if (overview || !hasProxyControl(updated)) proxySummary = summary;
                     schedulePoll();
@@ -3189,7 +3200,7 @@ public final class MainActivity extends ThemedActivity {
             });
         } else if (result instanceof BackgroundWork.BackupDone done) {
             background.backup.clearResult();
-            if (done.status() != null) { status = done.status(); proxySummary = null; }
+            if (done.status() != null) { status = done.status(); statusReadAt = Long.MIN_VALUE; proxySummary = null; }
             showMessage((done.restored() ? "备份已恢复，TUN 保持停止。" : "备份已导出。") + done.warning());
             render();
             schedulePoll();
@@ -3869,7 +3880,7 @@ public final class MainActivity extends ThemedActivity {
                 + "\n\n系统“应用权限”页主要展示可动态申请的权限，“未请求任何权限”不代表查询权限未声明。"
                 + "\n\n图标读取失败也可能是应用被隐藏、已卸载或资源不可用；这里会按实际结果提示。")
             .setNegativeButton("关闭", null)
-            .setNeutralButton("应用设置", (dialog, which) -> {
+            .setNeutralButton(screen.rootInventory() ? "去开启权限" : "应用设置", (dialog, which) -> {
                 listDialog.dismiss();
                 openAppRoutingSettings(target);
             })
@@ -3988,6 +3999,17 @@ public final class MainActivity extends ThemedActivity {
         add(content, count, 8);
         String notice = active ? "可连续修改多个应用，最后保存并应用。" : "保存后在切换到此配置时生效。";
         add(content, label(notice, 12, MUTED, false), 6);
+        if (screen.rootInventory()) {
+            // No popup: the vendor switch cannot be requested, so point to the App's settings page.
+            TextView rootHint = label("系统没有返回应用列表，正在用 Root 补读，较慢。点此去允许 MinClash 读取应用列表，回来后自动重新读取。",
+                12, AMBER, false);
+            rootHint.setOnClickListener(view -> {
+                if (busy) return;
+                listDialog[0].dismiss();
+                openAppRoutingSettings(target);
+            });
+            add(content, rootHint, 6);
+        }
         TextView iconHint = label("图标按需加载 · 点此查看权限与读取状态", 11, MUTED, false);
         iconHint.setOnClickListener(view -> showAppPermissions(screen, listDialog[0], target));
         add(content, iconHint, 4);
@@ -4157,6 +4179,7 @@ public final class MainActivity extends ThemedActivity {
             });
         });
         BottomSheetHelper.asBottomSheet(dialog, true, false);
+        if (screen.rootInventory()) source.setTextColor(AMBER); // After the sheet styles its buttons.
     }
 
     private void bindAppRoutingBack(AlertDialog dialog, Runnable closeRouting) {
@@ -5288,6 +5311,7 @@ public final class MainActivity extends ThemedActivity {
         boolean overview = selectedPage == 0;
         worker.execute(() -> {
             try {
+                long started = SystemClock.elapsedRealtime();
                 Object result = operation.run();
                 Module.Status updatedStatus = result instanceof Module.Status updated ? updated
                     : result instanceof AppRouting.Screen screen ? screen.status()
@@ -5303,6 +5327,7 @@ public final class MainActivity extends ThemedActivity {
                         checkNetworkAfterStatus(updatedStatus, summary, checkConnection);
                         boolean initialStatus = status == null;
                         status = updatedStatus;
+                        statusReadAt = started;
                         splitStatusStale = false;
                         if (initialStatus && (!autoApplyTransaction().isEmpty()
                                 || appPreferences().getBoolean("split.pending", false))) statusRefreshRequested = true;
@@ -5356,6 +5381,7 @@ public final class MainActivity extends ThemedActivity {
                         if (result instanceof AppRouting.Screen screen) {
                             checkNetworkAfterStatus(screen.status(), summary, checkConnection);
                             status = screen.status();
+                            statusReadAt = Long.MIN_VALUE; // May be the status this read began with.
                             splitStatusStale = false;
                             if (overview || !hasProxyControl(status)) proxySummary = summary;
                             showAppRouting(screen);

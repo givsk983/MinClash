@@ -10,7 +10,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /** A short-lived display snapshot shared by the overview, tile, and notification process. */
 final class RuntimeStatusCache {
-    private static final long FRESH_MS = 1250;
+    static final long FRESH_MS = 1250;
     private static final long MAX_SIZE = 16384;
     private static final ReentrantLock LOCAL = new ReentrantLock();
     private static boolean notificationSupported;
@@ -119,6 +119,11 @@ final class RuntimeStatusCache {
             } catch (IOException ignored) { }
         }
         return status;
+    }
+
+    /** Whether a change was recorded at or after this elapsedRealtime. Unreadable means yes. */
+    static boolean changedSince(Context context, long elapsed) {
+        return invalidated(context) >= elapsed;
     }
 
     // Unreadable means unknown: treat every snapshot as stale.

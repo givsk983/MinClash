@@ -10,6 +10,17 @@ final class StatusPolling {
     /** From the tap. After this, starting uses the normal pace again. */
     static final long STARTUP_WINDOW_MS = 20_000;
 
+    /**
+     * How old the shown status may be to stand in for the read before a start or stop.
+     * The overview rereads every 8 s, plus the read itself, and a cached snapshot counts as
+     * up to 1.25 s older. 10 s missed a tap just before the next read on the test phone.
+     */
+    static final long REUSE_MS = 12_000;
+
+    static boolean reusable(boolean shown, long readAt, long now) {
+        return shown && readAt != Long.MIN_VALUE && now >= readAt && now - readAt < REUSE_MS;
+    }
+
     static boolean followsStartup(Module.Phase phase, long now, long startupUntil) {
         return phase == Module.Phase.STARTING && now < startupUntil;
     }

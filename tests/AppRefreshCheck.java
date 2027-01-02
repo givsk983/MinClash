@@ -63,6 +63,13 @@ public final class AppRefreshCheck {
     }
 
     private static void statusPolling() {
+        long read = 80_000;
+        require(StatusPolling.reusable(true, read, read) && StatusPolling.reusable(true, read, read + 8_700 + 1_250),
+            "a tap on the overview reuses the status it shows: one 8 s pace, the read, a cached snapshot");
+        require(!StatusPolling.reusable(true, read, read + StatusPolling.REUSE_MS), "an older status is read again");
+        require(!StatusPolling.reusable(false, read, read) && !StatusPolling.reusable(true, Long.MIN_VALUE, read),
+            "no status, or one of unknown age, is read again");
+        require(!StatusPolling.reusable(true, read, read - 1), "a read time after now is not trusted");
         long tap = 50_000, until = tap + StatusPolling.STARTUP_WINDOW_MS;
         long early = tap + 1_000, late = tap + StatusPolling.STARTUP_FAST_MS;
         require(StatusPolling.delay(Module.Phase.STARTING, early, until, false, true) == StatusPolling.STARTUP_DELAY_MS,
