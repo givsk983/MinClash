@@ -1,5 +1,32 @@
 # 兼容性回归矩阵
 
+<a id="release-470"></a>
+## 4.7.0 发布包复核
+
+2027-01-01 发布。`python3 build.py --release` 从 main `876b5ae` 构建，该提交与 PR #5 的 `cdcf765` 内容相同，CI 通过。构建重新编译了 meow fork `30529ff4`。APK 为 io.minclash.app、4.7.0（112），签名证书与项目发布证书一致。
+
+- **分离包和运行包**：与真机验收的 test13 逐字节一致。
+- **内嵌与描述**：APK 内嵌模块与独立分离包一致，内层运行组件与独立运行包一致。描述均为 1.4.0（67，r57），引导 API 1。
+- **APK 与 test13 的差别**：只有 `module_release_notes.json` 不同，补了 M24 一句和「开机失败日志」几个字，其余文件逐字节相同。
+- **源码附件**：即 fork 该提交的 GitHub 源码包，与 `build_rust_core.py` 的 `SOURCE_SHA256` 一致，只改了文件名。
+
+完整摘要见发布附件 `SHA256SUMS-4.7.0.txt`。
+
+| 文件 | SHA-256 前 16 位 |
+|---|---|
+| MinClash.apk | `4e7def56fb17446d` |
+| 1.4.0（67，r57）分离包 | `bd114367c6e53f9e` |
+| 1.4.0 运行包 | `82664a9fd092625c` |
+| meow-rs v0.34.2 fork 源码 | `0c8d730084a9fcfe` |
+
+**验证来源**
+- 真机与界面验证：见 [test13](#cleanup-470-test13) 和 [test13 界面回归](#cleanup-470-test13-ui)。
+- 从 4.6.12 升级：见 [test5](#cleanup-470)。
+
+发布 APK 本身没有再上机，它与 test13 只差这段更新说明文字。
+
+**未覆盖**：热点真实客户端、蜂窝切换、私人出口 DNS、其他机型，以及旧版 KernelSU 的镜像暂存。
+
 <a id="cleanup-470"></a>
 ## 4.7.0 清理候选（只对齐 meow）
 
