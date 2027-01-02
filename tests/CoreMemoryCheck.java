@@ -53,17 +53,20 @@ public final class CoreMemoryCheck {
         swapped[0] = 2 * MIB;
         require(cache.add(31 * MIB, "a", 30_999) == 41 * MIB && reads[0] == 1, "cached swap reused inside the window");
         require(cache.add(31 * MIB, "a", 31_000) == 33 * MIB && reads[0] == 2, "swap re-read once the window passes");
-        swapped[0] = 0;
-        require(cache.add(25 * MIB, "b", 31_500) == 25 * MIB && reads[0] == 3, "new core session re-reads at once");
+        swapped[0] = 4 * MIB;
+        require(cache.add(25 * MIB, "b", 31_500) == 29 * MIB && reads[0] == 3, "new core session re-reads at once");
         fail[0] = true;
-        require(cache.add(25 * MIB, "b", 61_500) == 25 * MIB && reads[0] == 4, "failed read falls back to the resident figure");
+        require(cache.add(25 * MIB, "b", 61_500) == 25 * MIB && reads[0] == 4, "failed read drops the earlier swap and shows the resident figure");
         require(cache.add(26 * MIB, "b", 62_000) == 26 * MIB && reads[0] == 4, "failure is not retried inside the window");
         fail[0] = false;
         swapped[0] = 5 * MIB;
         require(cache.add(26 * MIB, "b", 91_500) == 31 * MIB && reads[0] == 5, "recovers on the next window");
 
-        TrafficMonitor.SwapCache missing = new TrafficMonitor.SwapCache(30_000, () -> null);
-        require(missing.add(30 * MIB, "a", 0) == 30 * MIB, "unreadable core counts as no swap");
+        Controller.CoreMemory[] next = {new Controller.CoreMemory(1, 6 * MIB)};
+        TrafficMonitor.SwapCache missing = new TrafficMonitor.SwapCache(30_000, () -> next[0]);
+        require(missing.add(30 * MIB, "a", 0) == 36 * MIB, "swap read before the core becomes unreadable");
+        next[0] = null;
+        require(missing.add(30 * MIB, "a", 30_000) == 30 * MIB, "unreadable core drops the earlier swap");
         TrafficMonitor.SwapCache huge = new TrafficMonitor.SwapCache(30_000, () -> new Controller.CoreMemory(1, Long.MAX_VALUE - 5));
         require(huge.add(10, "a", 0) == 10, "overflowing sum keeps the resident figure");
     }
