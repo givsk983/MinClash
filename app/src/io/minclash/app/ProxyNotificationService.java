@@ -269,8 +269,8 @@ public final class ProxyNotificationService extends Service {
             Sample sample = sample(refresh);
             main.post(() -> {
                 if (worker.isShutdown()) return;
-                boolean followUp = refreshGate.finish();
-                if (followUp || refreshConnection) {
+                boolean reread = refreshGate.finish() || refreshConnection;
+                if (reread && !lifetime.showsBeforeReread()) {
                     main.removeCallbacks(poll);
                     main.post(poll);
                     return;
@@ -289,9 +289,11 @@ public final class ProxyNotificationService extends Service {
                 if (updateContent || refreshRanking) {
                     if (refreshRanking) refreshRankingTime(now);
                     current = sample;
+                    lifetime.showedRead();
                     publishNotification();
                 }
-                schedulePoll();
+                if (!reread) schedulePoll();
+                else { main.removeCallbacks(poll); main.post(poll); }
             });
         });
     }
